@@ -1268,7 +1268,7 @@ The owner answered the open questions. Where these answers differ from the text 
       - SteamOS 3.9 with Python 3.14.6, polkit 127, Flatpak 1.18.4 and Chromium 150.
       - SteamOS 3.10 with Python 3.14.8, polkit 128, Flatpak 1.18.6 and Chromium 156.
       - On both SteamOS images: PipeWire 1.6.8, WirePlumber 0.5.18, libpulse 17.0 and xkeyboard-config 2.48.
-    - **Checks:** see below.
+    - **Checks**, all passing, on those images: lint, the unit tests and the sandbox, on Ubuntu 26.04.1; the unit tests and the sandbox, on SteamOS 3.9 and on SteamOS 3.10; the keyring, on both; every Flatpak still on Flathub, the KDE runtime 6.11 included; every app's artwork, which came out unchanged; and a real install of LocalSend 1.19.1 from Flathub, its start in its sandbox and its removal, on SteamOS 3.9 and on SteamOS 3.10.
 
 Still open: Maximum Game Resolution (the rest of migration phase 4).
 
