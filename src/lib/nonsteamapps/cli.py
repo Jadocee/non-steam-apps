@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import platform
 import shutil
@@ -24,6 +25,7 @@ from .apps import App
 from .config import Paths, Record
 from .firewall import Firewall, FirewallError
 from .flatpak import Flatpak, FlatpakError, Installed, x11_options
+from .fsutil import atomic_write_json
 from .helium import HeliumError, Runtime
 from .polkit import PolkitError
 
@@ -31,6 +33,7 @@ EXIT_ERROR = 1
 EXIT_INTERRUPTED = 130
 PER_ACCOUNT = "PROFILE_PER_STEAM_ACCOUNT"
 HELIUM_SERVICES = "HELIUM_SERVICES"
+WIDEVINE_RECORD = "widevine.json"
 TV_SCALE = "TV_SCALE"
 HELIUM_SCALE = "HELIUM_SCALE"
 GAME_MODE_SANDBOX = "GAME_MODE_SANDBOX"
@@ -527,6 +530,55 @@ def steam_remove(paths: Paths, chosen: Sequence[App], user: str = "all", restart
                 layouts.remove(root, layout)
 
 
+def _widevine_answer(paths: Paths) -> Optional[bool]:
+    """Whether the owner accepted Widevine's terms for the streaming apps, or ``None`` when they were never asked."""
+    try:
+        answer = json.loads((paths.state / WIDEVINE_RECORD).read_text(encoding="utf-8")).get("accepted")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return answer if isinstance(answer, bool) else None
+
+
+def _ask_widevine(paths: Paths, chosen: Sequence[App], install: bool) -> None:
+    """Ask once whether the owner accepts Widevine's terms, which Helium needs before it plays protected video.
+
+    An install asks again after a no; an update asks only when nobody was asked. Unattended, nothing is asked or
+    recorded, and with ``--yes`` the terms are accepted. The answer is kept in the state folder.
+    """
+    playing = [app for app in chosen if app.browser and app.browser.drm]
+    answer = _widevine_answer(paths)
+    if not playing or answer is True or (answer is False and not install):
+        return
+    names, one = _names(playing), len(playing) == 1
+    if not ui.interactive() and not ui.assume_yes:
+        ui.info(f"{names} {'needs' if one else 'need'} Widevine, whose terms Helium asks you to accept first; to accept them, "
+                f"run {paths.launcher} update in Konsole")
+        return
+    accepted = ui.confirm(f"{names} {'plays' if one else 'play'} protected video through Google's Widevine, which Helium downloads "
+                          f"and uses only once you accept its terms. Accept them, for {'its' if one else 'these apps\''} own "
+                          f"site{'' if one else 's'}?", default=False)
+    paths.state.mkdir(parents=True, exist_ok=True)
+    atomic_write_json(paths.state / WIDEVINE_RECORD, {"accepted": accepted})
+    if accepted:
+        ui.ok(f"Widevine's terms accepted: {names} {'plays' if one else 'play'} protected video")
+    else:
+        ui.info(f"{names} will not play protected video; to accept Widevine's terms later, run "
+                f"{paths.launcher} install {' '.join(app.id for app in playing)}")
+
+
+def _streaming(record: Record) -> List[App]:
+    """The apps in use that play protected video through Widevine."""
+    return [app for app in _managed(record) if app.browser and app.browser.drm]
+
+
+def _widevine_status(paths: Paths) -> str:
+    answer = _widevine_answer(paths)
+    if answer:
+        return "terms accepted, so the streaming apps play protected video"
+    state = "declined" if answer is False else "not yet accepted"
+    return f"terms {state}, so the streaming apps play no protected video; to accept them: {paths.launcher} install APP"
+
+
 def _install_helium(paths: Paths, archive: Optional[str], verify: bool) -> None:
     runtime = _runtime(paths)
     current = runtime.current()
@@ -712,6 +764,7 @@ def cmd_install(args, paths: Paths, flatpak: Flatpak) -> int:
         if any(app.browser for app in chosen):
             ui.step("Helium")
             _install_helium(paths, args.helium_archive, not args.skip_verify)
+            _ask_widevine(paths, chosen, install=True)
         if any(app.release for app in chosen):
             ui.step("KytyPS5")
             try:
@@ -1422,7 +1475,12 @@ def _launch_helium(paths: Paths, app: App, account: Optional[int], extra: Sequen
     profile = paths.profile(app.profiles_name, account)
     services = config.enabled(settings.get(HELIUM_SERVICES), default=True)
     handheld = device.current().steam_deck
-    browser.prepare(profile, services, app.browser.kiosk, runtime.widevine, handheld)
+    answer = _widevine_answer(paths)
+    drm = app.browser.drm if answer else ()
+    if app.browser.drm and not drm:
+        how = f"install {app.id}" if answer is False else "update"
+        print(f"  {app.name} plays no protected video until Widevine's terms are accepted: run {paths.launcher} {how} in Konsole", flush=True)
+    browser.prepare(profile, services, app.browser.kiosk, runtime.widevine, handheld, drm)
     if not app.browser.kiosk:
         _offer_extensions(paths, profile, services)
         for line in _link_hosts(paths, Record.load(paths.record), [profile]):
@@ -1692,6 +1750,7 @@ def cmd_update(args, paths: Paths, flatpak: Flatpak) -> int:
         message = config.install_defaults(paths.program / "share" / "config" / config.SETTINGS_FILE, paths.settings)
         if message:
             ui.info(message)
+        _ask_widevine(paths, managed, install=False)
         timer.refresh(paths)
         _remote_only(paths, force=False)
         _pin_konsole(paths)
@@ -1872,6 +1931,7 @@ def cmd_doctor(args, paths: Paths, flatpak: Flatpak) -> int:
         ("Python", platform.python_version()),
         ("Flatpak", "available" if flatpak.available() else "not installed"),
         ("Helium", _helium_status(paths, settings)),
+        *([("Widevine", _widevine_status(paths))] if _streaming(Record.load(paths.record)) else []),
         ("KytyPS5", _kyty_status(paths)),
         ("Lichii", _lichii_status(paths)),
         ("Eden-NX2", _nx2_status(paths, flatpak)),

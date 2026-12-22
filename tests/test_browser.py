@@ -32,7 +32,7 @@ class PreferencesTests(unittest.TestCase):
         data = self.read()
         self.assertTrue(data["helium"]["completed_onboarding"])
         self.assertTrue(data["helium"]["global_privacy_control"])
-        self.assertEqual(data["helium"]["services"], {"enabled": True, "user_consented": True, "schema_version": 1})
+        self.assertEqual(data["helium"]["services"], {"enabled": True, "user_consented": True, "schema_version": 3})
         self.assertEqual(data["profile"]["exit_type"], "Normal")
         self.assertFalse(data["translate"]["enabled"])
         self.assertFalse(data["credentials_enable_service"])
@@ -52,7 +52,7 @@ class PreferencesTests(unittest.TestCase):
         data["translate"]["enabled"] = True
         del data["helium"]["global_privacy_control"]
         data["profile"]["exit_type"] = "Crashed"
-        data["helium"]["services"]["schema_version"] = 3
+        data["helium"]["services"]["schema_version"] = 4
         self.preferences.write_text(json.dumps(data))
         browser.write_preferences(self.profile, services=False, kiosk=True)
         data = self.read()
@@ -60,7 +60,7 @@ class PreferencesTests(unittest.TestCase):
         self.assertNotIn("global_privacy_control", data["helium"])
         self.assertEqual((data["profile"]["exit_type"], data["profile"]["exited_cleanly"]), ("Normal", True))
         self.assertFalse(data["helium"]["services"]["enabled"])
-        self.assertEqual(data["helium"]["services"]["schema_version"], 3)
+        self.assertEqual(data["helium"]["services"]["schema_version"], 4)
 
     def test_every_start_binds_ctrl_shift_q_to_exit_and_keeps_the_users_other_shortcuts(self):
         browser.write_preferences(self.profile, services=True, kiosk=True)
@@ -199,6 +199,23 @@ class ProfileTests(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def test_widevine_plays_on_the_streaming_sites_once_its_terms_are_accepted(self):
+        widevine = self.dir / "widevine"
+        browser.prepare(self.profile, True, True, widevine)
+        preferences = json.loads((self.profile / "Default" / "Preferences").read_text())
+        self.assertNotIn("helium-drm", json.dumps(preferences))
+        self.assertNotIn("widevine_consent", (self.profile / "Local State").read_text())
+        preferences["profile"]["content_settings"] = {"exceptions": {"helium-drm": {
+            "https://www.netflix.com:443,*": {"setting": 2}, "https://play.example.com:443,*": {"setting": 2}}}}
+        (self.profile / "Default" / "Preferences").write_text(json.dumps(preferences))
+        browser.prepare(self.profile, True, True, widevine, drm=("netflix.com",))
+        exceptions = json.loads((self.profile / "Default" / "Preferences").read_text())["profile"]["content_settings"]["exceptions"]["helium-drm"]
+        self.assertEqual(exceptions, {"https://play.example.com:443,*": {"setting": 2}, "https://[*.]netflix.com,*": {"setting": 1}})
+        state = json.loads((self.profile / "Local State").read_text())
+        self.assertEqual((state["helium"]["widevine_consent"], state["helium"]["crash_reporting"]["mode"]), (True, -1))
+        self.assertTrue(os.path.islink(self.profile / "WidevineCdm"))
+        self.assertEqual(browser.drm_patterns(("hbomax.com", "max.com")), ["https://[*.]hbomax.com,*", "https://[*.]max.com,*"])
 
     def test_a_lock_left_by_a_closed_helium_is_cleared(self):
         (self.profile / "SingletonLock").symlink_to("steamdeck-999999999")

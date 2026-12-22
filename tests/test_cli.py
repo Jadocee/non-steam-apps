@@ -579,7 +579,7 @@ class LaunchTests(CliTestCase):
         self.assertEqual(argv, [self.fake.command, "run", "org.localsend.localsend_app"])
         settings = self.home / ".var/app/org.localsend.localsend_app/data/org.localsend.localsend_app/shared_preferences.json"
         self.assertEqual(json.loads(settings.read_text())["flutter.ls_color"], "oled")
-        self.assertEqual(json.loads(settings.read_text())["flutter.ls_whats_new"], "1.19.0")
+        self.assertEqual(json.loads(settings.read_text())["flutter.ls_whats_new"], "1.19.1")
         settings.write_text(json.dumps({"flutter.ls_theme": "light", "flutter.ls_color": "localsend"}))
         self.launch("localsend", "--steam-account", str(ALPHA))
         self.assertEqual(json.loads(settings.read_text()), {"flutter.ls_theme": "light", "flutter.ls_color": "localsend"})
@@ -1674,11 +1674,46 @@ class HeliumAppTests(CliTestCase):
         self.assertTrue((self.paths.focus_extension / "focus.css").is_file())
         preferences = json.loads((profile / "Default" / "Preferences").read_text())
         self.assertEqual(preferences["helium"]["browser"]["custom_accelerators"]["34031"], {"added": ["Control+Shift+KeyQ"]})
-        self.assertEqual(preferences["helium"]["services"]["schema_version"], 1)
+        self.assertEqual(preferences["helium"]["services"]["schema_version"], 3)
         self.assertTrue(preferences["helium"]["global_privacy_control"])
         self.assertEqual(json.loads((profile / "Local State").read_text())["helium"]["crash_reporting"]["mode"], -1)
         self.assertEqual((profile / "WidevineCdm").resolve(), runtime.widevine.resolve())
         redirect.assert_called_once_with(self.paths.log("primevideo"))
+        self.assertEqual(sorted(preferences["profile"]["content_settings"]["exceptions"]["helium-drm"]),
+                         ["https://[*.]amazon.com,*", "https://[*.]primevideo.com,*"])
+        self.assertTrue(json.loads((profile / "Local State").read_text())["helium"]["widevine_consent"])
+
+    def test_widevines_terms_are_asked_once_and_a_no_keeps_protected_video_off(self):
+        record = self.paths.state / cli.WIDEVINE_RECORD
+        with mock.patch("nonsteamapps.ui.interactive", return_value=False), mock.patch("nonsteamapps.ui.assume_yes", False), \
+                mock.patch("nonsteamapps.cli.ui.confirm") as confirm, contextlib.redirect_stderr(io.StringIO()) as errors:
+            cli._ask_widevine(self.paths, [apps.by_id("netflix")], install=True)
+            confirm.assert_not_called()
+        self.assertFalse(record.exists())
+        self.assertIn("Netflix needs Widevine, whose terms Helium asks you to accept first", errors.getvalue())
+        with mock.patch("nonsteamapps.ui.interactive", return_value=True), mock.patch("nonsteamapps.ui.assume_yes", False), \
+                mock.patch("nonsteamapps.cli.ui.confirm", return_value=False) as confirm, contextlib.redirect_stderr(io.StringIO()):
+            cli._ask_widevine(self.paths, [apps.by_id("netflix"), apps.by_id("youtube")], install=True)
+            self.assertEqual(confirm.call_count, 1)
+            self.assertIn("Netflix plays protected video through Google's Widevine", confirm.call_args.args[0])
+            self.assertTrue(confirm.call_args.args[0].endswith("Accept them, for its own site?"))
+            cli._ask_widevine(self.paths, [apps.by_id("netflix")], install=False)
+            self.assertEqual(confirm.call_count, 1)
+            cli._ask_widevine(self.paths, [apps.by_id("youtube")], install=True)
+            self.assertEqual(confirm.call_count, 1)
+        self.assertEqual(json.loads(record.read_text()), {"accepted": False})
+        self.install("netflix")
+        record.write_text(json.dumps({"accepted": False}))
+        with mock.patch("nonsteamapps.cli.os.execvp", side_effect=fake_exec), mock.patch("nonsteamapps.cli.os.execv", side_effect=fake_exec), \
+                mock.patch("nonsteamapps.cli._redirect"), contextlib.redirect_stdout(io.StringIO()) as output:
+            with self.assertRaises(Exec):
+                cli.main(["launch", "netflix", "--steam-account", str(BETA)], self.paths, self.flatpak)
+        self.assertIn(f"Netflix plays no protected video until Widevine's terms are accepted: run {self.paths.launcher} install netflix",
+                      output.getvalue())
+        profile = self.paths.profiles / "netflix" / str(BETA)
+        self.assertNotIn("helium-drm", (profile / "Default" / "Preferences").read_text())
+        self.assertEqual(self.run_cli("doctor"), 0)
+        self.assertIn("Widevine   terms declined, so the streaming apps play no protected video", self.output)
 
     def test_proton_mail_and_calendar_share_one_sign_in_for_each_account(self):
         self.install("protonmail", "protoncalendar")
@@ -2191,7 +2226,7 @@ class LichiiTests(CliTestCase):
         self.assertEqual(environ["QT_QPA_PLATFORM"], "xcb")
         settings = (folder / "user/config/qt-config.ini").read_text()
         for line in ("check_for_updates=false", "fullscreen=true", f"Paths\\gamedirs\\4\\path={switch}", f"Paths\\gamedirs\\5\\path={games}",
-                     "backend=1", "astc_recompression=2", "theme=lichii"):
+                     "backend=1", "astc_recompression=2", "theme=lichii", "firstStart\\default=false", "firstStart=false"):
             self.assertIn(line + "\n", settings)
         self.assertNotIn("colorful_dark", settings)
         self.assertEqual((lichii.build_number(tag), "last_seen_release" in settings), (0, False))
