@@ -34,12 +34,14 @@ from typing import Collection, List, Mapping, MutableMapping, Optional, Sequence
 
 from .fsutil import atomic_write_bytes, atomic_write_json
 
-BLOCK = 2
-SCHEMA_VERSION = 1
+ALLOW, BLOCK = 1, 2
+SCHEMA_VERSION = 3
+DRM_SETTING = "helium-drm"
+WIDEVINE_CONSENT = "widevine_consent"
 CRASH_REPORTS_OFF = -1
 LOCAL_STATE = {"helium": {"crash_reporting": {"mode": CRASH_REPORTS_OFF}}}
 SPACIOUS = 1
-FEATURES = "AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL"
+FEATURES = "AcceleratedVideoDecodeLinuxGL"
 OVERLAY_SCROLLBARS = "OverlayScrollbar:mode/overlay"
 EXTERNAL_EXTENSIONS = "External Extensions"
 NATIVE_HOSTS = "NativeMessagingHosts"
@@ -129,7 +131,30 @@ def _load(path: Path) -> Optional[dict]:
     return data if isinstance(data, dict) else None
 
 
-def write_preferences(profile: Path, services: bool, kiosk: bool) -> Path:
+def drm_patterns(domains: Sequence[str]) -> List[str]:
+    """Chromium's content setting patterns for every page of ``domains``' sites over HTTPS, embedded anywhere."""
+    return [f"https://[*.]{domain},*" for domain in domains]
+
+
+def _on_domains(pattern: str, domains: Sequence[str]) -> bool:
+    host = pattern.split(",", 1)[0].split("://", 1)[-1].split(":", 1)[0].removeprefix("[*.]")
+    return any(host == domain or host.endswith(f".{domain}") for domain in domains)
+
+
+def allow_drm(preferences: dict, domains: Sequence[str]) -> None:
+    """Allow Widevine on ``domains``' sites through Helium's ``helium-drm`` permission, dropping what Helium stored for
+    their pages before, such as the block it keeps after a prompt ``--deny-permission-prompts`` turned down, which,
+    being for one page, would outrank the sites' own setting."""
+    deep_merge(preferences, {"profile": {"content_settings": {"exceptions": {DRM_SETTING: {}}}}})
+    exceptions = preferences["profile"]["content_settings"]["exceptions"][DRM_SETTING]
+    for pattern in [pattern for pattern in exceptions if _on_domains(pattern, domains)]:
+        del exceptions[pattern]
+    for pattern in drm_patterns(domains):
+        exceptions[pattern] = {"setting": ALLOW}
+
+
+def write_preferences(profile: Path, services: bool, kiosk: bool, drm: Sequence[str] = ()) -> Path:
+    """Write the profile's preferences before a start; with ``drm``, sites on which Widevine may play (see :func:`allow_drm`)."""
     path = Path(profile) / "Default" / "Preferences"
     fresh = not path.exists()
     data = _load(path)
@@ -140,6 +165,8 @@ def write_preferences(profile: Path, services: bool, kiosk: bool) -> Path:
         deep_merge(data, first_run_preferences(kiosk))
     deep_merge(data, launch_preferences(services))
     add_exit_shortcut(data)
+    if drm:
+        allow_drm(data, drm)
     if services:
         settings = data["helium"]["services"]
         if not isinstance(settings.get("schema_version"), int) or settings["schema_version"] < SCHEMA_VERSION:
@@ -157,11 +184,20 @@ def local_state(handheld: bool = False) -> dict:
     return state
 
 
-def write_local_state(profile: Path, handheld: bool = False) -> Path:
-    """Start a new profile with :func:`local_state`; later starts keep the user's choices."""
+def write_local_state(profile: Path, handheld: bool = False, widevine: bool = False) -> Path:
+    """Start a new profile with :func:`local_state`; later starts keep the user's choices.
+
+    With ``widevine``, the owner's acceptance of Widevine's terms is recorded as Helium's consent
+    (``helium.widevine_consent``) at every start, without which Helium removes Widevine and plays no protected content.
+    """
     path = Path(profile) / "Local State"
     if not path.exists():
         atomic_write_json(path, local_state(handheld), compact=True)
+    if widevine:
+        data = _load(path)
+        helium = data.get("helium") if data is not None else None
+        if data is not None and not (isinstance(helium, dict) and helium.get(WIDEVINE_CONSENT) is True):
+            atomic_write_json(path, deep_merge(data, {"helium": {WIDEVINE_CONSENT: True}}), compact=True)
     return path
 
 
@@ -262,10 +298,11 @@ def link_widevine(profile: Path, shared: Path) -> None:
         link.symlink_to(shared, target_is_directory=True)
 
 
-def prepare(profile: Path, services: bool, kiosk: bool, widevine: Path, handheld: bool = False) -> None:
+def prepare(profile: Path, services: bool, kiosk: bool, widevine: Path, handheld: bool = False, drm: Sequence[str] = ()) -> None:
+    """Make the profile ready to start; with ``drm``, the domains on which the owner accepted that Widevine plays."""
     Path(profile).mkdir(parents=True, exist_ok=True)
-    write_preferences(profile, services, kiosk)
-    write_local_state(profile, handheld)
+    write_preferences(profile, services, kiosk, drm)
+    write_local_state(profile, handheld, bool(drm))
     clear_stale_lock(profile)
     link_widevine(profile, widevine)
 

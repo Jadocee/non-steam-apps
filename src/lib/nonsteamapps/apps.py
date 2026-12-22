@@ -442,7 +442,7 @@ ELEMENT_SETTINGS = JsonSettings("electron-config.json", (("minimizeToTray", Fals
 LOCALSEND_SETTINGS = JsonSettings(
     "data/org.localsend.localsend_app/shared_preferences.json",
     (("flutter.ls_theme", "dark"), ("flutter.ls_color", "oled")),
-    new=(("flutter.ls_whats_new", SeenVersion("1.19.0")),),
+    new=(("flutter.ls_whats_new", SeenVersion("1.19.1")),),
 )
 DISCORD_SETTINGS = JsonSettings("discord/settings.json", (("MINIMIZE_TO_TRAY", False),))
 BITWARDEN_SETTINGS = JsonSettings(
@@ -504,6 +504,7 @@ LICHII_TV = (
     *(entry for entry in EDEN_TV if not entry[1].startswith("theme")),
     *_eden_setting("UI", "theme", "lichii"),
     *_eden_setting("UI", "check_for_updates", "false"),
+    *_eden_setting("UI", "firstStart", "false"),
 )
 LICHII_GRAPHICS = (
     *EDEN_GRAPHICS,
@@ -927,7 +928,8 @@ class Browser:
     has its own. ``manifest`` is a web app manifest the site publishes without naming it in ``url``'s page, read for
     the site's icons as well. ``icon`` is the site's own icon, at an address its check spares or where its makers
     publish it elsewhere, taken in place of the site's, for a site that answers a headless browser with a check
-    rather than its page.
+    rather than its page. ``drm`` are the domains whose pages play protected video through Widevine, which Helium
+    allows only once the owner has accepted Widevine's terms.
     """
 
     url: str = ""
@@ -937,6 +939,7 @@ class Browser:
     profile: str = ""
     manifest: str = ""
     icon: str = ""
+    drm: Tuple[str, ...] = ()
 
     def start_url(self, account: Optional[int]) -> str:
         """The page to open: ``account_url`` with ``account``'s SteamID64, or ``url`` when there is no account."""
@@ -1634,7 +1637,7 @@ APPS: Tuple[App, ...] = (
         name="Prime Video",
         client="Helium",
         summary="Prime Video's films and series, full screen in Helium",
-        browser=Browser(url="https://www.primevideo.com/", kiosk=True),
+        browser=Browser(url="https://www.primevideo.com/", kiosk=True, drm=("primevideo.com", "amazon.com")),
         controller=BROWSER.title,
         logo_position="BottomLeft:44:56",
     ),
@@ -1644,7 +1647,7 @@ APPS: Tuple[App, ...] = (
         name="HBO Max",
         client="Helium",
         summary="HBO Max's series and films, full screen in Helium",
-        browser=Browser(url="https://www.hbomax.com/", kiosk=True),
+        browser=Browser(url="https://www.hbomax.com/", kiosk=True, drm=("hbomax.com", "max.com")),
         controller=BROWSER.title,
         logo_position="BottomLeft:44:56",
     ),
@@ -1654,7 +1657,7 @@ APPS: Tuple[App, ...] = (
         name="Netflix",
         client="Helium",
         summary="Netflix's series and films, full screen in Helium",
-        browser=Browser(url="https://www.netflix.com/", kiosk=True, manifest="https://www.netflix.com/site.webmanifest"),
+        browser=Browser(url="https://www.netflix.com/", kiosk=True, manifest="https://www.netflix.com/site.webmanifest", drm=("netflix.com",)),
         controller=BROWSER.title,
         logo_position="BottomLeft:44:56",
     ),
@@ -1664,7 +1667,7 @@ APPS: Tuple[App, ...] = (
         name="Disney+",
         client="Helium",
         summary="Disney+'s films and series, full screen in Helium",
-        browser=Browser(url="https://www.disneyplus.com/", kiosk=True),
+        browser=Browser(url="https://www.disneyplus.com/", kiosk=True, drm=("disneyplus.com",)),
         controller=BROWSER.title,
         logo_position="BottomLeft:44:56",
     ),
