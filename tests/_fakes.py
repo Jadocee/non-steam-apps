@@ -344,6 +344,49 @@ def make_cloud_storage(root: Path, account: int, namespace: int = 1) -> Path:
     return path
 
 
+LOCALCONFIG = b"""\
+"UserLocalConfigStore"
+{
+	"friends"
+	{
+		"PersonaStateDesired"		"1"
+		"42"
+		{
+			"name"		"Zo\xeb \\"{ }\\""
+		}
+	}
+	"Software"
+	{
+		"Valve"
+		{
+			"Steam"
+			{
+				"SteamDefaultDialog"		"#app_games"
+				"Apps"
+				{
+					"570"
+					{
+						"LaunchOptions"		"-novid +exec \\"C:\\\\my cfg\\""
+					}
+				}
+			}
+		}
+	}
+	"WebStorage"
+	{
+		"tabs"		"[{\\"id\\":\\"a\\\\nb\\"}]"
+	}
+}
+"""
+
+
+def make_localconfig(root: Path, account: int) -> Path:
+    """What Steam keeps of an account on this device, with a friend's name that is not UTF-8, quotes, braces and backslashes in it."""
+    path = Path(root) / "userdata" / str(account) / "config" / "localconfig.vdf"
+    path.write_bytes(LOCALCONFIG)
+    return path
+
+
 def make_steam(home: Path, accounts=(ALPHA, BETA)) -> Path:
     root = home / ".local/share/Steam"
     for account in accounts:

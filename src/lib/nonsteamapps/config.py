@@ -195,6 +195,7 @@ SETTINGS: Dict[str, Tuple[Union[str, Tuple[str, ...]], str]] = {
     "STEAM_COLLECTION": (TEXT, ""),
     "APP_ICONS": (SWITCH, "1"),
     "HELIUM_SERVICES": (SWITCH, "1"),
+    "NATIVE_RESOLUTION": (APPS, "default"),
     "TV_SCALE": (SCALE, "auto"),
     "GAME_MODE_SANDBOX": (SWITCH, "0"),
     "EDEN_CONSOLE_MODE": (("auto", "docked", "handheld", "off"), "auto"),

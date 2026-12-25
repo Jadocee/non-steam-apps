@@ -2,7 +2,6 @@
 
 - **Status:** accepted, 30 October 2026; amended the same day with the owner's answers (see [Amendment](#amendment-30-october-2026)), which supersede the points they name
 - **Covers:** how apps are delivered, the shared Steam integration layer and YouTube's engine
-- **Related:** [Maximum Game Resolution plan](../plans/steam-native-resolution.md)
 
 ## Context
 
@@ -118,14 +117,14 @@ Steam runs the core's launcher, never the app directly: `<launcher> launch <reci
 
 ## Migration
 
-Superseded by the amendment: phases 1–3, 5 and 6 shipped together as NonSteamApps 2.0.0, and phase 4 remains.
+Superseded by the amendment: phases 1–3, 5 and 6 shipped together as NonSteamApps 2.0.0, and phase 4 followed, its controller layouts with item 9 and its resolution with item 124.
 
 | Phase | Work | Done when |
 | --- | --- | --- |
 | 1. Core | Recipe loader; today's YouTube moves into a `youtube-helium` recipe; `install`, `remove` and `list` per app | No visible change; every existing test and the smoke test pass |
 | 2. Flatpak | Per-user Flathub remote; install, update, remove and rollback; launch with per-account folders and data inheritance | Fake-`flatpak` tests pass; `doctor` reports each app's version |
 | 3. Apps | Opt-in `youtube` (VacuumTube), `jellyfin` and `element` recipes, with artwork | Each passes its Game Mode checklist on a Steam Deck |
-| 4. Steam settings | Steam Input per recipe; Maximum Game Resolution per [the plan](../plans/steam-native-resolution.md) | Settings appear for every account and are removed on uninstall |
+| 4. Steam settings | Steam Input per recipe; Maximum Game Resolution | Settings appear for every account and are removed on uninstall |
 | 5. Switch | `youtube` becomes the default; existing installs keep the same shortcut and sign in again | No regression from the checklist; users told in the README and install summary |
 | 6. Clean-up | Remove the YouTube-specific Helium code one minor release later; decide the project's name | Only the `webapp` engine remains in Helium |
 
@@ -295,7 +294,7 @@ The owner answered the open questions. Where these answers differ from the text 
     - **Why:** gamescope resizes a window that Steam started (one with a Steam app ID) only when it is full screen (`_NET_WM_STATE_FULLSCREEN`), when windows are forced full screen, or when its minimum and maximum sizes are equal. Any other window keeps the size it asked for and is scaled to fit, centred, with black bars. Requests to maximise (`_NET_WM_STATE_MAXIMIZED_*`) are ignored, before gamescope 3.17.1 (item 121), so `--start-maximized` and a remembered maximised state do nothing. The screen-sized resize that item 21 relied on, `handle_desktop_window`, is for windows without a Steam app ID [52]. SteamOS's session, judging by ChimeraOS's and Bazzite's, does not force windows full screen.
     - **Qt apps:** Files, Prism Launcher and ProtonUp-Qt get `-qwindowgeometry <W>x<H>+0+0`, the screen size in device-independent pixels, which is the `xrandr` size divided by the TV scale. Qt removes the option before the app reads its arguments, and applies it when the first normal window is shown, after Dolphin's and Prism Launcher's own saved sizes, which it therefore overrides [53]. Dolphin's TV profile does not restore its last session (`RememberOpenedTabs=false`), the only path that would apply a saved size after that [56]; Prism Launcher's setup wizard, a dialog, is left at its own size [55].
     - **Helium's browser window:** in Game Mode it gets `--window-size` and `--window-position=0,0` in place of `--start-maximized`. Chromium makes a window one pixel smaller than a screen-sized request, which gamescope would then scale slightly, softening text. A helper started with Helium therefore asks for each of its windows to be full screen, with an EWMH `_NET_WM_STATE` message sent through libX11 with ctypes, as a desktop's window list would. Chromium treats a full screen it did not ask for as a window filling the screen, and keeps its tabs and address bar, and gamescope keeps the window at the screen's size [52][54]. The helper polls for the windows of Helium's `WM_CLASS` and ends with Helium. The kiosk site apps already ask for full screen themselves.
-    - **Aspect ratio:** a window can only fill a 16:9 TV when Steam runs the app at a 16:9 resolution, which **Native** gives; that remains the open item below.
+    - **Aspect ratio:** a window can only fill a 16:9 TV when Steam runs the app at a 16:9 resolution, which **Native** gives (item 124).
 
 33. **Exiting LocalSend (owner request).** On Linux, LocalSend quits on Ctrl+Q and goes back a page on Escape, and Flutter moves the focus with the arrow keys and presses the focused control on Enter or Space [57]. LocalSend gets a layout of its own, Web Browser with LocalSend's keys:
     - **Hold Menu to quit:** a long press on Menu sends Ctrl+Q, as Files' does (item 28). LocalSend then exits at once, as its own shortcut does, so a transfer still running is cut off.
@@ -1401,10 +1400,28 @@ The owner answered the open questions. Where these answers differ from the text 
     - **The same words everywhere:** every command stands last in its sentence, after "run:", so that it can be copied and no line break cuts it; lines break between words at any width. Apps can be named as the library shows them ("Disney+"), and a name that does not exist brings the nearest one. `nonsteamapps` alone says what is installed and names the commands.
     - **Trade-offs:** a start of YouTube without any network takes 20 seconds longer. An app that starts and crashes later still shows nothing: the launcher has become the app by then, and a process that stays beside every app costs more than the message is worth.
     - **Not chosen:** a command that edits the settings, a report file, repairs by `doctor`, a library entry for NonSteamApps, a screen with an app's controls at its first start, resuming an install from a menu, and a desktop entry (item 113).
-    - **The owner's to decide:** one list to tick the apps in, instead of 15 questions (items 102 to 108); Back held on the TV's remote for Steam's menu; and the TV's own resolution without setting each app's Maximum Game Resolution, off until tried on the owner's Steam Machine. Each is worked out in this round's notes and needs little more than a yes.
+    - **The owner's to decide:** one list to tick the apps in, instead of 15 questions (items 102 to 108), and Back held on the TV's remote for Steam's menu.
     - **Not verified:** on a device: the window in Game Mode and the TV remote's OK on it, `zenity` on a Steam Frame, KDE taking the request, an install of more than five minutes on battery, and YouTube started before the network is back.
 
-Still open: Maximum Game Resolution (the rest of migration phase 4).
+124. **Each app at the TV's own resolution, by itself (migration phase 4); version 3.5.0.** On a TV, Steam runs a game at no more than its **Maximum Game Resolution**, whose default Valve set to 1080p on a Steam Machine, for the games' speed [362]. So a 4K TV showed every app enlarged and soft until its owner chose **Native** for that app, in each account. NonSteamApps was to do this for them, and lacked one fact: where Steam keeps the choice.
+    - **Where it is:** read as data in Valve's client library of 21 December 2026 [363].
+      - A shortcut's choice is `ResolutionOverride2`, under `Software/Valve/Steam/Shortcuts` and the app ID `shortcuts.vdf` holds, in the account's `userdata/<ID>/config/localconfig.vdf`. The launch options of Steam's own games are in the same file, under `Software/Valve/Steam/Apps`.
+      - Where it is missing, Steam reads `ResolutionOverride`, the only one the client of March 2026 knew.
+      - Its values are the ones Steam's interface offers: `Default`, `Native` or a size such as `1920x1080` [364].
+      - It comes before the resolution Valve recommends for a game, and that before the one set for the whole device.
+    - **That Steam takes it from there:** another project sets the whole device's resolution in the same file while Steam is closed, and found it in effect, and kept, after Steam's next start [365].
+    - **That it keeps a key it does not know:** the same build's command-line client, run without a network, rewrote its `config.vdf` and kept the ones put there, in a shortcut's block and at the root [363].
+    - **What NonSteamApps does:** every install and update sets `Native` for each account's shortcuts, where nothing is chosen, and puts a key of its own, `nonsteamapps`, beside it. Only what still carries that key and value counts as NonSteamApps' own: it goes when the app is removed or the setting leaves the app out. Whatever was chosen in Steam stays, `Default` too, even through an install, which puts the controller layouts back.
+    - **Which apps:** every app but those that run or stream games, which are Prism Launcher, Eden, Eden-NX2, Lichii, KytyPS5, chiaki-ng and Bottles. Minecraft in 4K, for one, would have four times the pixels to draw. `NATIVE_RESOLUTION` chooses others, in the form `CLOSE_BEFORE_SLEEP` and `PAUSE_WHEN_TV_SWITCHES` have. A Steam Frame has no TV, so there it is none.
+    - **YouTube as well,** as the plan asked, so that a 4K TV gets 4K videos. One owner of a fast graphics card reports 5 frames a second at 4K, and smooth videos at 1080p [204]. It is the only such report since October, so the cure is a step under Troubleshooting, not a reason to give every 4K TV 1080p.
+    - **The rest of the file:** it holds the account's friends, its games' launch options and more, so NonSteamApps replaces the text of the `Shortcuts` block and no other byte. It does so only while Steam is closed, with a backup. The edit was tried on 80,000 random files. A file it cannot read stays as it is, and the install says where to choose the resolution instead. The weekly update never touches it.
+    - **At each start,** Steam names the resolution on an app's loading screen, unless it is Native [364], so that line goes too.
+    - **`doctor APP`** shows the resolution Steam runs the app at, and who chose it.
+    - **Not chosen:**
+      - gamescope's own property, `GAMESCOPE_XWAYLAND_MODE_CONTROL`: tried on gamescope 3.16.30.2 and 3.17.2, it gave an app's X server the output's size within 40 milliseconds. But the app has started at the smaller size by then, and Steam writes the property as well, so its next word would undo it.
+      - Steam's own interface, through its debugging port, the plan's fallback: while that is open, any program on the device can drive Steam.
+      - The resolution set for the whole device: it applies to every game.
+    - **Not verified:** on a device: the picture itself, and YouTube's speed at 4K.
 
 ## Sources
 
@@ -1784,3 +1801,7 @@ Still open: Maximum Game Resolution (the rest of migration phase 4).
 359. The databases of `jupiter-3.9` and `jupiter-3.10` on Valve's mirror, where `steam-jupiter-stable` depends on `zenity`; and [zenity](https://github.com/GNOME/zenity)'s `src/option.c` (`--timeout`, `--no-markup`)
 360. [VacuumTube](https://github.com/shy1132/VacuumTube) 2.1.1 at `1889356`: `src/index.js` (`win.loadURL`, with no handler for a load that fails); and [Electron](https://github.com/electron/electron) 45.3.2, `docs/api/web-contents.md` (`did-fail-load`)
 361. [systemd.timer(5)](https://www.freedesktop.org/software/systemd/man/latest/systemd.timer.html), `RandomizedDelaySec=` and `Persistent=`
+362. Valve, as quoted in GamersNexus' [review of the Steam Machine](https://gamersnexus.net/pre-built-pc/valve-steam-machine-review-gpu-cpu-benchmarks-steamos-test-thermals-noise-and-price): "1080p is the system default game resolution on Steam Machine to ensure a good gameplay experience out of the box". Read in a web search's summary on 25 December 2026, as the page could not be opened
+363. Valve's 64-bit client library for Linux, `linux64/steamclient.so`, built on 21 December 2026 (SHA-256 `3fb3f98c…bb9eb8`), from the image [`steamcmd/steamcmd`](https://hub.docker.com/r/steamcmd/steamcmd) of 24 December, disassembled: the functions that set and get a user's resolution, their paths (`Software\Valve\Steam\Shortcuts\%u` with the upper half of the shortcut's game ID) and their store, the one a game's launch options are in; and the function that chooses between the user's value, `DeckResolutionOverride` or `SteamMachineResolutionOverride`, and the device's. The image's command-line client, version 1797911874, was run without a network for the keys Steam does not know. The library of 13 March 2026, from [`cm2network/steamcmd`](https://hub.docker.com/r/cm2network/steamcmd), knows only `ResolutionOverride`
+364. Steam's client as SteamTracking recorded it at `7e3842e`, as [339]: `ui.js`, for `SteamClient.Apps.SetAppResolutionOverride`, the values it is given, the order of the app's choice and the device's, and `LaunchApp_Notice_ResolutionOverride`
+365. [DroidDeck](https://github.com/Droid-Deck/DroidDeck)'s [pull request 4357](https://github.com/Droid-Deck/DroidDeck/pull/4357) (16 December 2026): `GameResolutionGlobal`, under `Gamescope` in `localconfig.vdf`, written while Steam is stopped, and its check on a device

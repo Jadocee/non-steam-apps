@@ -64,6 +64,7 @@ The names in brackets are [settings](#configuration).
 | [Artwork](docs/artwork.md) | How the library's artwork is drawn |
 | [How it works](docs/how-it-works.md) | What an install, a start and an update do |
 | [Development](docs/development.md) | The source's parts, the tests and the test containers |
+| [Decision record](docs/decisions/0001-multi-app-steam-integration.md) | Why NonSteamApps is made as it is, with its sources |
 
 ## Requirements
 
@@ -114,6 +115,7 @@ Run the installer again and it first asks whether to update the apps you have an
 | Steam shortcuts | Name, launch options and icon set back to NonSteamApps' | Kept as you changed them; only shortcuts already there are refreshed |
 | Artwork | NonSteamApps', drawn again around each app's own icon | NonSteamApps' own is renewed, and drawn again once an app's icon changes; artwork you chose stays |
 | Controller layouts | NonSteamApps' layout, over one you picked | Yours stays; NonSteamApps' is given where none is set |
+| Resolution on a TV | The TV's own, where you chose none in Steam (see [On a TV](#on-a-tv-use-its-full-resolution)) | The same |
 | Each app's TV settings | Put back, for example VacuumTube's hidden tabs, Prism Launcher's dark theme and Files' profile | Kept as you changed them |
 | Steam Play tool, Steam overlay | A forced tool is removed; the overlay is turned off | The same |
 | Collection | The apps join it | Left as it is |
@@ -147,13 +149,15 @@ To remove only some apps, `nonsteamapps remove` asks the same questions, and `no
 
 ## On a TV: use its full resolution
 
-In Game Mode, Steam decides the resolution each app runs at. On an external display, its default is usually lower than the TV's own. With the Steam Deck connected to the TV, select an app in your library, then **⚙ → Properties → Shortcut → Maximum Game Resolution → Native**. The setting only appears while an external display is connected. Set it for each app, and for each Steam account. [docs/plans/steam-native-resolution.md](docs/plans/steam-native-resolution.md) describes how automating this is planned.
+In Game Mode, Steam runs a game at no more than its **Maximum Game Resolution**, by default 1080p on a Steam Machine, which a 4K TV shows enlarged and soft. So every install and update sets it to **Native**, the TV's own resolution, in each Steam account, for every app but those that run or stream games: Prism Launcher, the emulators, chiaki-ng and Bottles keep Steam's, which is there for the games' speed. `NATIVE_RESOLUTION` changes which apps get it (see [Configuration](#configuration)).
+
+To set another for one app, connect the TV, select the app in your library, then **⚙ → Properties → Shortcut → Maximum Game Resolution**. NonSteamApps leaves what you choose there as it is.
 
 Game Mode shows a window that is not full screen at its own size, scaled to fit, with black bars, and, except on SteamOS 3.10, ignores a request to maximise it. So NonSteamApps opens Files, Prism Launcher, Eden, Eden-NX2, Lichii, ProtonUp-Qt and the Helium browser as large as the screen, and asks for the windows of the Helium browser, Element, Signal, Discord and Bitwarden to be full screen; the browser keeps its tabs and address bar. The site apps already run full screen. A resolution that is not 16:9, such as the Steam Deck's own 1280 × 800, still leaves bars on a 16:9 TV, which **Native** avoids.
 
 ## Configuration
 
-`~/.config/nonsteamapps/nonsteamapps.conf` holds eleven settings:
+`~/.config/nonsteamapps/nonsteamapps.conf` holds twelve settings:
 
 | Setting | Default | Effect |
 | --- | --- | --- |
@@ -161,6 +165,7 @@ Game Mode shows a window that is not full screen at its own size, scaled to fit,
 | `STEAM_COLLECTION` | `NonSteamApps` | Name of the Steam collection that holds the apps in each account, followed by the device's, such as `NonSteamApps (Steam Deck)`; leave empty for no collection |
 | `APP_ICONS` | `1` | Steam artwork drawn around each app's own icon (see [Artwork](docs/artwork.md)); `0` gives every app NonSteamApps' own artwork, from the next install, update or `nonsteamapps steam add` |
 | `HELIUM_SERVICES` | `1` | Let Helium use its services, which deliver Widevine for the streaming apps and keep the ad blocker's filter lists current |
+| `NATIVE_RESOLUTION` | `default` | Which apps Steam runs at the TV's own resolution in Game Mode (see [On a TV](#on-a-tv-use-its-full-resolution)): `default` every app but those that run or stream games, Prism Launcher, Eden, Eden-NX2, Lichii, KytyPS5, chiaki-ng and Bottles; `all` every app, `off` none, and app IDs, such as `youtube jellyfin`, only those. On a Steam Frame, which has no TV, `default` is none. Takes effect at the next `nonsteamapps update` |
 | `TV_SCALE` | `auto` | Scale of every app but chiaki-ng; in the emulators, of their game lists and launchers, not of the games: `auto` sizes them for a TV in Game Mode, and, on a Steam Deck's own screen, the Helium apps and those laid out for a desktop's screen, a number from 0.5 to 4, such as `1.5`, sets the scale, and `1` turns it off |
 | `GAME_MODE_SANDBOX` | `0` | `1` keeps Chromium's sandbox on for YouTube in Game Mode. Not yet confirmed on a Steam Deck: if YouTube then does not start, set it back to `0` |
 | `EDEN_CONSOLE_MODE` | `auto` | Whether the Switch in Eden, Eden-NX2 and Lichii runs docked or handheld: `auto` chooses in Game Mode, docked when Steam runs it at 1000 pixels tall or more and handheld below that, and leaves the emulator's own choice in Desktop Mode; `docked` or `handheld` sets it for every start from Steam; `off` leaves it to the emulator. A game's own **Console Mode**, in its properties, still takes precedence |
@@ -202,11 +207,6 @@ nonsteamapps uninstall [--purge] [--keep-apps]
 nonsteamapps launch APP [--steam-account ID] [--verbose] [-- ARGS]
                                      what Steam runs
 ```
-
-## Roadmap
-
-- [ADR 0001](docs/decisions/0001-multi-app-steam-integration.md): why NonSteamApps installs upstream clients from Flathub and owns only the Steam integration.
-- [Maximum Game Resolution plan](docs/plans/steam-native-resolution.md): set **Native** for every app and account automatically.
 
 ## Acknowledgements
 

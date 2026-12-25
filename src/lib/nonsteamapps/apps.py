@@ -1077,11 +1077,13 @@ class App:
     emulator's or a game's progress, a Wine install part way through or a copy of files; any other is closed
     first, unless ``CLOSE_BEFORE_SLEEP`` says otherwise (see :mod:`sleepwatch`). An app that ``plays_media``, video or
     music, is paused when the TV switches away from the device or turns off, unless ``PAUSE_WHEN_TV_SWITCHES`` says
-    otherwise (see :mod:`cecwatch`). ``needs`` says what an app needs beyond what a Steam Deck has; there, the installer does
-    not offer it, and installing it by name says why (see :mod:`device`). ``processors`` are the kinds of processor the
-    app is built for: a device with another, as the Steam Frame has for an app that comes only for x86-64, is not offered
-    it (see :meth:`runs_on`). A Flathub app's ``library`` is the artwork for
-    Steam's library its project publishes, which its Steam artwork then shows (see :mod:`artwork`).
+    otherwise (see :mod:`cecwatch`). An app that ``runs_games``, or streams them, keeps the resolution Steam gives games,
+    unless ``NATIVE_RESOLUTION`` says otherwise; any other gets the TV's own (see :mod:`resolution`). ``needs`` says what
+    an app needs beyond what a Steam Deck has; there, the installer does not offer it, and installing it by name says why
+    (see :mod:`device`). ``processors`` are the kinds of processor the app is built for: a device with another, as the
+    Steam Frame has for an app that comes only for x86-64, is not offered it (see :meth:`runs_on`). A Flathub app's
+    ``library`` is the artwork for Steam's library its project publishes, which its Steam artwork then shows (see
+    :mod:`artwork`).
     """
 
     id: str
@@ -1131,6 +1133,7 @@ class App:
     playback: Tuple[Tuple[str, str, bool], ...] = ()
     stays_open_in_sleep: bool = False
     plays_media: bool = False
+    runs_games: bool = False
     needs: str = ""
     processors: Tuple[str, ...] = (device.X86_64, device.ARM64)
     library: Optional[Library] = None
@@ -1424,6 +1427,7 @@ APPS: Tuple[App, ...] = (
     App(
         id="prism",
         stays_open_in_sleep=True,
+        runs_games=True,
         name="Prism Launcher",
         client="Prism Launcher",
         flatpak="org.prismlauncher.PrismLauncher",
@@ -1444,6 +1448,7 @@ APPS: Tuple[App, ...] = (
     App(
         id="eden",
         stays_open_in_sleep=True,
+        runs_games=True,
         name="Eden",
         client="Eden",
         flatpak="dev.eden_emu.eden",
@@ -1465,6 +1470,7 @@ APPS: Tuple[App, ...] = (
         id="edennx2",
         processors=(device.X86_64,),
         stays_open_in_sleep=True,
+        runs_games=True,
         name="Eden-NX2",
         client="Eden-NX2",
         flatpak="io.github.jadocee.nonsteamapps.EdenNX2",
@@ -1489,6 +1495,7 @@ APPS: Tuple[App, ...] = (
     App(
         id="lichii",
         stays_open_in_sleep=True,
+        runs_games=True,
         name="Lichii",
         client="Lichii",
         appimage=True,
@@ -1513,6 +1520,7 @@ APPS: Tuple[App, ...] = (
         id="kytyps5",
         processors=(device.X86_64,),
         stays_open_in_sleep=True,
+        runs_games=True,
         name="KytyPS5",
         client="KytyPS5",
         summary="PlayStation 5 games you own, run natively through the KytyPS5 translation layer, which is early work: many games do not run yet",
@@ -1526,6 +1534,7 @@ APPS: Tuple[App, ...] = (
     App(
         id="chiaki",
         stays_open_in_sleep=True,
+        runs_games=True,
         name="chiaki-ng",
         client="chiaki-ng",
         flatpak="io.github.streetpea.Chiaki4deck",
@@ -1591,6 +1600,7 @@ APPS: Tuple[App, ...] = (
         id="bottles",
         processors=(device.X86_64,),
         stays_open_in_sleep=True,
+        runs_games=True,
         name="Bottles",
         client="Bottles",
         flatpak="com.usebottles.bottles",

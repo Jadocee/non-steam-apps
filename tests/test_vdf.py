@@ -159,6 +159,41 @@ class TextVdfTests(unittest.TestCase):
             vdf.loads_text('"a" "b" }')
 
 
+class EditBlockTests(unittest.TestCase):
+    """The rest of a file stays as it is, whatever its layout."""
+
+    def edit(self, text, *path, key="new", value="1"):
+        def change(block):
+            return block.remove(key) if value is None else block.set(key, value) or True
+        return vdf.edit_block(text, path, change)
+
+    def test_a_missing_block_is_added_at_the_end_of_the_last_one_there(self):
+        text = '"Store"\n{\n\t"a"\t"1"\n\t"Software"\n\t{\n\t}\n}\n'
+        self.assertEqual(self.edit(text, "store", "software", "Valve", "Steam"),
+                         '"Store"\n{\n\t"a"\t"1"\n\t"Software"\n\t{\n\t\t"Valve"\n\t\t{\n\t\t\t"Steam"\n\t\t\t{\n'
+                         '\t\t\t\t"new"\t\t"1"\n\t\t\t}\n\t\t}\n\t}\n}\n')
+
+    def test_the_first_of_two_blocks_of_a_name_is_the_one_steam_reads(self):
+        text = '// { "\n"Store"  { "x" "y" [$X360]\n "Steam" { "a" "1" } "Steam" { "b" "2" } } // }\n'
+        edited = self.edit(text, "Store", "Steam")
+        self.assertEqual(edited, '// { "\n"Store"  { "x" "y" [$X360]\n "Steam"\n\t{\n\t\t"a"\t\t"1"\n\t\t"new"\t\t"1"\n\t} "Steam" { "b" "2" } } // }\n')
+        self.assertEqual(self.edit(edited, "Store", "Steam", key="A", value=None).count('"a"'), 0)
+
+    def test_a_block_left_empty_goes_and_a_block_of_that_name_elsewhere_stays(self):
+        text = '"Store"\n{\n\t"Other"\n\t{\n\t\t"Steam"\n\t\t{\n\t\t\t"new"\t\t"1"\n\t\t}\n\t}\n\t"b"\t\t"2"\n}\n'
+        added = self.edit(text, "Store", "Steam")
+        self.assertEqual(added.count('"Steam"'), 2)
+        self.assertEqual(self.edit(added, "Store", "Steam", value=None), text)
+        self.assertEqual(self.edit('"Store" { "Steam" { "new" "1" } "b" "2" }', "Store", "Steam", value=None), '"Store" {  "b" "2" }')
+
+    def test_nothing_changed_is_none(self):
+        self.assertIsNone(self.edit('"Store" { "Steam" { "a" "1" } }', "Store", "Steam", value=None))
+
+    def test_a_file_of_another_kind_or_a_damaged_one_is_refused(self):
+        for text in ("", '"Other" { "Store" { } }', '"Store" "Steam"', '"Store" { "Steam" {', '"Store" { "Steam" }', '} "Store" { }', '"Store" { "a'):
+            with self.subTest(text=text), self.assertRaises(vdf.VdfError):
+                self.edit(text, "Store", "Steam")
+
 
 class PairsVdfTests(unittest.TestCase):
     def test_pairs_keep_repeated_keys_order_and_quotes(self):

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 import struct
-from typing import Iterator, List, Optional, Tuple, Union
+from typing import Callable, Iterator, List, Optional, Sequence, Tuple, Union
 
 MAP = 0x00
 STRING = 0x01
@@ -257,12 +257,17 @@ def _string(token: str) -> str:
     return _ESCAPE.sub(lambda found: _ESCAPES.get(found[1], found[0]), token[1:-1]) if "\\" in token else token[1:-1]
 
 
+def _tokens(text: str) -> Iterator[re.Match]:
+    """The strings and braces of text VDF, without a leading byte-order mark, comments and conditions such as ``[$X360]``."""
+    return (match for match in _TOKEN.finditer(text, text.startswith("\ufeff")) if match[1] and not (match[1][0] == "[" and match[1][-1] == "]"))
+
+
 def loads_pairs(text: str) -> Pairs:
     """Decode text VDF as ordered ``(key, value)`` pairs, keeping repeated keys, as controller layouts repeat ``group``.
 
-    Every leaf is a string. A leading byte-order mark, comments and conditions such as ``[$X360]`` are left out.
+    Every leaf is a string.
     """
-    tokens = iter([token for token in _TOKEN.findall(text.lstrip("\ufeff")) if token and not (token[0] == "[" and token[-1] == "]")])
+    tokens = (match[1] for match in _tokens(text))
     root: Pairs = []
     stack = [root]
     for key in tokens:
@@ -300,8 +305,8 @@ def _quote(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def dumps_text(root: Union[KeyValues, Pairs]) -> str:
-    """Encode ``root`` as text VDF in Steam's tab-indented layout; leaves are written as strings."""
+def dumps_text(root: Union[KeyValues, Pairs], indent: str = "") -> str:
+    """Encode ``root`` as text VDF in Steam's tab-indented layout, from ``indent`` on; leaves are written as strings."""
     lines: List[str] = []
 
     def write(node: Union[KeyValues, Pairs], indent: str) -> None:
@@ -313,5 +318,64 @@ def dumps_text(root: Union[KeyValues, Pairs]) -> str:
             else:
                 lines.append(f"{indent}{_quote(key)}\t\t{_quote(str(value))}")
 
-    write(root, "")
+    write(root, indent)
     return "\n".join(lines) + "\n"
+
+
+def _find_block(text: str, path: Sequence[str]) -> Tuple[int, int, int]:
+    """How many of the blocks along ``path``, each within the one before, text VDF has, and where the last of them begins and ends.
+
+    As in Valve's parser, the first of several blocks of one name counts.
+    """
+    found = depth = start = 0
+    tokens = _tokens(text)
+    for key in tokens:
+        if key[1] == "}":
+            if depth == found:
+                break
+            depth -= 1
+            continue
+        value = next(tokens, None)
+        if key[1] in ("{", '"') or value is None or value[1] in ("}", '"'):
+            raise VdfError(f"expected a key and its value at {key[1]!r}")
+        if value[1] == "{":
+            if depth == found < len(path) and _string(key[1]).casefold() == path[found].casefold():
+                found, start = found + 1, key.start()
+            depth += 1
+    else:
+        if depth:
+            raise VdfError("unbalanced opening brace")
+        return 0, 0, 0
+    if not found:
+        raise VdfError("unbalanced closing brace")
+    return found, start, key.end()
+
+
+def edit_block(text: str, path: Sequence[str], change: Callable[[KeyValues], bool]) -> Optional[str]:
+    """Text VDF with the block at ``path`` as ``change`` leaves it, or ``None`` where ``change`` returns that it changed nothing.
+
+    What stands outside that block stays as it is, character for character, in a file NonSteamApps knows only this part of. A
+    block that is missing is added, one left empty goes, and the outermost must be there.
+    """
+    found, start, end = _find_block(text, path)
+    if not found:
+        raise VdfError(f"no {path[0]!r} at the top")
+    there = found == len(path)
+    written = loads_text(text[start:end]) if there else KeyValues()
+    block = written.get(path[-1]) if there else KeyValues()
+    if not change(block):
+        return None
+    at = start if there else end - 1
+    line = text.rfind("\n", 0, at) + 1
+    alone = not text[line:at].strip()
+    if there and len(block):
+        return text[:start] + dumps_text(written, "\t" * (found - 1)).strip() + text[end:]
+    if there:
+        rest = text.find("\n", end) + 1
+        return text[:line] + text[rest:] if alone and rest and not text[end:rest].strip() else text[:start] + text[end:]
+    for name in reversed(path[found:]):
+        written = KeyValues()
+        written.set(name, block, MAP)
+        block = written
+    added = dumps_text(written, "\t" * found)
+    return text[:line] + added + text[line:] if alone else f"{text[:at]}\n{added}{text[at:]}"

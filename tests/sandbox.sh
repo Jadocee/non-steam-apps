@@ -121,6 +121,9 @@ printf '%s\n' '"users"' '{' \
     '  "76561197960265839" { "AccountName" "alpha" "PersonaName" "Alpha" "MostRecent" "1" }' \
     '  "76561197960265950" { "AccountName" "beta" "PersonaName" "Beta" "MostRecent" "0" }' \
     '}' >"$STEAM/config/loginusers.vdf"
+python3 -c 'import sys; sys.path[:0] = [sys.argv[1]]; import _fakes; _fakes.make_localconfig(sys.argv[2], 111)' "$ROOT/tests" "$STEAM"
+LOCALCONFIG="$STEAM/userdata/111/config/localconfig.vdf"
+cp "$LOCALCONFIG" "$WORK/localconfig.vdf"
 printf '%s\n' '"libraryfolders"' '{' "\"0\" { \"path\" \"$STEAM\" }" "\"1\" { \"path\" \"$WORK/sdcard\" }" '}' >"$STEAM/steamapps/libraryfolders.vdf"
 
 HELIUM_ARCHIVE=$(python3 -c 'import sys; sys.path[:0] = [sys.argv[1]]; import _fakes, pathlib; print(_fakes.make_helium_archive(pathlib.Path(sys.argv[2])))' "$ROOT/tests" "$WORK")
@@ -169,6 +172,9 @@ check "Winetricks came with Flathub's Wine, from its stable branch" grep -qF '["
 check "Eden-NX2's build files and staging folder were cleared, its caches kept" test ! -e "$PROGRAM/eden-nx2/build" -a ! -e "$PROGRAM/eden-nx2/app" -a -d "$PROGRAM/eden-nx2/cpm"
 check "both accounts have every app in this device's NonSteamApps collection" test "$(collection_size 111) $(collection_size 222)" == "33 33"
 check "YouTube no longer forces Proton, and another game still does" test "$(grep -c "\"$YOUTUBE_ID\"" "$STEAM/config/config.vdf") $(grep -c '"proton_9"' "$STEAM/config/config.vdf")" == "0 1"
+check "every app but the seven that run or stream games got the TV's own resolution" \
+    test "$(grep -c '"ResolutionOverride2"		"Native"' "$LOCALCONFIG")" -eq 26
+check "Steam's other settings of the account stayed as they were" test -z "$(diff "$WORK/localconfig.vdf" "$LOCALCONFIG" | grep '^<')"
 check "Files got its own controller layout for each controller" test "$(find "$TEMPLATES" -name '*_nonsteamapps_files.vdf' | wc -l)" -eq 2
 check "Prism Launcher got the Minecraft layout for each controller" test "$(find "$TEMPLATES" -name '*_nonsteamapps_minecraft.vdf' | wc -l)" -eq 2
 check "YouTube got its own layout for each controller" test "$(find "$TEMPLATES" -name '*_nonsteamapps_youtube.vdf' | wc -l)" -eq 2
@@ -335,6 +341,7 @@ check "and its block left ~/.bashrc" test -z "$(grep -F NonSteamApps "$HOME_DIR/
 check "KytyPS5's save stayed, without its programs" test -d "$KYTY_HOME/_SaveData/PPSA00000" -a ! -e "$KYTY_HOME/kyty_launcher"
 check "Lichii's settings stayed, without its AppImages" test -f "$LICHII_HOME/user/config/qt-config.ini" -a ! -e "$PROGRAM/lichii"
 check "the shortcuts are gone" test -z "$(shortcut_names 111)$(shortcut_names 222)"
+check "Steam's settings of the account are as they were before the install" cmp -s "$WORK/localconfig.vdf" "$LOCALCONFIG"
 check "the apps it installed were uninstalled" grep -q '"apps": {}' "$WORK/flatpak.json"
 check "Eden-NX2's repository was forgotten" grep -qF '["remote-delete", "--user", "--force", "nonsteamapps"]' "$WORK/flatpak.log"
 check "Helium left the applications menu" test ! -e "$HOME_DIR/.local/share/applications/nonsteamapps-helium.desktop"

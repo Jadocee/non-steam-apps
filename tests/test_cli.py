@@ -20,7 +20,7 @@ import _paths
 from _fakes import ALPHA, BETA
 from nonsteamapps import (
     __version__, appmenu, apps, artwork, browser, cecwatch, cli, collection, compat, config, desktop, device, helium, launch, lichii, nx2, onpath,
-    presence, remote, remotekeys, remotelog, selfupdate, sleepwatch, steam, ui, vdf, x11,
+    presence, remote, remotekeys, remotelog, resolution, selfupdate, sleepwatch, steam, ui, vdf, x11,
 )
 from nonsteamapps.builds import Build, BuildError
 
@@ -1833,6 +1833,82 @@ echo "{line}"
         self.assertEqual([entry.get("AllowOverlay") for entry in self.entries(ALPHA).values()], [0])
 
 
+class ResolutionTests(CliTestCase):
+    """Steam's Maximum Game Resolution, set for each app and account."""
+
+    def setUp(self):
+        super().setUp()
+        self.files = {account: _fakes.make_localconfig(self.root, account) for account in (ALPHA, BETA)}
+
+    def chosen(self, account=ALPHA):
+        """What each app's shortcut has of its own, by the app's name."""
+        found = resolution.described(self.root, account)
+        return {name: found[steam.to_unsigned32(entry.get("appid"))] for name, entry in self.entries(account).items()
+                if steam.to_unsigned32(entry.get("appid")) in found}
+
+    def choose(self, name, value):
+        """Choose ``value`` in Steam for the app called ``name``."""
+        appid = steam.to_unsigned32(self.entries(ALPHA)[name].get("appid"))
+        text = vdf.edit_block(self.files[ALPHA].read_text(errors="surrogateescape"), (*resolution.SHORTCUTS, str(appid)),
+                              lambda entry: entry.set(resolution.KEY, value) or True)
+        self.files[ALPHA].write_text(text, errors="surrogateescape")
+
+    def test_an_install_gives_each_account_the_tvs_resolution_but_for_games(self):
+        self.install("youtube", "files", "eden")
+        for account in (ALPHA, BETA):
+            self.assertEqual(self.chosen(account), {"YouTube": "Native, set by NonSteamApps", "Files": "Native, set by NonSteamApps"})
+        self.assertEqual(self.errors.count("On a TV, Game Mode now runs YouTube and Files at its full resolution\n"), 1)
+        self.assertNotIn("TV:", self.errors)
+        self.assertEqual(self.run_cli("doctor", "youtube", "eden"), 0)
+        self.assertEqual(self.output.count("resolution on a TV: Native, set by NonSteamApps\n"), 2)
+        self.assertEqual(self.output.count("resolution on a TV: as Steam chooses\n"), 2)
+
+    def test_an_update_sets_it_for_apps_from_before_3_5_0_and_closes_steam_only_for_that(self):
+        with mock.patch("nonsteamapps.resolution.assign", return_value=[]):
+            self.install("youtube")
+        self.assertEqual(self.chosen(), {})
+        self.assertEqual(self.run_cli("update", "--yes"), 0, self.errors)
+        self.assertEqual(self.chosen(), {"YouTube": "Native, set by NonSteamApps"})
+        self.assertIn("On a TV, Game Mode now runs YouTube at its full resolution\n", self.errors)
+        self.assertEqual(self.run_cli("update", "--yes"), 0, self.errors)
+        self.assertIn("The Steam library is up to date\n", self.errors)
+
+    def test_a_resolution_chosen_in_steam_stays_through_an_update_and_an_install(self):
+        self.install("youtube")
+        self.choose("YouTube", "1920x1080")
+        self.assertEqual(self.run_cli("update", "--yes"), 0, self.errors)
+        self.assertIn("The Steam library is up to date\n", self.errors)
+        self.install("youtube")
+        self.assertEqual((self.chosen(), self.chosen(BETA)), ({"YouTube": "1920x1080, chosen in Steam"}, {"YouTube": "Native, set by NonSteamApps"}))
+        self.assertNotIn("On a TV", self.errors)
+
+    def test_the_setting_takes_it_back_and_leaves_the_file_as_steam_had_it(self):
+        self.install("youtube", "files")
+        self.paths.settings.write_text("NATIVE_RESOLUTION=files\n")
+        self.assertEqual(self.run_cli("update", "--yes"), 0, self.errors)
+        self.assertEqual(self.chosen(), {"Files": "Native, set by NonSteamApps"})
+        self.assertIn("On a TV, Game Mode again runs YouTube at the resolution Steam chooses\n", self.errors)
+        self.paths.settings.write_text("NATIVE_RESOLUTION=off\n")
+        self.assertEqual(self.run_cli("steam", "add"), 0, self.errors)
+        self.assertEqual([path.read_bytes() for path in self.files.values()], [_fakes.LOCALCONFIG] * 2)
+
+    def test_removing_an_app_takes_it_out_of_steams_settings(self):
+        self.install("youtube", "files")
+        self.choose("Files", "1280x720")
+        self.assertEqual(self.run_cli("remove", "youtube", "files", "--yes"), 0, self.errors)
+        self.assertEqual(self.files[BETA].read_bytes(), _fakes.LOCALCONFIG)
+        self.assertEqual(list(resolution.described(self.root, ALPHA).values()), ["1280x720, chosen in Steam"])
+
+    def test_settings_that_cannot_be_read_cost_the_install_no_more_than_a_line(self):
+        self.files[BETA].write_bytes(b'"UserLocalConfigStore"\n{\n')
+        self.install("youtube")
+        self.assertEqual(self.chosen(), {"YouTube": "Native, set by NonSteamApps"})
+        self.assertIn("Steam's settings for P222 could not be changed, so there, an app's full resolution on a TV takes "
+                      "⚙ ▸ Properties ▸ Shortcut ▸ Maximum Game Resolution ▸ Native\n", self.errors)
+        self.assertEqual(self.run_cli("update", "--yes"), 0, self.errors)
+        self.assertIn("The Steam library is up to date\n", self.errors)
+
+
 class FilesTests(CliTestCase):
     def setUp(self):
         super().setUp()
@@ -2802,7 +2878,13 @@ class SteamFrameTests(CliTestCase):
         self.assertIn("Not offered: Discord, Eden-NX2, KytyPS5, Winetricks and Bottles have no build for this Steam Frame's ARM64 processor", self.errors)
         self.assertFalse(any(name in question for question in questions for name in ("Discord", "Eden-NX2", "KytyPS5", "Winetricks", "Bottles")))
         self.assertEqual(list(self.library()), ["YouTube"])
-        self.assertNotIn("TV:", self.errors)
+
+    def test_a_headset_has_no_tv_so_steam_keeps_choosing_each_apps_resolution(self):
+        path = _fakes.make_localconfig(self.root, ALPHA)
+        self.install("youtube", "vlc")
+        self.assertEqual(path.read_bytes(), _fakes.LOCALCONFIG)
+        self.assertNotIn("On a TV", self.errors)
+        self.assertNotIn("resolution", self.errors)
 
     def test_an_install_leaves_them_out_and_refuses_them_alone(self):
         self.assertEqual(self.run_cli("install", "youtube", "discord", "vlc", "--yes", "--no-auto-update"), 0, self.errors)

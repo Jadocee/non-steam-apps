@@ -13,11 +13,11 @@ import stat
 import subprocess
 import sys
 from pathlib import Path
-from typing import Callable, Dict, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Tuple, Union
+from typing import Callable, Dict, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple, Union
 
 from . import (
     __version__, apps, artwork, awake, browser, collection, compat, config, controllers, desktop, device, hdmiaudio, kyty, layouts, lichii, nx2,
-    onpath, polkit, remote, remotekeys, remotelog, selfupdate, steam, steamclient, timer, ui,
+    onpath, polkit, remote, remotekeys, remotelog, resolution, selfupdate, steam, steamclient, timer, ui,
 )
 from . import account as accounts
 from .apps import App
@@ -232,9 +232,9 @@ def _it(chosen: Sequence[object], one: str = "it", more: str = "them") -> str:
     return one if len(chosen) == 1 else more
 
 
-def _apps_counted(results: Sequence[steam.ShortcutResult]) -> str:
+def _apps_counted(found: Sequence[Union[App, steam.ShortcutResult]]) -> str:
     """The apps' names where there are up to three, else how many they are."""
-    return _joined([result.name for result in results]) if len(results) <= 3 else f"{len(results)} apps"
+    return _joined([app.name for app in found]) if len(found) <= 3 else f"{len(found)} apps"
 
 
 def _report(result: steam.ShortcutResult, verb: str, names: Dict[int, str]) -> str:
@@ -372,20 +372,23 @@ def _artwork(paths: Paths, app: App) -> Dict[str, Path]:
 
 
 def _library_changes(root: Path, files: Mapping[int, steam.ShortcutsFile], work: Sequence[Work], found: Dict[str, Dict[str, str]],
-                     record: steam.ArtworkRecord) -> bool:
+                     native: Mapping[str, bool], record: steam.ArtworkRecord) -> bool:
     """Whether refreshing the shortcuts already there, keeping what the user changed, would change Steam's own files.
 
     A Steam Play tool forced on one of them counts: none of the apps runs under one (see :mod:`compat`).
     """
     appids = []
     wanted: Dict[int, Dict[str, Dict[str, str]]] = {}
+    sizes: Dict[int, Dict[int, bool]] = {}
     for app, spec, art in work:
         for result in steam.add_shortcut(files, spec, art, overwrite=False, record=record, create=False, dry_run=True):
             wanted.setdefault(result.account, {}).update(dict.fromkeys(_layout_names(result), found.get(app.controller, {})))
+            sizes.setdefault(result.account, {})[result.appid] = native[app.id]
             appids.append(result.appid)
     return (any(shortcuts.changed for shortcuts in files.values())
             or any(controllers.assign(root, account, titles, dry_run=True) for account, titles in wanted.items())
-            or bool(compat.forced(root, appids)))
+            or bool(compat.forced(root, appids))
+            or any(resolution.assign(root, account, shortcuts, dry_run=True) for account, shortcuts in sizes.items()))
 
 
 def steam_add(paths: Paths, chosen: Sequence[App], user: str = "all", restart: bool = True, overwrite: bool = True,
@@ -396,7 +399,8 @@ def steam_add(paths: Paths, chosen: Sequence[App], user: str = "all", restart: b
     With ``overwrite``, as install and ``steam add`` do, each shortcut, its artwork and its controller layout
     become NonSteamApps' again and the apps join the collection. Without it, as update does, only shortcuts
     already there are refreshed and what the user changed stays; Steam is closed only when its own files must
-    change. Either way, the shortcuts keep Steam's overlay off and no Steam Play tool stays forced on them.
+    change. Either way, the shortcuts keep Steam's overlay off, no Steam Play tool stays forced on them, and a
+    resolution chosen in Steam stays (see :mod:`resolution`).
     """
     root = steam.find_steam_root()
     if root is None:
@@ -411,9 +415,10 @@ def steam_add(paths: Paths, chosen: Sequence[App], user: str = "all", restart: b
     work: List[Work] = [
         (app, _spec(paths, app), _artwork(paths, app)) for app in chosen
     ]
+    native = {app.id: resolution.applies(config.read_settings(paths.settings).get(resolution.SETTING), app) for app in chosen}
     files = steam.open_shortcuts(root, accounts)
     moving = any(steam.shortcut_status(files, str(paths.shared_app_link(app.id))) for app in chosen)
-    if not overwrite and not moving and not _library_changes(root, files, work, found_layouts, record):
+    if not overwrite and not moving and not _library_changes(root, files, work, found_layouts, native, record):
         for app, spec, art in work:
             steam.add_shortcut(files, spec, art, app.logo_size, overwrite=False, record=record, create=False)
         record.save()
@@ -424,11 +429,14 @@ def steam_add(paths: Paths, chosen: Sequence[App], user: str = "all", restart: b
     moved: Dict[int, List[int]] = {}
     retired: List[int] = []
     owners: Dict[int, App] = {}
-    native: Dict[int, str] = {}
+    freed: Dict[int, str] = {}
     waiting: List[str] = []
+    resized: Set[str] = set()
+    unsized: List[str] = []
     name = _collection_name(paths)
     ident = _collection_id()
     wanted: Dict[int, Dict[str, Dict[str, str]]] = {}
+    sizes: Dict[int, Dict[int, bool]] = {}
     results: List[steam.ShortcutResult] = []
     retry = ("steam add" if overwrite else "steam refresh") + _apart(paths, chosen) + (f" --user {user}" if user != "all" else "")
     with steamclient.closed(f"{paths.command} {retry}", restart, agreed):
@@ -442,9 +450,14 @@ def steam_add(paths: Paths, chosen: Sequence[App], user: str = "all", restart: b
                 added.setdefault(result.account, []).append(result.appid)
                 owners[result.appid] = app
                 wanted.setdefault(result.account, {}).update(dict.fromkeys(_layout_names(result), found_layouts.get(app.controller, {})))
+                sizes.setdefault(result.account, {})[result.appid] = native[app.id]
         for account, shortcuts in files.items():
             shortcuts.save()
             controllers.assign(root, account, wanted.get(account, {}), force=overwrite)
+            changed = resolution.assign(root, account, sizes.get(account, {}))
+            resized.update(owners[appid].id for appid in changed or ())
+            if changed is None and any(sizes.get(account, {}).values()):
+                unsized.append(names.get(account) or str(account))
         for account in files:
             created = [result for result in results if result.account == account and result.created]
             changed = [result for result in results if result.account == account and not result.created and (overwrite or result.changed)]
@@ -464,10 +477,17 @@ def steam_add(paths: Paths, chosen: Sequence[App], user: str = "all", restart: b
                 collection.update(path, ident, _collection_label(name), add=added.get(account, []) if overwrite else moved[account])
             else:
                 collection.delete(path, ident)
-        native = compat.clear(root, owners, retired)
+        freed = compat.clear(root, owners, retired)
     record.save()
-    for appid, tool in sorted(native.items()):
+    for appid, tool in sorted(freed.items()):
         ui.ok(f"{owners[appid].name} no longer forces the Steam Play tool {tool}: like every NonSteamApps app, it runs natively")
+    for given, at in ((True, "now runs {} at its full resolution"), (False, "again runs {} at the resolution Steam chooses")):
+        those = [app for app in chosen if app.id in resized and native[app.id] == given]
+        if those:
+            ui.ok(f"On a TV, Game Mode {at.format(_apps_counted(those))}")
+    if unsized:
+        ui.info(f"Steam's settings for {_joined(unsized)} could not be changed, so there, an app's full resolution on a TV takes "
+                f"{RESOLUTION_HINT}")
     if moved:
         ui.ok(f"Gave this {device.current().name}'s shortcuts app IDs of their own, so that Steam plays them here rather than offering to "
               f"stream them from another device of the account")
@@ -519,6 +539,7 @@ def steam_remove(paths: Paths, chosen: Sequence[App], user: str = "all", restart
                 for ident, label in ((_collection_id(), _collection_label(name)), (collection.SHARED_ID, name)):
                     collection.update(path, ident, label, remove=[result.appid for _, result in mine])
             controllers.release(root, account, [title for app, result in mine if app.controller for title in _layout_names(result)])
+            resolution.assign(root, account, {result.appid: False for _, result in mine})
         everyone = steam.open_shortcuts(root, steam.account_ids(root))
         gone = [app for app in present if not _shortcuts(everyone, paths, app)]
         compat.clear(root, gone=[result.appid for app, result in removed if app in gone])
@@ -704,8 +725,6 @@ def _summary(paths: Paths, managed: Sequence[App], new: Sequence[App], separate:
         row("Films", f"none in {_names(playing)} until you accept Widevine's terms. To do so, run: {paths.command} install {_ids(playing)}")
     elif playing and not any(_runtime(paths).widevine.glob("*/manifest.json")):
         row("Films", "if the first one does not play, close the app after a minute and open it again, as Helium downloads Widevine meanwhile")
-    if added and device.current().tv:
-        row("TV", f"for an app's full resolution, open it in Game Mode: {RESOLUTION_HINT}")
     row("Updates", ("every week by themselves. To update at once" if args.auto_update else "by hand only. To update") + f", run: {paths.command} update")
     row("Settings", str(paths.settings))
     for line in todo:
@@ -1559,11 +1578,14 @@ def _problems(paths: Paths, flatpak: Flatpak, record: Record, settings: Dict[str
                       "Steam ▸ Settings ▸ Storage shows what takes the space.")
 
 
-def _app_details(paths: Paths, app: App, status: str, results: Sequence[steam.ShortcutResult], names: Dict[int, str]) -> None:
-    """Print what doctor knows of ``app``: its ``status``, its shortcuts, its data, its artwork and the end of its last launch log."""
+def _app_details(paths: Paths, app: App, status: str, results: Sequence[steam.ShortcutResult], names: Dict[int, str],
+                 sizes: Mapping[int, Mapping[int, str]]) -> None:
+    """Print what doctor knows of ``app``: its ``status``, its shortcuts, each with its resolution in ``sizes``, its data, its artwork
+    and the end of its last launch log."""
     print(f"  {app.id:<10} {status}")
     for result in results:
         print(f"  {'':<10} {_report(result, 'in the library as', names)}")
+        print(f"  {'':<12} resolution on a TV: {sizes[result.account].get(result.appid, 'as Steam chooses')}")
     if app.browser or app.system or app.release or app.appimage:
         folders = sorted(path for name in dict.fromkeys((app.profiles_name, app.id)) for path in (paths.profiles / name).glob("*") if path.is_dir())
     else:
@@ -1635,10 +1657,12 @@ def cmd_doctor(args, paths: Paths, flatpak: Flatpak) -> int:
             print(f"  {'':<10} {line}")
     installed = flatpak.installed() if flatpak.available() else {}
     shown = asked or [app for app in apps.APPS if args.all and (app.id in record.apps or app.flatpak and app.flatpak in installed)]
+    sizes = {account: resolution.described(root, account) for account in files} if root and shown else {}
     if shown:
         print(ui.bold("Apps"))
     for app in shown:
-        _app_details(paths, app, _describe(app, record, installed.get(app.flatpak), engines.get(app.engine)), _shortcuts(files, paths, app), names)
+        _app_details(paths, app, _describe(app, record, installed.get(app.flatpak), engines.get(app.engine)), _shortcuts(files, paths, app), names,
+                     sizes)
     problems += _problems(paths, flatpak, record, settings, root, files, names)
     if not problems:
         print("\n ✓  Nothing that doctor checks is wrong")

@@ -17,7 +17,7 @@ NonSteamApps tells the device it runs on by what its firmware calls it, as Steam
   - **Scale:** in Game Mode, the apps laid out for a desktop's screen are shown 1.25 times larger too: Element, Signal, Discord, Bitwarden, VLC, Prism Launcher, Files, ProtonUp-Qt, and the windows of Eden, Eden-NX2, Lichii and KytyPS5's launcher. Protontricks and Winetricks get larger text, as GTK scales only by whole numbers. YouTube and Jellyfin keep their TV layouts, made to be read from across a room, which already suit the Deck's screen, and LocalSend, Bottles and chiaki-ng are made for small screens and touch already. `TV_SCALE` sets another scale.
   - **Touch:** the apps whose controller layouts are made from Steam's Web Browser layout get touches as touches, as Helium does: Element, Signal, Discord, Bitwarden, VLC, Jellyfin, LocalSend, Files and the Proton and Wine tools. So does chiaki-ng, whose touchscreen is the console's touchpad. The games' layouts, for YouTube, the emulators, Bottles and Prism Launcher, keep Steam's touchscreen as a mouse, which taps reliably in a game.
 
-The rest adapts to the screen rather than the device, so a Steam Deck docked to a TV gets the TV's set-up: the TV scale, Eden's console mode and the full resolution of [On a TV](../README.md#on-a-tv-use-its-full-resolution).
+The rest adapts to the screen rather than the device, so a Steam Deck docked to a TV gets the TV's set-up: the TV scale, the TV's full resolution (see [On a TV](../README.md#on-a-tv-use-its-full-resolution)) and, by the resolution Steam then runs Eden at, its console mode.
 
 ## Steam Frame
 
