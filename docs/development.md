@@ -17,7 +17,7 @@ CI (`.github/workflows/ci.yml`) runs the unit tests, ShellCheck, pyflakes and th
 | `src/share/` | Default settings, the services of the weekly update and the TV's remote (`systemd/`), Helium's public signing key (fingerprint `BE67 7C19 89D3 5EAB 2C5F 26C9 3516 01AD 01D6 378E`), Helium's focus extension, ProtonDB's and SteamDB's extensions, KytyPS5's stand-in terminal, Bitwarden's polkit action and its extension's way to the desktop app (`bitwarden/`), the `xdg-open` that hands an app's links to Helium (`sandbox/`), VacuumTube's SteamOS theme (`userstyles/`) and the artwork's template (`artwork/card.html`), with the Inter Display font it is set in, cut down to Basic Latin (`artwork/OFL.txt`) |
 | `assets/src/<app>/icon.svg`, `assets/artwork/<app>` | NonSteamApps' own icon for each app, and the artwork drawn around it, used where the app's own icon cannot be had |
 | `tests/fakes/` | Stand-ins for `flatpak`, `steam`, `systemctl`, `sudo` and the other programs the tests must not run, and for a device's DMI tables, device tree and machine ID; `tests/_fakes.py` also builds stand-in Helium, KytyPS5 and Lichii releases |
-| `compose.yaml`, `tests/containers/` | The test containers: an image like CI's (`ci/`), a SteamOS image (`steamos/`), and the scripts their services run |
+| `compose.yaml`, `tests/containers/` | The test containers: an image like CI's (`ci/`), a SteamOS image (`steamos/`), one of the Steam Frame's ARM64 packages (`frame/`), and the scripts their services run |
 
 [ADR 0001](decisions/0001-multi-app-steam-integration.md) records each decision and what was tried for it, in numbered items. To list them:
 

@@ -28,7 +28,7 @@ Each Steam account's shortcut starts the app with `--steam-account <ID>`. NonSte
 | Helium, Prime Video, HBO Max, Netflix, Disney+, ProtonDB, SteamDB, Nexus Mods, IsThereAnyDeal, GG.deals, OpenCritic, Steam Ladder | A Helium profile in `~/.local/share/nonsteamapps/profiles/<app>/<ID>` |
 | Proton Mail, Proton Calendar | One Helium profile they share, in `~/.local/share/nonsteamapps/profiles/proton/<ID>`, so one sign-in serves both |
 
-Started from the applications menu, VacuumTube, Element, Signal, Discord and VLC use their usual data instead, and Jellyfin uses its default profile. To give every account the same data, set `PROFILE_PER_STEAM_ACCOUNT=0` in `~/.config/nonsteamapps/nonsteamapps.conf`.
+Started from the applications menu, an app uses its usual data instead: Jellyfin and chiaki-ng their default profiles, and Helium the one in `~/.config/net.imput.helium`. To give every account the same data, set `PROFILE_PER_STEAM_ACCOUNT=0` in `~/.config/nonsteamapps/nonsteamapps.conf`.
 
 ## How Element keeps your sign-in
 

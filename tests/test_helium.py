@@ -56,6 +56,26 @@ class SignatureTests(unittest.TestCase):
         stranger = Runtime(self.dir / "helium", self.dir / "key.asc", fingerprint="0" * 40)
         self.assertIn("not signed with Helium's key", stranger.flaw(archive, Build("0.0.0.2")))
 
+    def test_a_release_comes_with_its_signature_and_is_installed_only_where_that_fits(self):
+        release, asked = self.runtime.build("0.0.0.1"), []
+
+        def download(url, target, progress=None):
+            asked.append(url)
+            shutil.copyfile(self.dir / url.rsplit("/", 1)[1], target)
+
+        with mock.patch("nonsteamapps.net.download", side_effect=download), \
+                mock.patch("nonsteamapps.helium.Runtime.latest", return_value=release):
+            self.assertEqual(self.runtime.update(), "0.0.0.1")
+            address = f"https://github.com/imputnet/helium-linux/releases/download/0.0.0.1/{self.archive.name}"
+            self.assertEqual(asked, [f"{address}.asc", address])
+            self.assertIsNone(self.runtime.update())
+            self.archive.write_bytes(self.archive.read_bytes() + b"tampered")
+            other = Runtime(self.dir / "other", self.dir / "key.asc", fingerprint=self.fingerprint)
+            with self.assertRaisesRegex(BuildError, "not signed with Helium's key"):
+                other.update()
+        for runtime, current in ((self.runtime, "0.0.0.1"), (other, None)):
+            self.assertEqual((runtime.current(), runtime.downloads.exists()), (current, False))
+
     def test_a_check_that_cannot_be_made_says_why(self):
         (self.dir / "key.asc").write_text("not a key")
         self.assertIn(f"gpg could not read Helium's key, {self.dir / 'key.asc'}", self.runtime.flaw(self.archive, Build("0.0.0.1")))

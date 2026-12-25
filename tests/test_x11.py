@@ -3,15 +3,23 @@ import os
 import queue
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import unittest
-from pathlib import Path
 
 import _paths
 from nonsteamapps import x11
 
 LIB = x11.library()
+WATCH = """
+import functools, os, sys
+sys.path.insert(0, sys.argv[1])
+from nonsteamapps import x11
+x11.keep_fullscreen = functools.partial(x11.keep_fullscreen, patience=0.05)
+x11.watch(["im.riot.Riot", "Element"], os.getpid())
+os.execvp("sleep", ["sleep", "30"])
+"""
 
 
 class MatchingTests(unittest.TestCase):
@@ -70,24 +78,19 @@ class SetClassHint(ctypes.Structure):
 @unittest.skipUnless(LIB and shutil.which("Xvfb"), "needs libX11 and Xvfb")
 class XServerTests(unittest.TestCase):
     def setUp(self):
-        number = next(n for n in range(90, 200) if not Path(f"/tmp/.X{n}-lock").exists() and not Path(f"/tmp/.X11-unix/X{n}").exists())
-        self.name = f":{number}"
-        self.server = subprocess.Popen(["Xvfb", self.name, "-nolisten", "tcp", "-screen", "0", "1280x720x24"],
-                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.server = subprocess.Popen(["Xvfb", "-displayfd", "1", "-nolisten", "tcp", "-screen", "0", "1280x720x24"],
+                                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
         self.addCleanup(self.stop_server)
+        self.name = f":{self.server.stdout.readline().strip()}"
         LIB.XOpenDisplay.restype = ctypes.c_void_p
-        deadline = time.monotonic() + 10
-        self.display = None
-        while not self.display and time.monotonic() < deadline:
-            time.sleep(0.05)
-            self.display = LIB.XOpenDisplay(self.name.encode())
+        self.display = LIB.XOpenDisplay(self.name.encode())
         self.assertTrue(self.display, "Xvfb did not start")
         self.addCleanup(LIB.XCloseDisplay, self.display)
         self.root = LIB.XDefaultRootWindow(self.display)
 
     def stop_server(self):
         self.server.terminate()
-        self.server.wait(timeout=10)
+        self.server.communicate(timeout=10)
 
     def make_window(self, name, kind, transient_for=0):
         LIB.XCreateSimpleWindow.restype = ctypes.c_ulong
@@ -247,6 +250,21 @@ class XServerTests(unittest.TestCase):
         self.assertEqual(len(self.requests(1)), 1)
         time.sleep(0.1)
         self.assertEqual((end(), reports.empty()), ([1], True))
+
+    def test_the_launchers_helper_reports_to_the_log_keeps_watching_and_ends_with_the_app(self):
+        self.listen()
+        self.make_window("zenity", "Zenity")
+        app = subprocess.Popen([sys.executable, "-B", "-c", WATCH, str(_paths.LIB)], env={**os.environ, "DISPLAY": self.name},
+                               stdout=subprocess.PIPE, text=True)
+        self.addCleanup(app.stdout.close)
+        self.addCleanup(app.wait)
+        self.addCleanup(app.kill)
+        self.assertEqual(app.stdout.readline(), "  no window called im.riot.Riot or Element has shown in 60 seconds, so none is made "
+                                                "full screen; shown: Zenity\n")
+        window = self.make_window("im.riot.riot", "im.riot.Riot")
+        self.assertEqual([found[0] for found in self.requests(1)], [window])
+        app.kill()
+        self.assertEqual(app.communicate(timeout=10)[0], "")
 
     def test_a_window_is_asked_again_when_the_window_manager_records_that_it_left_full_screen(self):
         LIB.XChangeProperty.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_int, ctypes.c_int,

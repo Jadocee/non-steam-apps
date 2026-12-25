@@ -1,4 +1,5 @@
 import os
+import select
 import shutil
 import signal
 import socket
@@ -14,6 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 import _fakes
+import _paths
 from _fakes import cec_mappings, cec_message, wait_for
 from nonsteamapps import appmenu, cecwatch, inputs, remote, remotekeys, remotelog
 
@@ -419,14 +421,14 @@ class ServiceTests(unittest.TestCase):
         for release in (b"\x45", b"\x8b\x01"):
             with self.subTest(release=release.hex(" ")):
                 cecd = self.cecd()
-                _, stop, _ = self.serve()
+                lines, stop, _ = self.serve()
                 keyboard = FakeKeyboard.made[-1]
                 now = time.monotonic_ns()
                 cecd.receive(b"\x44\x02", now - 500 * MS)
                 cecd.receive(b"\x44\x02", now)
                 self.assertTrue(wait_for(lambda: len(keyboard.typed) >= 4), keyboard.typed)
                 cecd.receive(release, time.monotonic_ns())
-                time.sleep(0.05)
+                self.assertTrue(wait_for(lambda: any(line.startswith("TV let go ") for line in lines)), lines)
                 typed = len(keyboard.typed)
                 time.sleep(0.25)
                 self.assertEqual(keyboard.typed, [108] * typed)
@@ -526,17 +528,20 @@ class ServiceTests(unittest.TestCase):
 
     def test_systemd_stops_the_service_at_once_and_cecd_gets_its_keys_back(self):
         cecd = self.cecd()
-        program = ("import functools\n"
+        program = ("import functools, runpy, sys\n"
+                   "library = sys.argv.pop(1)\n"
+                   "sys.path.insert(0, library)\n"
                    "from nonsteamapps import remotekeys\n"
                    "class Silent:\n"
                    "    def __init__(self, *details): pass\n"
                    "    def close(self): pass\n"
                    "remotekeys.serve = functools.partial(remotekeys.serve, make_keyboard=Silent)\n"
-                   "raise SystemExit(remotekeys.main())\n")
-        environ = {**os.environ, **self.environ, "PYTHONPATH": str(Path(remotekeys.__file__).parents[1]), "PYTHONDONTWRITEBYTECODE": "1"}
-        service = subprocess.Popen([sys.executable, "-c", program], env=environ, stdout=subprocess.PIPE, text=True)
+                   "runpy.run_path(f'{library}/nonsteamapps-cli', run_name='__main__')\n")
+        service = subprocess.Popen([sys.executable, "-I", "-S", "-B", "-c", program, str(_paths.LIB), "remote-keys"],
+                                   env={**os.environ, **self.environ}, stdout=subprocess.PIPE, text=True)
         self.addCleanup(service.stdout.close)
         self.addCleanup(service.kill)
+        self.assertTrue(select.select([service.stdout], [], [], 10)[0], "the service's first line stays in its buffer")
         self.assertIn("types the TV remote's buttons", service.stdout.readline())
         self.assertTrue(self.link.is_symlink())
         service.send_signal(signal.SIGTERM)

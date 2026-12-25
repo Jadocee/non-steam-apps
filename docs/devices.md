@@ -2,11 +2,11 @@
 
 ## Steam Machine or Steam Deck
 
-NonSteamApps tells the device it runs on by what its firmware calls it, as SteamOS Manager does: a Steam Machine (board `Fremont`), a Steam Deck (`Jupiter`, the LCD model) or a Steam Deck OLED (`Galileo`). Valve's headset has [a section of its own](#steam-frame), and any other PC is set up as a Steam Machine is. The installer names the device it sets the apps up for. On a Steam Deck:
+NonSteamApps tells the device it runs on by what its firmware calls it, as SteamOS Manager does: a Steam Machine (board `Fremont`), a Steam Deck (`Jupiter`, the LCD model) or a Steam Deck OLED (`Galileo`). Valve's headset has [a section of its own](#steam-frame), and any other PC is set up as a Steam Machine is, except that chiaki-ng streams in SDR. The installer names the device it sets the apps up for. On a Steam Deck:
 
 - **Sleep:** the apps stay open while it sleeps, as a handheld's apps do, and carry on where they were when it wakes; `CLOSE_BEFORE_SLEEP` can still name apps to close.
 - **Eden-NX2:** the installer does not offer it. Its author asks for a graphics chip with 8 GB of memory of its own and 16 GB of RAM, more than a Steam Deck has, and it is built on the device, which takes longer on the Deck's low-power processor. `nonsteamapps install edennx2` still installs it, saying why it is not offered.
-- **KytyPS5:** games keep its own 1280×720, which runs faster there than the 1080p it gets on a TV.
+- **KytyPS5:** games keep its own 1280 × 720, which runs faster there than the 1080p it gets on a TV.
 - **chiaki-ng:** it streams in HDR on a Steam Deck OLED, whose screen shows it, and in SDR on the LCD model, at 1080p even on the Deck's 800-line screen, as chiaki-ng's guide recommends, and puts the console to sleep when the Deck sleeps. It reads the Deck's gyro, and can play haptics on its trackpads.
 - **Helium**, and the apps that run in it, on the Deck's 7-inch touchscreen:
   - **Scale:** in Game Mode, pages are shown 1.25 times larger, as a 1024 × 640 screen, as Steam's own shortcut for Chrome on a Steam Deck does. `TV_SCALE` sets another scale.

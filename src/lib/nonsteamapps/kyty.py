@@ -30,6 +30,7 @@ from typing import List, Optional, Sequence
 from . import builds
 from .apps import ini_entries
 from .builds import BuildError
+from .fsutil import atomic_write_json
 
 LAUNCHER = "kyty_launcher"
 EMULATOR = "kyty_emulator"
@@ -121,7 +122,7 @@ class Runtime(builds.Builds):
                 _replace(target, lambda temporary, source=source: _hardlink(source, temporary))
             elif not (target.is_symlink() and os.readlink(target) == str(source)):
                 _replace(target, lambda temporary, source=source: temporary.symlink_to(source))
-        record.write_text(json.dumps(names), encoding="utf-8")
+        atomic_write_json(record, names, compact=True)
         return home / LAUNCHER
 
 

@@ -184,6 +184,16 @@ class HomeTests(unittest.TestCase):
         self.assertEqual((self.home / kyty.SETTINGS_FILE).read_text(), "[MainDialog]\n")
         self.assertEqual((self.home / "notes.txt").read_text(), "mine")
 
+    def test_a_start_on_a_full_disk_works_and_forgets_no_link_so_that_the_next_build_takes_every_place(self):
+        self.runtime.activate(OLDER)
+        self.runtime.prepare_home(self.home)
+        with _fakes.full_disk():
+            self.runtime.prepare_home(self.home)
+        self.runtime.activate(TAG)
+        self.runtime.prepare_home(self.home)
+        for name in (kyty.LAUNCHER, kyty.EMULATOR):
+            self.assertTrue(os.path.samefile(self.home / name, self.root / TAG / name))
+
     def test_the_links_can_be_taken_out_again_leaving_the_data(self):
         self.runtime.prepare_home(self.home)
         (self.home / "_SaveData").mkdir()

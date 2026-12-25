@@ -39,16 +39,16 @@ A Steam Deck is not offered Eden-NX2, and a Steam Frame leaves out Discord, Eden
 - **Every Steam account.** Each one gets the shortcuts, a collection such as **NonSteamApps (Steam Machine)**, and sign-ins of its own (see [Your data, and each Steam account's](docs/data-and-privacy.md)).
 - **Each app's own icon.** NonSteamApps draws the library's artwork on your device around the icon each app ships (see [Artwork](docs/artwork.md)).
 - **Native, never Proton.** Every app is a native Linux app, which Proton or the Steam Linux Runtime would keep from starting, so every install and update removes a compatibility tool forced on one.
-- **Controller layouts.** Every app gets a layout of its own, and in most, holding **Menu** quits (see [The apps](docs/apps.md)).
+- **Controller layouts.** Every app gets a layout made for it or for apps of its kind, and in most, holding **Menu** quits (see [The apps](docs/apps.md)).
 - **Websites like a console's apps.** Helium's apps open without first-run pages or prompts, dark and scaled for the TV; the arrow keys move between links and buttons, and ads and trackers are blocked (see [Helium apps](docs/helium.md)).
 - **Out of friends' sight.** Steam shows friends the name of a non-Steam game while it runs, and its **Mark as Private** does not work for one. So your account is Invisible while an app Steam started runs, and your status comes back when the last one closes. Chat still works (`INVISIBLE_WHILE_RUNNING`).
-- **Closed before sleep.** Game Mode sleeps with its apps open, and a video plays on when the device wakes. So NonSteamApps closes the apps first, except those where closing could lose work, and on a Steam Deck or a Steam Frame (`CLOSE_BEFORE_SLEEP`).
+- **Closed before sleep.** Game Mode sleeps with its apps open, and a video plays on when the device wakes. So NonSteamApps closes the apps first, except those where closing could lose work. On a Steam Deck or a Steam Frame, they stay open (`CLOSE_BEFORE_SLEEP`).
 - **Paused when the TV switches away** or turns off, as far as the TV says so over HDMI-CEC (`PAUSE_WHEN_TV_SWITCHES`).
 - **The TV remote's keys never stick.** NonSteamApps types the remote's buttons on a keyboard of its own, each key pressed and let go at once, so that Steam's navigation sound does not go on without end after the remote has woken the screen (`REMOTE_KEYBOARD`).
 - **Sign-ins in Game Mode.** Steam's own browser cannot hand a sign-in back to an app. So Element's, Bitwarden's and chiaki-ng's open in Helium, in front of the app, and return to it, chiaki-ng's through the clipboard.
 - **Bitwarden in the browser.** While Bitwarden is installed, the Helium browser has its extension, linked to the desktop app.
 - **Konsole on the taskbar** in Desktop Mode, pinned once: taken off, it stays off, and uninstalling NonSteamApps takes it off only if NonSteamApps put it there.
-- **Updates.** A weekly timer updates the apps NonSteamApps installed, Helium included; `nonsteamapps update` updates NonSteamApps too.
+- **Updates.** A weekly timer updates Helium and the apps NonSteamApps installed from Flathub; `nonsteamapps update` also updates NonSteamApps itself, KytyPS5, Lichii and Eden-NX2.
 
 The names in brackets are [settings](#configuration).
 
@@ -69,33 +69,33 @@ The names in brackets are [settings](#configuration).
 ## Requirements
 
 - SteamOS 3.9, Valve's Stable release, or 3.10, in Beta; 3.9 stops being supported once 3.10 reaches Stable. On a Steam Frame, SteamOS 0.5 or newer (see [Steam Frame](docs/devices.md#steam-frame)). Another Linux system with Steam, Flatpak and the programs below may work, but is not tested
-- Python 3.14 or newer, `flatpak`, `tar` and `xz`, `gpg` to check Helium's signature, and `curl` to download the installer; all are included with SteamOS
+- Python 3.14 or newer, `flatpak`, `gpg` to check Helium's signature, and `curl` and `tar` to download the installer; all are included with SteamOS
 - An internet connection. The first install of each app also downloads its Flatpak runtime or Helium, which takes a while.
 - For Eden-NX2, which is built on the device: about 2 GB free, and 4 GB more the first time, for Flathub's KDE SDK (a 1.2 GB download). A build took 19 minutes on four processor cores in testing, and takes longer on fewer.
 
 ## Install
 
-In Desktop Mode, open Konsole and run:
+In Desktop Mode (**Steam → Power → Switch to Desktop**), open Konsole from the applications menu and run the command below. On a Steam Frame, read [Steam Frame](docs/devices.md#steam-frame) first.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Jadocee/non-steam-apps/main/install.sh | bash
 ```
 
-On a Steam Frame, read [Steam Frame](docs/devices.md#steam-frame) first. The installer asks about the apps in turn, those of a kind together: 15 questions on a Steam Machine, 14 on a Steam Deck or a Steam Frame. **Enter** answers yes. An app already installed stays installed whatever the answer: yes sets it up afresh, and no leaves it as it is. Eden-NX2 has a question to itself, as it is built on the device, which can take an hour. To install some apps without the questions, name them, by ID or by the name in the library:
+The installer asks about the apps in turn, those of a kind together: 15 questions on a Steam Machine, 14 on a Steam Deck or a Steam Frame. **Enter** answers yes. An app already installed stays installed whatever the answer: yes sets it up afresh, and no leaves it as it is. Eden-NX2 has a question to itself, as it is built on the device, which can take an hour. To install some apps without the questions, name them, by ID or by the name in the library:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Jadocee/non-steam-apps/main/install.sh | bash -s -- youtube jellyfin
 ```
 
-Everything else it has to know, the installer asks next, before it downloads anything: whether to accept Widevine's terms, where you chose a streaming app; your password, for LocalSend's port and Bitwarden's unlocking; and whether Steam may close at the end, as it must while its library changes. It then runs to its end by itself, starts Steam again and says where the apps are and what each needs first. A Steam Deck on battery stays awake meanwhile. Eden-NX2 is built last, once the other apps are in Steam. If you stop the installer with Ctrl+C, it names the command that goes on from there.
+Everything else it has to know, the installer asks next, before it downloads anything: whether to accept Widevine's terms, where you chose a streaming app, to which **Enter** answers no; your password, for LocalSend's port and Bitwarden's unlocking; and whether Steam may close at the end, as it must while its library changes. It then runs to its end by itself, starts Steam again and says where the apps are, which is **Library → Non-Steam** and a collection of their own, and what each needs first. A Steam Deck on battery stays awake meanwhile. Eden-NX2 is built last, once the other apps are in Steam. If you stop the installer with Ctrl+C, it names the command that goes on from there.
 
-From a clone, run `./install.sh [APP...]`. In Game Mode the installer stops before it changes anything, as it cannot close Steam there.
+From a clone, run `./install.sh [APP...]`. In Game Mode the installer copies NonSteamApps, then stops before it installs an app or changes Steam's library, as it cannot close Steam there, and names the command to run in Desktop Mode.
 
 | Option | Effect |
 | --- | --- |
 | `--steam-user all\|auto\|ID` | Steam accounts that get shortcuts: all (default), the most recent sign-in, or one account |
 | `--no-steam` | Leave the Steam library alone |
-| `--no-restart-steam` | Leave Steam closed afterwards |
+| `--no-restart-steam` | Leave Steam closed afterwards; on a Steam Frame, and over SSH in Game Mode, it starts again all the same |
 | `--no-auto-update` | Do not install the weekly update timer |
 | `--helium-archive FILE` | Install Helium from a downloaded release archive, with its `.asc` signature beside it |
 | `--kytyps5-archive FILE` | Install KytyPS5 from a downloaded Linux build, named as its releases name them; it is checked against GitHub unless `--skip-verify` is given |
@@ -138,13 +138,13 @@ curl -fsSL https://raw.githubusercontent.com/Jadocee/non-steam-apps/main/uninsta
 
 or `nonsteamapps uninstall`, or `./uninstall.sh` from a clone. It asks first whether to remove all of NonSteamApps: its Steam shortcuts and collection, the apps it installed, Helium, its other downloads, its update timer and its command. Answer no to choose the apps to remove instead: it asks about each app you have, and about the apps of a kind together first, then one by one; Enter keeps an app each time. Either way, it then asks whether to delete their sign-ins and data for every Steam account too; Enter keeps them, so that an app installed again finds them.
 
-To remove only some apps, `nonsteamapps remove` asks the same questions, and `nonsteamapps remove youtube vlc` removes those named. An app installed another way, for example through Discover, stays installed; only its Steam shortcut goes. NonSteamApps keeps a record of the Flatpaks it installed itself, which `--keep-app` leaves as it is, so an app it installed and you kept is still uninstalled when you later remove it with NonSteamApps. Each install says which kind an app is, and `nonsteamapps list` and `nonsteamapps doctor` say it as `installed by NonSteamApps` or `installed another way`.
+To remove only some apps, `nonsteamapps remove` asks the same questions, and `nonsteamapps remove youtube vlc` removes those named. An app installed another way, for example through Discover, stays installed; only its Steam shortcut goes. NonSteamApps keeps a record of the Flatpaks it installed itself, which `--keep-app` leaves as it is, so an app it installed and you kept is still uninstalled when you later remove it with NonSteamApps. Each install says which kind an app is, and `nonsteamapps list` and `nonsteamapps doctor APP` say it as `installed by NonSteamApps` or `installed another way`.
 
 | Option | Effect |
 | --- | --- |
 | `--purge` | Delete the sign-ins and data too, without asking; with `uninstall`, your settings as well |
-| `--keep-apps` (`uninstall`), `--keep-app` (`remove`) | Remove only the Steam shortcuts and keep the apps installed |
-| `--no-restart-steam` | Leave Steam closed afterwards |
+| `--keep-apps` (`uninstall`), `--keep-app` (`remove`) | Remove only the Steam shortcuts and keep the apps installed. `uninstall` still deletes Helium, KytyPS5 and Lichii, which are in NonSteamApps' own folder |
+| `--no-restart-steam` | Leave Steam closed afterwards; on a Steam Frame, and over SSH in Game Mode, it starts again all the same |
 | `-y`, `--yes` | Answer yes to every question: `uninstall --yes` removes everything, keeping sign-ins unless `--purge` is given; `remove --yes` needs the apps named |
 
 ## On a TV: use its full resolution
@@ -153,7 +153,7 @@ In Game Mode, Steam runs a game at no more than its **Maximum Game Resolution**,
 
 To set another for one app, connect the TV, select the app in your library, then **⚙ → Properties → Shortcut → Maximum Game Resolution**. NonSteamApps leaves what you choose there as it is. An app's own resolution, **Native** too, comes before the one set for every game under **Settings → Display**.
 
-Game Mode shows a window that is not full screen at its own size, scaled to fit, with black bars, and, except on SteamOS 3.10, ignores a request to maximise it. So NonSteamApps opens Files, Prism Launcher, Eden, Eden-NX2, Lichii, ProtonUp-Qt and the Helium browser as large as the screen, and asks for the windows of the Helium browser, Element, Signal, Discord and Bitwarden to be full screen; the browser keeps its tabs and address bar. The site apps already run full screen. A resolution that is not 16:9, such as the Steam Deck's own 1280 × 800, still leaves bars on a 16:9 TV, which **Native** avoids.
+Game Mode shows a window that is not full screen at its own size, scaled to fit, with black bars, and, except on SteamOS 3.10, ignores a request to maximise it. So NonSteamApps opens Files, Prism Launcher, Eden, Eden-NX2, Lichii, ProtonUp-Qt and the Helium browser as large as the screen, and asks for the windows of the Helium browser, Element, Signal, Discord, Bitwarden, VLC, KytyPS5 and Bottles to be full screen; the browser keeps its tabs and address bar. The site apps already run full screen. A resolution that is not 16:9, such as the Steam Deck's own 1280 × 800, still leaves bars on a 16:9 TV, which **Native** avoids.
 
 ## Configuration
 
@@ -162,7 +162,7 @@ Game Mode shows a window that is not full screen at its own size, scaled to fit,
 | Setting | Default | Effect |
 | --- | --- | --- |
 | `PROFILE_PER_STEAM_ACCOUNT` | `1` | Separate data for each Steam account (see [Several Steam accounts](docs/data-and-privacy.md#several-steam-accounts)) |
-| `STEAM_COLLECTION` | `NonSteamApps` | Name of the Steam collection that holds the apps in each account, followed by the device's, such as `NonSteamApps (Steam Deck)`; leave empty for no collection |
+| `STEAM_COLLECTION` | `NonSteamApps` | Name of the Steam collection that holds the apps in each account, followed by the device's, such as `NonSteamApps (Steam Deck)`; leave empty for no collection. Takes effect at the next install or `nonsteamapps steam add` |
 | `APP_ICONS` | `1` | Steam artwork drawn around each app's own icon (see [Artwork](docs/artwork.md)); `0` gives every app NonSteamApps' own artwork, from the next install, update or `nonsteamapps steam add` |
 | `HELIUM_SERVICES` | `1` | Let Helium use its services, which deliver Widevine for the streaming apps and keep the ad blocker's filter lists current |
 | `NATIVE_RESOLUTION` | `default` | Which apps Steam runs at the TV's own resolution in Game Mode (see [On a TV](#on-a-tv-use-its-full-resolution)): `default` every app but those that run or stream games, Prism Launcher, Eden, Eden-NX2, Lichii, KytyPS5, chiaki-ng and Bottles; `all` every app, `off` none, and app IDs, such as `youtube jellyfin`, only those. On a Steam Frame, which has no TV, `default` is none. Takes effect at the next `nonsteamapps update` |
@@ -174,7 +174,7 @@ Game Mode shows a window that is not full screen at its own size, scaled to fit,
 | `PAUSE_WHEN_TV_SWITCHES` | `default` | Which apps pause when, in Game Mode, the TV switches to another input or to its own apps, another device takes over the TV, or the TV turns off: `default` pauses those that play video or music, YouTube, Jellyfin, VLC, Helium, Prime Video, HBO Max, Netflix and Disney+; `all` pauses any app with media controls, `off` none, and app IDs, such as `youtube jellyfin`, only those. Nothing resumes by itself. It relies on what the TV sends over HDMI-CEC |
 | `REMOTE_KEYBOARD` | `on` | Where Valve's `cecd` reads the TV's remote, `on` types the remote's buttons on NonSteamApps' own keyboard, each key pressed and let go at once, and `off` leaves them to `cecd`, which holds a key down for as long as the button is (see [Troubleshooting](docs/troubleshooting.md)). Takes effect at the next `nonsteamapps update` |
 
-Where a value or a setting's name cannot be understood, such as `TV_SCALE=150%`, the default applies; in a list of apps, only a name that is no app's ID is left out. `nonsteamapps doctor` and every install and update say so.
+Where a value cannot be understood, such as `TV_SCALE=150%`, the default applies; in a list of apps, only a name that is no app's ID is left out. `nonsteamapps doctor` and every install and update name both, and any setting that does not exist.
 
 Anything you add to a shortcut's **Launch Options** in Steam after `--steam-account <ID>` is passed to the app, for example `--debug-gpu` for VacuumTube. `nonsteamapps update` keeps it; running the installer again sets the options back.
 
@@ -183,7 +183,7 @@ Anything you add to a shortcut's **Launch Options** in Steam after `--steam-acco
 The installer places the `nonsteamapps` command in `~/.local/share/nonsteamapps/bin/`, and puts it on your `PATH` (see [Install again, or update](#install-again-or-update)):
 
 ```text
-nonsteamapps                         what it is for, in a few lines
+nonsteamapps                         how many apps are in use, and the main commands
 nonsteamapps install [APP...]        ask about each app, or take those named, and install or set them up afresh
 nonsteamapps remove [APP...] [--purge] [--keep-app]
                                      remove apps from Steam and uninstall those NonSteamApps installed;
@@ -195,10 +195,12 @@ nonsteamapps update [--apps-only]    update NonSteamApps and your apps, keeping 
                                      and leaves KytyPS5, Lichii and Eden-NX2 as they are
 nonsteamapps rollback [kytyps5|lichii|edennx2]
                                      switch Helium, KytyPS5, Lichii or Eden-NX2 back to the version installed before
-nonsteamapps steam add|remove|status [APP...] [--user all|auto|ID]
+nonsteamapps steam add|refresh|remove|status [APP...] [--user all|auto|ID]
+                                     add your apps to Steam's library again, refresh their shortcuts as an
+                                     update does, take them out of it, or show the shortcuts in it
 nonsteamapps doctor [APP...] [--all]
                                      what is wrong, and the command that puts it right; with APP, that
-                                     app's data and its last launch log, and with --all, every app's
+                                     app's data and the end of its last launch log; with --all, every app's
 nonsteamapps remote-log [--since 1h] [-f]
                                      what the TV's remote sent and when, with cecd's log, from a time ago
                                      such as 10min or a time such as 21:30; -f keeps showing new lines
@@ -230,6 +232,7 @@ nonsteamapps launch APP [--steam-account ID] [--verbose] [-- ARGS]
 - [Eden-NX2](https://git.eden-emu.dev/Takoroka/eden-nx2) by Takoroka, Eden with early Switch 2 support.
 - [Lichii](https://github.com/zortos293/Lichii) by zortos293 and contributors, which builds on Eglantine, Eden, yuzu and Sudachi.
 - [KytyPS5](https://github.com/KytyPS5/KytyPS5) by its contributors, based on [Kyty](https://github.com/InoriRus/Kyty) by InoriRus.
+- [chiaki-ng](https://github.com/chiaki-ng/chiaki-ng) by StreetPea and contributors, built on [Chiaki](https://git.sr.ht/~thestr4ng3r/chiaki).
 - [Prism Launcher](https://github.com/PrismLauncher/PrismLauncher) by its contributors, and the maintainers of its [Flathub package](https://github.com/flathub/org.prismlauncher.PrismLauncher).
 - [ProtonUp-Qt](https://github.com/DavidoTek/ProtonUp-Qt) by DavidoTek and contributors.
 - [Protontricks](https://github.com/Matoking/protontricks) by Matoking and contributors, built on [Winetricks](https://github.com/Winetricks/winetricks).
@@ -239,4 +242,4 @@ nonsteamapps launch APP [--steam-account ID] [--verbose] [-- ARGS]
 - [Steam ROM Manager](https://github.com/SteamGridDB/steam-rom-manager): reference for Steam's shortcut, artwork and controller conventions.
 - [Inter](https://github.com/rsms/inter) by The Inter Project Authors, under the SIL Open Font License, which the artwork's names are set in.
 
-NonSteamApps is not affiliated with Valve, Google, Element, the Matrix.org Foundation, Signal Messenger, Discord Inc., Bitwarden, the Jellyfin project, VideoLAN, LocalSend, imput, ProtonDB, SteamDB, Nexus Mods, IsThereAnyDeal, GG.deals, OpenCritic, Steam Ladder, Proton AG, KDE, the Prism Launcher project, the Eden project, Eden-NX2's author, the Lichii project, Nintendo, the KytyPS5 project, Sony Interactive Entertainment, the ProtonUp-Qt project, the Protontricks project, the Winetricks project, the Wine project, the Bottles project, Mojang Studios, Microsoft, Amazon, Warner Bros. Discovery, Netflix or The Walt Disney Company. YouTube is a trademark of Google LLC; Steam and SteamOS are trademarks of Valve Corporation; Minecraft is a trademark of Mojang Synergies AB; Nintendo Switch and Nintendo Switch 2 are trademarks of Nintendo; PlayStation and PS5 are trademarks of Sony Interactive Entertainment Inc.; other names belong to their owners. The artwork and icons in this repository are NonSteamApps' own; each app's own icon is taken on the device, from the app or site it belongs to, and is not in this repository.
+NonSteamApps is not affiliated with Valve, Google, Element, the Matrix.org Foundation, Signal Messenger, Discord Inc., Bitwarden, the Jellyfin project, VideoLAN, LocalSend, imput, ProtonDB, SteamDB, Nexus Mods, IsThereAnyDeal, GG.deals, OpenCritic, Steam Ladder, Proton AG, KDE, the Prism Launcher project, the Eden project, Eden-NX2's author, the Lichii project, Nintendo, the KytyPS5 project, the chiaki-ng project, Sony Interactive Entertainment, the ProtonUp-Qt project, the Protontricks project, the Winetricks project, the Wine project, the Bottles project, Mojang Studios, Microsoft, Amazon, Warner Bros. Discovery, Netflix or The Walt Disney Company. YouTube is a trademark of Google LLC; Steam and SteamOS are trademarks of Valve Corporation; Minecraft is a trademark of Mojang Synergies AB; Nintendo Switch and Nintendo Switch 2 are trademarks of Nintendo; PlayStation and PS5 are trademarks of Sony Interactive Entertainment Inc.; other names belong to their owners. The artwork and icons in this repository are NonSteamApps' own; each app's own icon is taken on the device, from the app or site it belongs to, and is not in this repository.

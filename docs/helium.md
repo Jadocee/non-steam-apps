@@ -72,7 +72,7 @@ Each new profile also:
 - sends [Global Privacy Control](https://globalprivacycontrol.org), which asks sites not to sell or share your data; some laws, such as California's, require sites to honour it;
 - keeps crash reports off, so no upload question appears after a crash.
 
-NonSteamApps sets these only when it creates a profile, so a change you make in Helium's settings stays.
+A change you make to these in Helium's settings stays through starts and `nonsteamapps update`; running the installer again puts them back.
 
 Left out on purpose:
 

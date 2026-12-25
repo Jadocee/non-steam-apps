@@ -6,8 +6,10 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -104,6 +106,7 @@ class CliTestCase(unittest.TestCase):
         patches.append(mock.patch("nonsteamapps.artwork.fetch", side_effect=self.download_icon))
         patches.append(mock.patch("nonsteamapps.helium.Runtime.latest", return_value=Build("0.0.0.1")))
         patches.append(mock.patch("urllib.request.urlopen", side_effect=urllib.error.URLError("the tests reach no network")))
+        patches.append(mock.patch("nonsteamapps.route.ready", return_value=True))
         self.reload_cecd = mock.MagicMock(return_value=True)
         patches.append(mock.patch("nonsteamapps.remote.reload_cecd", self.reload_cecd))
         self.systemd_calls = []
@@ -198,13 +201,15 @@ class CliTestCase(unittest.TestCase):
         return hero, settings
 
     def launch(self, *argv):
+        """Start an app; return the command it becomes and the stand-in for :func:`launch._redirect`, and keep its log in ``logged``."""
         with mock.patch("nonsteamapps.launch.os.execvp", side_effect=fake_exec), \
                 mock.patch("nonsteamapps.launch.os.execv", side_effect=fake_exec), \
                 mock.patch("nonsteamapps.launch._redirect") as redirect, \
                 mock.patch.object(self.flatpak, "present", return_value=True), \
-                contextlib.redirect_stdout(io.StringIO()):
+                contextlib.redirect_stdout(io.StringIO()) as output:
             with self.assertRaises(Exec) as raised:
                 launch.main([*argv], self.paths, self.flatpak)
+        self.logged = output.getvalue()
         return raised.exception.args[0], redirect
 
 
@@ -274,6 +279,15 @@ class InstallTests(CliTestCase):
         self.assertIn("    Apps:      YouTube and Netflix, in Steam ▸ Library ▸ Non-Steam", screen)
         self.assertNotIn("\r\033[2K", text[text.index("==> Done"):])
         self.assertEqual(screen[-1], "")
+
+    def test_the_readme_says_how_many_questions_each_device_asks(self):
+        readme = (_paths.ROOT / "README.md").read_text(encoding="utf-8")
+        counts = re.search(r"(\d+) questions on a Steam Machine, (\d+) on a Steam Deck or a Steam Frame", readme)
+        for name, count in (("steam-machine", counts[1]), ("steam-deck", counts[2]), ("steam-frame", counts[2])):
+            asked, answers = self.answer([])
+            with self.subTest(name), _paths.on_device(name), answers:
+                self.assertEqual(self.run_cli("install"), 0, self.errors)
+                self.assertEqual(len(asked), int(count))
 
     def test_apps_left_out_leave_the_progress_bars_count(self):
         with mock.patch("nonsteamapps.builds.net.fetch_text", side_effect=OSError("offline")):
@@ -477,6 +491,30 @@ class LaunchTests(CliTestCase):
         self.launch("eden", "--steam-account", str(ALPHA))
         self.assertTrue(record.exists())
         self.assertEqual(self.steam_command.calls(), [])
+
+    def test_the_log_says_when_friends_see_the_app_as_steam_was_not_reached(self):
+        with mock.patch("nonsteamapps.presence.Presence.send", return_value=False):
+            self.launch("youtube", "--steam-account", str(ALPHA))
+        self.assertIn("  could not reach Steam to make the account invisible; friends see the app\n", self.logged)
+
+    def test_the_log_says_how_long_youtube_waited_for_the_network(self):
+        for up, seconds, line in ((True, 3.2, "  waited 3 seconds for the network"),
+                                  (False, 20.1, "  no network after 20 seconds; starting without one")):
+            with self.subTest(up=up), mock.patch.multiple("nonsteamapps.route", ready=mock.DEFAULT, wait=mock.DEFAULT) as route:
+                route["ready"].return_value, route["wait"].return_value = up, seconds
+                self.launch("youtube", "--steam-account", str(ALPHA))
+                self.assertIn(f"{line}\n", self.logged)
+
+    def test_an_app_that_has_started_before_starts_on_a_full_disk(self):
+        names = "youtube", "signal", "jellyfin", "eden", "lichii", "kytyps5", "chiaki", "netflix"
+        self.enterContext(contextlib.chdir("."))
+        self.install(*names)
+        for name in names:
+            with self.subTest(name):
+                argv, _ = self.launch(name, "--steam-account", str(ALPHA))
+                with _fakes.full_disk():
+                    self.assertEqual(self.launch(name, "--steam-account", str(ALPHA))[0], argv)
+                self.assertIn("  friends see the app, as its state could not be kept: ", self.logged)
 
     def test_each_account_gets_its_own_vacuumtube_folder(self):
         self.install("youtube")
@@ -969,6 +1007,44 @@ class LaunchTests(CliTestCase):
         self.assertEqual(self.run_cli("launch", "--steam-account", "1"), 1)
 
 
+class LogTests(unittest.TestCase):
+    """The file that takes what the launcher and the app print, from a start in an interpreter of its own."""
+
+    START = """
+import os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from nonsteamapps import launch
+launch._redirect(Path(sys.argv[2]))
+print("the launcher")
+print("a warning", file=sys.stderr)
+os.execvp("sh", ["sh", "-c", "echo the app; exit 7"])
+"""
+
+    def setUp(self):
+        self.log = Path(self.enterContext(tempfile.TemporaryDirectory())) / "state" / "youtube.log"
+
+    def start(self):
+        app = subprocess.run([sys.executable, "-B", "-c", self.START, str(_paths.LIB), str(self.log)], capture_output=True, text=True)
+        self.assertEqual((app.returncode, app.stdout, app.stderr), (7, "", ""))
+
+    def test_a_start_keeps_the_log_of_the_one_before(self):
+        self.start()
+        self.log.write_text(self.log.read_text() + "the first start\n")
+        self.start()
+        self.assertEqual(self.log.read_text(), "the launcher\na warning\nthe app\n")
+        self.assertEqual(self.log.with_name("youtube.log.1").read_text(), "the launcher\na warning\nthe app\nthe first start\n")
+
+    def test_the_app_starts_with_no_room_for_a_line_and_with_no_folder_for_the_log(self):
+        with _fakes.full_disk():
+            self.start()
+        self.assertEqual(self.log.read_bytes(), b"")
+        self.log.unlink()
+        self.log.parent.rmdir()
+        self.log.parent.write_text("a file")
+        self.start()
+
+
 class CollectionCase(CliTestCase):
     def storage(self, account):
         return collection.storage_file(self.root, account)
@@ -1082,6 +1158,17 @@ class SharedAppIdTests(CollectionCase):
         self.assertEqual(self.entries(ALPHA), {})
         self.assertEqual(collection.members(self.storage(ALPHA), collection.SHARED_ID), [])
         self.assertFalse(self.paths.shared_app_link("youtube").is_symlink())
+
+    def test_doctor_says_what_they_do_and_an_update_puts_it_right(self):
+        self.install("youtube", "chiaki")
+        self.share("youtube", "chiaki")
+        self.assertEqual(self.run_cli("doctor"), 0, self.errors)
+        self.assertIn("1 problem\n\n 1. Steam may offer to stream YouTube and chiaki-ng from another device rather than start them here: "
+                      "their shortcuts are from before NonSteamApps 2.52, when an app had the same ID on every device.\n"
+                      f"    To put that right, run: {self.paths.command} update\n", self.output)
+        self.assertEqual(self.run_cli("update", "--yes", "--no-restart-steam"), 0, self.errors)
+        self.assertEqual(self.run_cli("doctor"), 0, self.errors)
+        self.assertIn("Nothing that doctor checks is wrong", self.output)
 
     def test_a_new_install_or_steam_add_moves_them_too(self):
         self.install("youtube")
@@ -1290,6 +1377,17 @@ class ChooseToRemoveTests(CliTestCase):
         self.assertTrue(self.paths.launcher.is_file())
         self.assertIn("Removed YouTube (VacuumTube) and Netflix", self.errors)
 
+    def test_the_uninstaller_names_what_it_keeps_and_what_it_removes_all_the_same(self):
+        self.install("youtube", "netflix", "files")
+        for option, whole in ((["--keep-apps"], "Netflix (Helium), keeping YouTube (VacuumTube) and Files (Dolphin) installed"),
+                              ([], "YouTube (VacuumTube), Files (Dolphin) and Netflix (Helium)")):
+            with self.answer():
+                self.assertEqual(self.run_cli("uninstall", *option), 0, self.errors)
+            self.assertEqual(self.asked[0], f"Remove all of NonSteamApps: its Steam shortcuts and {whole}? "
+                                            "Answer no to choose apps to remove instead")
+        self.assertEqual(self.run_cli("uninstall", "--keep-apps", "--yes"), 0, self.errors)
+        self.assertIn("rocks.shy.VacuumTube", self.flatpak.installed())
+
     def test_nothing_chosen_removes_nothing(self):
         self.install("youtube")
         with self.answer():
@@ -1404,6 +1502,7 @@ class RemovalTests(CliTestCase):
     def test_keep_app_only_removes_the_shortcut(self):
         self.install("jellyfin")
         self.assertEqual(self.run_cli("remove", "jellyfin", "--keep-app", "--yes"), 0, self.errors)
+        self.assertIn("Removed Jellyfin (Jellyfin Desktop) from Steam\n", self.errors)
         self.assertIn("org.jellyfin.JellyfinDesktop", self.fake.apps())
         self.assertEqual(self.entries(ALPHA), {})
 
@@ -1495,6 +1594,17 @@ class InformationTests(CliTestCase):
         (self.home / "linked").symlink_to(folder)
         self.assertEqual([cli._size(self.home / name) for name in ("data", "linked", "missing", "data/deep/file")], ["2.0 KB", "2.0 KB", "0 B", "2.0 KB"])
 
+    def test_steam_add_leaves_out_apps_not_in_use_and_says_how_to_install_them(self):
+        self.install("youtube")
+        self.assertEqual(self.run_cli("steam", "add", "youtube", "prism", "winetricks", "--yes"), 0, self.errors)
+        self.assertIn("warning: Prism Launcher and Winetricks are not in use, so they were not added to Steam. To install them, run: "
+                      f"{self.paths.command} install prism winetricks\n", self.errors)
+        self.assertEqual(list(self.entries(ALPHA)), ["YouTube"])
+        self.assertEqual(self.run_cli("steam", "add", "prism", "--yes"), 1)
+        self.assertIn("error: Prism Launcher is not in use, so it was not added to Steam. To install it, run: ", self.errors)
+        self.assertEqual(self.run_cli("steam", "status", "prism"), 0, self.errors)
+        self.assertEqual(self.output, f"Prism Launcher: not in the Steam library (add it with: {self.paths.command} install prism)\n")
+
     def test_update_and_rollback_refuse_root(self):
         with mock.patch("nonsteamapps.cli.os.getuid", return_value=0), mock.patch.dict(os.environ, {"NONSTEAMAPPS_ALLOW_ROOT": "0"}):
             for command in (["update"], ["update", "--apps-only"], ["rollback"]):
@@ -1557,6 +1667,18 @@ class ProblemTests(CliTestCase):
  3. Netflix and ProtonDB cannot start: Helium, the browser they run in, is not installed.
     To install it again, {run} update""")
 
+    def test_a_flatpak_that_is_gone_and_links_that_are(self):
+        self.install("youtube", "signal", "netflix")
+        with mock.patch.object(self.flatpak, "available", return_value=False):
+            self.assertEqual(self.problems(), "1 problem\n\n 1. YouTube and Signal cannot start: Flatpak, which runs them, is not "
+                                              "installed. SteamOS includes it, so a system update may put it back.")
+        for name in ("signal", "netflix"):
+            self.paths.app_link(name).unlink()
+        self.assertEqual(self.problems(), "1 problem\n\n 1. Signal and Netflix cannot start from Steam: what their shortcuts run, in "
+                                          f"{self.paths.app_links}, is gone.\n    To put that right, run: {self.paths.command} update")
+        self.assertEqual(self.run_cli("update", "--yes", "--no-restart-steam"), 0, self.errors)
+        self.assertEqual(self.problems(), "✓  Nothing that doctor checks is wrong")
+
     def test_an_account_without_the_apps_is_told_of_but_is_no_problem(self):
         self.install("youtube")
         (self.root / "userdata" / "999" / "config").mkdir(parents=True)
@@ -1603,6 +1725,15 @@ class ProblemTests(CliTestCase):
         with mock.patch("nonsteamapps.systemd.systemctl", side_effect=systemctl):
             self.assertIn(" 1. The TV remote's keys can stay pressed: NonSteamApps' keyboard, which lets each go at once, does not run.\n"
                           f"    To start it, run: {self.paths.command} update\n    To see why it stopped, run: {self.paths.command} remote-log", self.problems())
+
+    def test_an_apps_details_end_with_the_last_lines_of_its_log(self):
+        self.install("youtube")
+        log = self.paths.log("youtube")
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_bytes(b"".join(b"line %d\n" % number for number in range(1, 10)) + b"\xff\n")
+        self.problems("youtube")
+        shown = self.output[self.output.index(f"last launch log ({log}):\n"):self.output.index("\n\n")].splitlines()[1:]
+        self.assertEqual([line.strip() for line in shown], [*(f"line {number}" for number in range(3, 10)), "\ufffd"])
 
     def test_one_apps_details_come_without_the_systems(self):
         self.install("youtube", "vlc")

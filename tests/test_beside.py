@@ -39,14 +39,17 @@ class HelperTests(unittest.TestCase):
 
     def test_steam_ending_the_helper_with_the_app_still_brings_back_what_it_changed(self):
         app = self.start("30")
-        deadline, helper = time.monotonic() + 10, ""
-        while not helper and time.monotonic() < deadline:
-            helper = subprocess.run(["pgrep", "-P", str(app.pid)], capture_output=True, text=True).stdout.strip()
-        time.sleep(0.5)
+        output = ""
+        while not output.endswith("before\n"):
+            line = app.stdout.readline()
+            self.assertTrue(line, output)
+            output += line
+        helper = subprocess.run(["pgrep", "-P", str(app.pid)], capture_output=True, text=True).stdout.strip()
         subprocess.run(["kill", "-TERM", helper], check=True)
+        deadline = time.monotonic() + 10
         while subprocess.run(["pgrep", "-P", str(app.pid), "-r", "S,R"], capture_output=True).stdout and time.monotonic() < deadline:
             time.sleep(0.02)
         self.assertIsNone(app.poll())
         app.kill()
-        output = app.communicate(timeout=10)[0]
+        output += app.communicate(timeout=10)[0]
         self.assertEqual((output.count("before\n"), output.count("after\n")), (1, 1), output)

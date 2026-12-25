@@ -1,5 +1,6 @@
 """Test doubles: fake flatpak, steam, firewall-cmd and sudo commands, a terminal, and a throwaway home with Steam and a NonSteamApps program folder."""
 
+import contextlib
 import hashlib
 import io
 import json
@@ -7,6 +8,7 @@ import os
 import platform
 import queue
 import re
+import resource
 import select
 import shutil
 import signal
@@ -48,6 +50,17 @@ def _emulated() -> bool:
 
 
 not_emulated = unittest.skipIf(_emulated(), "QEMU stands in the process table where the program should be")
+
+
+@contextlib.contextmanager
+def full_disk():
+    """Run the block as on a full disk, where files can be made but hold nothing."""
+    limits = resource.getrlimit(resource.RLIMIT_FSIZE)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (0, limits[1]))
+    try:
+        yield
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, limits)
 
 
 def wait_for(condition, seconds: float = 10.0):

@@ -1403,7 +1403,7 @@ APPS: Tuple[App, ...] = (
         native_host=NativeHost("com.8bit.bitwarden", "bitwarden/desktop-proxy", "bitwarden/com.bitwarden.Bitwarden.policy"),
         fullscreen_class="bitwarden",
         hide_menu_bar=True,
-        notice=f"Bitwarden keeps its login tokens unencrypted on disk, so that it works without a keyring. To protect them: {PROTECTING}",
+        notice=f"Bitwarden keeps its sign-in tokens unencrypted on disk, so that it works without a keyring. To protect them: {PROTECTING}",
         frame_env=FRAME_OPENGL,
     ),
     App(

@@ -1061,7 +1061,7 @@ def _remove_apps(paths: Paths, flatpak: Flatpak, record: Record, chosen: Sequenc
         data = paths.profiles / name
         ui.ok(f"Removed {engine.label}'s builds" + (f"; each Steam account's data stays in {data}" if data.is_dir() else ""))
     if chosen:
-        ui.ok(f"Removed {_listing(chosen)}")
+        ui.ok(f"Removed {_listing(chosen)}{' from Steam' if keep_app else ''}")
     return 0
 
 
@@ -1376,10 +1376,19 @@ def cmd_rollback(args, paths: Paths, flatpak: Flatpak) -> int:
 
 def cmd_steam(args, paths: Paths, flatpak: Flatpak) -> int:
     _refuse_root()
-    chosen = _choose(args.apps) or _managed(Record.load(paths.record))
+    managed = _managed(Record.load(paths.record))
+    chosen = _choose(args.apps) or managed
     if not chosen:
         raise ui.Abort(f"no apps are installed; install some with: {paths.command} install")
     if args.action in ("add", "refresh"):
+        absent = [app for app in chosen if app not in managed]
+        if absent:
+            line = (f"{_names(absent)} {_it(absent, 'is', 'are')} not in use, so {_it(absent, 'it was', 'they were')} not added to Steam. "
+                    f"To install {_it(absent)}, run: {paths.command} install {_ids(absent)}")
+            chosen = [app for app in chosen if app in managed]
+            if not chosen:
+                raise ui.Abort(line)
+            ui.warn(line)
         steam_add(paths, chosen, args.user or "all", args.restart_steam, args.action == "add", flatpak, steamclient.handed_over())
     elif args.action == "remove":
         steam_remove(paths, chosen, args.user or "all", args.restart_steam)
@@ -1394,7 +1403,8 @@ def cmd_steam(args, paths: Paths, flatpak: Flatpak) -> int:
             for result in results:
                 print(_report(result, "present", names))
             if not results:
-                print(f"{app.name}: not in the Steam library (add it with: {paths.command} steam add {app.id})")
+                command = "steam add" if app in managed else "install"
+                print(f"{app.name}: not in the Steam library (add it with: {paths.command} {command} {app.id})")
     return 0
 
 
@@ -1721,9 +1731,11 @@ def cmd_uninstall(args, paths: Paths, flatpak: Flatpak) -> int:
     purge = args.purge
     retry = f"{paths.command} uninstall" + (" --purge" if purge else "") + (" --keep-apps" if args.keep_apps else "")
     _refuse_inside_steam(paths, managed, retry)
+    keeping = [app for app in managed if args.keep_apps and (app.flatpak or app.system)]
+    going = [app for app in managed if app not in keeping]
     if managed and ui.interactive():
-        whole = (f"Remove all of NonSteamApps and its Steam shortcuts, keeping {_listing(managed)} installed" if args.keep_apps
-                 else f"Remove all of NonSteamApps: its Steam shortcuts and {_listing(managed)}")
+        whole = (f"Remove all of NonSteamApps: its Steam shortcuts{f' and {_listing(going)}' if going else ''}"
+                 + (f", keeping {_listing(keeping)} installed" if keeping else ""))
         if not ui.confirm(f"{whole}? Answer no to choose apps to remove instead", default=False):
             chosen = _ask_remove(record)
             if not chosen:
@@ -1733,8 +1745,8 @@ def cmd_uninstall(args, paths: Paths, flatpak: Flatpak) -> int:
         purge = purge or ui.confirm("Also delete every app's sign-ins and your settings?", default=False)
     else:
         question = "Remove NonSteamApps and its Steam shortcuts"
-        if managed and not args.keep_apps:
-            question += f", and uninstall {_listing(managed)}"
+        if going:
+            question += f", and uninstall {_listing(going)}"
         question += ", deleting every app's sign-ins and your settings?" if purge else "? Sign-ins and settings are kept."
         if not ui.confirm(question, default=not purge):
             ui.info("Nothing was removed")
@@ -1842,7 +1854,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub = commands.add_parser("uninstall", help="remove NonSteamApps, its shortcuts and the apps it installed")
     sub.add_argument("--purge", action="store_true", help="also delete every app's data and your settings")
-    sub.add_argument("--keep-apps", action="store_true", help="keep the apps installed")
+    sub.add_argument("--keep-apps", action="store_true", help="keep the apps installed, but for Helium, KytyPS5 and Lichii")
     restart(sub)
     common(sub)
     sub.set_defaults(func=cmd_uninstall)
