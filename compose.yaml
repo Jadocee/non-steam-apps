@@ -6,7 +6,7 @@
 #   steamos     unit tests and tests/sandbox.sh on SteamOS's own packages
 #   flathub     every Flatpak NonSteamApps installs is still on Flathub (needs the internet)
 #   artwork     every app's artwork draws with Chromium, in a copy of the repository
-#   keyring     SteamOS's KWallet and its default wallet still behave as the README's "Protecting your data" says
+#   keyring     SteamOS's KWallet and its default wallet still behave as docs/data-and-privacy.md says
 #   e2e         a real install of LocalSend from Flathub, and its removal (needs the internet; not in docker compose up)
 #   windows     the names of Element's, Signal's, Discord's, Bitwarden's and VLC's windows, by which NonSteamApps fills the screen
 #               with them, on the apps Flathub has now (needs the internet and about 3 GB; not in docker compose up)

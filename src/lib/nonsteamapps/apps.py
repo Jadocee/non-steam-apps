@@ -17,6 +17,7 @@ from .layouts import BITWARDEN, BOTTLES, BROWSER, DISCORD, ELEMENT, EMULATOR, FI
 from .steam import STEAM_ID64_BASE
 
 RunApp = Callable[[Sequence[str]], int]
+PROTECTING = "https://github.com/Jadocee/non-steam-apps/blob/main/docs/data-and-privacy.md#protecting-your-data"
 _STEAM_PROFILE = re.compile(r"steam-\d+\Z")
 VACUUMTUBE_SKIPPED = ("sponsor", "selfpromo", "interaction", "intro", "outro", "preview", "hook")
 VACUUMTUBE_SKIPS = tuple((f"sponsorblock_skip_{category}", True) for category in VACUUMTUBE_SKIPPED)
@@ -1335,7 +1336,7 @@ APPS: Tuple[App, ...] = (
         tv_scale=CHROMIUM_SCALE,
         fullscreen_class="signal",
         hide_menu_bar=True,
-        notice="Signal keeps its database key unencrypted on disk, as Flathub's Signal does by default; see the README",
+        notice=f"Signal keeps its database key unencrypted on disk, as Flathub's Signal does by default. To protect it: {PROTECTING}",
         frame_env=FRAME_OPENGL,
     ),
     App(
@@ -1356,7 +1357,7 @@ APPS: Tuple[App, ...] = (
         ),
         tv_scale=CHROMIUM_SCALE,
         fullscreen_class="discord",
-        notice="Discord keeps its sign-in unencrypted on disk, as Flathub's Discord does, whose sandbox reaches no keyring; see the README",
+        notice=f"Discord keeps its sign-in unencrypted on disk, as Flathub's Discord does, whose sandbox reaches no keyring. To protect it: {PROTECTING}",
     ),
     App(
         id="bitwarden",
@@ -1380,7 +1381,7 @@ APPS: Tuple[App, ...] = (
         native_host=NativeHost("com.8bit.bitwarden", "bitwarden/desktop-proxy", "bitwarden/com.bitwarden.Bitwarden.policy"),
         fullscreen_class="bitwarden",
         hide_menu_bar=True,
-        notice="Bitwarden keeps its login tokens unencrypted on disk, so that it works without a keyring; see the README",
+        notice=f"Bitwarden keeps its login tokens unencrypted on disk, so that it works without a keyring. To protect them: {PROTECTING}",
         frame_env=FRAME_OPENGL,
     ),
     App(
