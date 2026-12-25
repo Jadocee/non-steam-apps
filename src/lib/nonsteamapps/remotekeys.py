@@ -21,7 +21,8 @@ While Steam's setting leaves ``cecd`` without its keyboard, the service types no
 The service also logs each press and release the TV sends, and each message that wakes, switches or turns off the TV,
 with how long it took to arrive, and each ``MakeActive`` and ``Wake`` call on the session bus, which
 ``nonsteamapps remote-log`` shows with ``cecd``'s own log. ``cecd`` 0.3.0 reads no message for about 2 seconds while it
-wakes the TV, so what the TV sends meanwhile arrives late.
+wakes the TV, so what the TV sends meanwhile arrives late, and lets go of its device for good once some ten wakes wait
+(see :meth:`Remote.start_cecd_again`).
 """
 
 from __future__ import annotations
@@ -52,13 +53,18 @@ SOONEST_END = 150_000_000
 TAP_GAP = 0.02
 PAUSE = 60_000_000_000
 FOCUS_MOVES = 2.0
+GONE_WITHIN = 2.0
+STARTED_AGAIN_FOR = 600.0
+DEV = Path("/dev")
 FRAGMENT = Path("cecd") / "config.d" / "999-nonsteamapps-keyboard.toml"
 RUNTIME_FILE = Path("nonsteamapps") / "cecd-keyboard.toml"
+STARTED_AGAIN = Path("nonsteamapps") / "cecd-started-again"
 UINPUT = Path("/dev/uinput")
 DAEMON = "com.steampowered.CecDaemon1.Daemon1"
 MONITORING = "org.freedesktop.DBus.Monitoring"
 PROPERTIES_MATCH = (f"type='signal',sender='{cecwatch.SERVICE}',interface='{appmenu.PROPERTIES}',member='PropertiesChanged',"
                     f"path='{cecwatch.DAEMON_PATH}'")
+REMOVED_MATCH = f"type='signal',sender='{cecwatch.SERVICE}',interface='org.freedesktop.DBus.ObjectManager',member='InterfacesRemoved'"
 MONITORED = ("type='method_call',member='MakeActive'", f"type='method_call',interface='{DAEMON}',member='Wake'")
 EV_SYN, EV_KEY, SYN_REPORT = 0, 1, 0
 UI_SET_EVBIT, UI_SET_KEYBIT, UI_DEV_SETUP, UI_DEV_CREATE, UI_DEV_DESTROY = 0x40045564, 0x40045565, 0x405C5503, 0x5501, 0x5502
@@ -320,6 +326,18 @@ def called(message: appmenu.Message) -> Optional[str]:
     return None
 
 
+def let_go(message: appmenu.Message) -> Optional[str]:
+    """The name in ``/dev`` of the HDMI-CEC device ``cecd`` says it has let go of, such as ``cec0``, or ``None`` for another message."""
+    if message.fields.get(appmenu.MEMBER) != "InterfacesRemoved":
+        return None
+    reader = appmenu.Reader(message.body)
+    try:
+        path, interfaces = reader.string(), reader.strings()
+    except appmenu.UNREADABLE:
+        return None
+    return path.rpartition("/")[2].lower() if cecwatch.DEVICE in interfaces else None
+
+
 def _call(connection: appmenu.Connection, member: str) -> appmenu.Message:
     return connection.call(cecwatch.SERVICE, cecwatch.DAEMON_PATH, cecwatch.CONFIG, member, flags=appmenu.NO_AUTO_START)
 
@@ -443,6 +461,10 @@ class Remote:
             except appmenu.UNREADABLE:
                 pass
             return
+        device = let_go(message)
+        if device:
+            threading.Thread(target=self.start_cecd_again, args=(DEV / device,), daemon=True).start()
+            return
         found = cecwatch.received(message)
         line = self.received(found[0], found[2], found[3], now) if found else None
         if line:
@@ -476,6 +498,22 @@ class Remote:
         threading.Thread(target=self._note_the_focus, daemon=True).start()
         return (f"; the first for {span(pause)}" + (f", of which the machine slept {span(asleep)}" if asleep > 1_000_000_000 else "")
                 + f"; {inputs.held()}")
+
+    def start_cecd_again(self, device: Path) -> None:
+        """Start ``cecd`` again, which has let go of ``device``, unless the device is gone, as an unplugged one is a moment
+        later. ``cecd`` 0.3.0 lets go of one that is there for good once Steam has had it wake the TV too often in a row, and
+        the TV's remote, Steam's waking of the TV and its volume are dead until ``cecd`` starts again. That is done once in
+        :data:`STARTED_AGAIN_FOR` seconds, as this service starts again with ``cecd``."""
+        time.sleep(GONE_WITHIN)
+        if not device.exists():
+            return
+        started = self.runtime / STARTED_AGAIN
+        if started.exists() and 0 <= time.time() - started.stat().st_mtime < STARTED_AGAIN_FOR:
+            self.log(f"cecd let go of {device} again. To start cecd again, run: systemctl --user restart {CECD_UNIT}")
+            return
+        started.touch()
+        self.log(f"cecd let go of {device}, though it is still there, so cecd is started again")
+        systemd.succeeds("--no-block", "try-restart", CECD_UNIT)
 
     def _note_the_focus(self) -> None:
         """Log what the keyboards type in just after a press that may end the screensaver, and once it is gone: Steam's
@@ -518,7 +556,7 @@ def serve(stop: int, environ: Mapping[str, str] = os.environ, log: Callable[[str
     remote = Remote(connection, home, runtime, make_keyboard, devices, log)
     watcher: Optional[appmenu.Connection] = None
     try:
-        for rule in (cecwatch.MATCH, PROPERTIES_MATCH):
+        for rule in (cecwatch.MATCH, PROPERTIES_MATCH, REMOVED_MATCH):
             connection.bus("AddMatch", "s", rule)
         remote.give_back()
         if not remote.take_over():
@@ -595,7 +633,8 @@ def main() -> int:
 
 
 def install(paths: Paths) -> Optional[bool]:
-    """Install and enable the service, which starts with ``cecd``, and start it afresh where ``cecd`` runs.
+    """Install and enable the service, which starts with ``cecd``, and start it afresh where ``cecd`` runs. Systemd counts
+    these starts towards the unit's limit too, and refuses the fourth in five minutes unless its count is put back first.
 
     Returns whether the service is new or changed, or ``None`` when systemd could not enable it.
     """
@@ -603,6 +642,7 @@ def install(paths: Paths) -> Optional[bool]:
     if not (systemd.succeeds("daemon-reload") and systemd.succeeds("enable", f"{UNIT}.service")):
         return None
     if systemd.succeeds("is-active", "--quiet", CECD_UNIT):
+        systemd.succeeds("reset-failed", f"{UNIT}.service")
         systemd.succeeds("restart", f"{UNIT}.service")
     return changed
 
