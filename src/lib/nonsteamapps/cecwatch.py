@@ -184,7 +184,7 @@ def _presses_key(connection: appmenu.Connection, button: bytes) -> Optional[bool
     return None if mapped is None else bool(mapped.get(button))
 
 
-def _physical_address(connection: appmenu.Connection, path: object) -> Optional[int]:
+def physical_address(connection: appmenu.Connection, path: object) -> Optional[int]:
     """The physical address of ``cecd``'s device at ``path``, :data:`NO_ADDRESS` while it has none, or ``None`` when
     ``cecd`` does not say."""
     if not isinstance(path, str):
@@ -203,7 +203,7 @@ def _departure(connection: appmenu.Connection, message: appmenu.Message) -> Opti
     if found is None:
         return None
     initiator, _, _, data = found
-    address = _physical_address(connection, message.fields.get(appmenu.PATH)) if data[:1] and data[0] in ROUTING else None
+    address = physical_address(connection, message.fields.get(appmenu.PATH)) if data[:1] and data[0] in ROUTING else None
     return departure(initiator, data, address)
 
 

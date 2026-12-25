@@ -243,7 +243,7 @@ def misread(settings: Mapping[str, str], known: Iterable[str]) -> List[str]:
         if takes == APPS:
             wrong = [item for item in word.replace(",", " ").split() if item not in known]
             if wrong and word not in ("all", "default", *ON, *OFF):
-                found.extend(f"{name} names {item}, which is not an app's ID" + (nearest(item, known) or ".") for item in wrong)
+                found.extend(f"{name} names {item}, which is not an app's ID" + (nearest(item, [*known, "default", "all", "off"]) or ".") for item in wrong)
         elif takes == SCALE:
             if word != "auto" and scale(word) is None:
                 found.append(f"{name}={value} is neither auto nor a number from 0.5 to 4, so {default} applies.")

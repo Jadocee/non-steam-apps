@@ -151,7 +151,7 @@ To remove only some apps, `nonsteamapps remove` asks the same questions, and `no
 
 In Game Mode, Steam runs a game at no more than its **Maximum Game Resolution**, by default 1080p on a Steam Machine, which a 4K TV shows enlarged and soft. So every install and update sets it to **Native**, the TV's own resolution, in each Steam account, for every app but those that run or stream games: Prism Launcher, the emulators, chiaki-ng and Bottles keep Steam's, which is there for the games' speed. `NATIVE_RESOLUTION` changes which apps get it (see [Configuration](#configuration)).
 
-To set another for one app, connect the TV, select the app in your library, then **⚙ → Properties → Shortcut → Maximum Game Resolution**. NonSteamApps leaves what you choose there as it is.
+To set another for one app, connect the TV, select the app in your library, then **⚙ → Properties → Shortcut → Maximum Game Resolution**. NonSteamApps leaves what you choose there as it is. An app's own resolution, **Native** too, comes before the one set for every game under **Settings → Display**.
 
 Game Mode shows a window that is not full screen at its own size, scaled to fit, with black bars, and, except on SteamOS 3.10, ignores a request to maximise it. So NonSteamApps opens Files, Prism Launcher, Eden, Eden-NX2, Lichii, ProtonUp-Qt and the Helium browser as large as the screen, and asks for the windows of the Helium browser, Element, Signal, Discord and Bitwarden to be full screen; the browser keeps its tabs and address bar. The site apps already run full screen. A resolution that is not 16:9, such as the Steam Deck's own 1280 × 800, still leaves bars on a 16:9 TV, which **Native** avoids.
 
@@ -174,7 +174,7 @@ Game Mode shows a window that is not full screen at its own size, scaled to fit,
 | `PAUSE_WHEN_TV_SWITCHES` | `default` | Which apps pause when, in Game Mode, the TV switches to another input or to its own apps, another device takes over the TV, or the TV turns off: `default` pauses those that play video or music, YouTube, Jellyfin, VLC, Helium, Prime Video, HBO Max, Netflix and Disney+; `all` pauses any app with media controls, `off` none, and app IDs, such as `youtube jellyfin`, only those. Nothing resumes by itself. It relies on what the TV sends over HDMI-CEC |
 | `REMOTE_KEYBOARD` | `on` | Where Valve's `cecd` reads the TV's remote, `on` types the remote's buttons on NonSteamApps' own keyboard, each key pressed and let go at once, and `off` leaves them to `cecd`, which holds a key down for as long as the button is (see [Troubleshooting](docs/troubleshooting.md)). Takes effect at the next `nonsteamapps update` |
 
-Where a value or a setting's name cannot be understood, such as `TV_SCALE=150%`, the default applies, and `nonsteamapps doctor` and every install and update say so.
+Where a value or a setting's name cannot be understood, such as `TV_SCALE=150%`, the default applies; in a list of apps, only a name that is no app's ID is left out. `nonsteamapps doctor` and every install and update say so.
 
 Anything you add to a shortcut's **Launch Options** in Steam after `--steam-account <ID>` is passed to the app, for example `--debug-gpu` for VacuumTube. `nonsteamapps update` keeps it; running the installer again sets the options back.
 

@@ -10,12 +10,11 @@ removes the entry to undo a forced tool, edits the file only while Steam is clos
 
 from __future__ import annotations
 
-import shutil
 from pathlib import Path
 from typing import Dict, Iterable, Optional
 
 from . import vdf
-from .fsutil import atomic_write_bytes
+from .fsutil import atomic_write_bytes, back_up
 from .steam import BACKUP_SUFFIX
 
 MAPPING_PATH = ("InstallConfigStore", "Software", "Valve", "Steam", "CompatToolMapping")
@@ -73,6 +72,6 @@ def clear(root: Path, appids: Iterable[int] = (), gone: Iterable[int] = ()) -> D
         return found
     mapping[:] = kept
     path = config_file(root)
-    shutil.copy2(path, path.with_name(path.name + BACKUP_SUFFIX))
+    back_up(path, BACKUP_SUFFIX)
     atomic_write_bytes(path, vdf.dumps_text(data).encode("utf-8"))
     return found

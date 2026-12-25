@@ -343,11 +343,30 @@ def apply_changes(folder: Path, changes: Sequence[Tuple[str, Settings]]) -> List
     if not changes:
         return []
     record = Path(folder) / CHANGES_FILE
-    done = read_json(record).get("changes") or []
+    noted = read_json(record)
+    done = noted.get("changes") or []
     applied = [name for name, settings in changes if name not in done and settings.apply(folder) is not None]
     if applied:
-        atomic_write_json(record, {"changes": done + applied})
+        atomic_write_json(record, {**noted, "changes": done + applied})
     return applied
+
+
+def switch(folder: Path, switches: JsonSettings, on: bool) -> bool:
+    """Turn ``switches``, whose values are true, on in ``folder``, or off again where this turned them on before; return whether they changed.
+
+    That it did is kept in the folder's ``nonsteamapps.json``, so one the user turned on stays on.
+    """
+    record = Path(folder) / CHANGES_FILE
+    noted = read_json(record)
+    if on:
+        changed = bool(switches.apply(folder))
+        if changed:
+            atomic_write_json(record, {**noted, "switched_on": True})
+        return changed
+    if not noted.pop("switched_on", False):
+        return False
+    atomic_write_json(record, noted)
+    return bool(replace(switches, values=tuple((key, False) for key, _ in switches.values)).apply(folder))
 
 
 def ini_entries(path: Path, group: str, prefix: str) -> List[Tuple[str, str]]:
@@ -932,7 +951,7 @@ class TvScale:
     A ``whole`` scale is rounded down, and dropped below 2, for toolkits that only scale by whole numbers; a
     ``text`` variable then scales the text by what is left over, as ``GDK_DPI_SCALE`` does for GTK. ``layout``
     is the screen height the app's layout is made for, which the automatic scale fits a TV to. ``requires``
-    are settings the app needs while it is scaled, set before each scaled start. A ``handheld`` app, one laid out
+    are switches the app needs on while it is scaled (see :func:`switch`). A ``handheld`` app, one laid out
     for a desktop's screen, also takes :data:`display.HANDHELD_SCALE` on a Steam Deck's own screen in Game Mode;
     an app with a TV's layout, made to be read from across a room, already suits it.
     """

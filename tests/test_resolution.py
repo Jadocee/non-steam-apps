@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import _fakes
 import _paths
@@ -59,12 +60,32 @@ class ResolutionTests(unittest.TestCase):
 
     def test_a_resolution_chosen_in_steam_stays(self):
         for keys in ({"ResolutionOverride2": "1920x1080"}, {"ResolutionOverride2": "Default"}, {"ResolutionOverride2": "Native"},
-                     {"ResolutionOverride": "1280x720"}, {"resolutionoverride2": "1920x1080", "nonsteamapps": "Native"}):
+                     {"ResolutionOverride": "1280x720"}, {"resolutionoverride2": "1920x1080"}):
             with self.subTest(keys=keys):
                 before = with_shortcuts(shortcut(YOUTUBE, **keys))
                 self.path.write_bytes(before)
                 self.assertEqual((self.assign(youtube=True), self.assign(youtube=False)), ([], []))
                 self.assertEqual(self.path.read_bytes(), before)
+
+    def test_the_mark_beside_a_resolution_chosen_in_steam_since_goes_without_counting_as_a_change(self):
+        for value, native in (("1920x1080", True), ("1920x1080", False), ("Default", True), ("Default", False)):
+            with self.subTest(value=value, native=native):
+                self.path.write_bytes(with_shortcuts(shortcut(YOUTUBE, ResolutionOverride2=value, nonsteamapps="Native")))
+                self.assertEqual((self.assign(youtube=native, dry_run=True), self.assign(youtube=native)), ([], []))
+                self.assertEqual(self.path.read_bytes(), with_shortcuts(shortcut(YOUTUBE, ResolutionOverride2=value)))
+
+    def test_a_shortcut_that_is_gone_keeps_nothing_of_nonsteamapps(self):
+        ours, others = {"ResolutionOverride2": "Native", "nonsteamapps": "Native"}, {"ResolutionOverride2": "Native"}
+        self.path.write_bytes(with_shortcuts(shortcut(YOUTUBE, **ours), shortcut(7, ResolutionOverride2="1280x800", nonsteamapps="Native"),
+                                             shortcut(8, **others), shortcut(EDEN, **ours)))
+        self.assertEqual([resolution.assign(self.root, ACCOUNT, {}, dry_run, there=[EDEN]) for dry_run in (True, False)], [[], []])
+        self.assertEqual(self.path.read_bytes(), with_shortcuts(shortcut(7, ResolutionOverride2="1280x800"), shortcut(8, **others), shortcut(EDEN, **ours)))
+
+    def test_a_shortcut_with_a_new_app_id_keeps_what_steam_had_of_it(self):
+        chosen, there = {"ResolutionOverride": "1920x1080", "ResolutionOverrideInternalDisplay": "1"}, shortcut(EDEN, ResolutionOverride2="Default")
+        self.path.write_bytes(with_shortcuts(shortcut(7, **chosen), shortcut(8, ResolutionOverride2="1280x720"), there))
+        self.assertEqual(resolution.assign(self.root, ACCOUNT, {YOUTUBE: True, EDEN: True}, moved={7: YOUTUBE, 8: EDEN, 9: 10}), [])
+        self.assertEqual(self.path.read_bytes(), with_shortcuts(shortcut(8, ResolutionOverride2="1280x720"), there, shortcut(YOUTUBE, **chosen)))
 
     def test_another_shortcut_and_what_else_steam_keeps_of_the_app_stay(self):
         other = shortcut(7, ResolutionOverride2="1280x800")
@@ -93,6 +114,19 @@ class ResolutionTests(unittest.TestCase):
                 self.assertIsNone(self.assign(youtube=True))
                 self.assertEqual(self.path.read_bytes(), text)
                 self.assertEqual(resolution.described(self.root, ACCOUNT), {})
+
+    def test_a_full_disk_leaves_the_file_and_the_last_backup_as_they_were(self):
+        self.assign(youtube=True)
+        before = self.path.read_bytes()
+        with mock.patch("os.fsync", side_effect=OSError("No space left on device")):
+            self.assertIsNone(self.assign(eden=True))
+        self.assertEqual((self.path.read_bytes(), self.backup.read_bytes()), (before, _fakes.LOCALCONFIG))
+        self.assertEqual({path.name for path in self.path.parent.iterdir()}, {self.path.name, self.backup.name})
+
+    def test_a_read_only_file_changes_more_than_once(self):
+        self.path.chmod(0o400)
+        self.assertEqual((self.assign(youtube=True), self.assign(youtube=False)), ([YOUTUBE], [YOUTUBE]))
+        self.assertEqual((self.path.read_bytes(), self.path.stat().st_mode & 0o777), (_fakes.LOCALCONFIG, 0o400))
 
     def test_doctors_words_for_each_shortcut(self):
         self.path.write_bytes(with_shortcuts(shortcut(7, ResolutionOverride="1280x800"), shortcut(8, LaunchOptions="x")))

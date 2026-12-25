@@ -262,10 +262,10 @@ def _start(paths: Paths, flatpak: Flatpak, app: App, hint: str, verbose: bool, e
     _console_mode(paths, app, account, settings, game_mode)
     factor = _app_scale(settings, game_mode, app)
     scale, scale_options = app.tv_scale.apply(factor) if app.tv_scale and factor else ([], [])
-    required = app.tv_scale.requires if app.tv_scale and factor else None
+    required = app.tv_scale.requires if app.tv_scale else None
     folder = app.profile.data_folder(app.home(paths.home), account) if required and app.profile else None
-    if folder and required.apply(folder):
-        print(f"  set {', '.join(key for key, _ in required.values)} in {required.file}, which the TV scale needs")
+    if folder and apps.switch(folder, required, on=bool(factor)):
+        print(f"  turned {', '.join(key for key, _ in required.values)} {'on' if factor else 'off again'} in {required.file}, which only the TV scale needs")
     options = [*app.run_options(paths.home, account), *games, *scale_options, *_environment(app, game_mode), *_libraries(app)]
     channel = _link_channel(paths, app, game_mode)
     if channel:

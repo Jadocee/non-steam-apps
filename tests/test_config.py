@@ -58,6 +58,7 @@ class MisreadTests(unittest.TestCase):
         self.assertEqual(self.said(TV_SCALE="150%"), ["TV_SCALE=150% is neither auto nor a number from 0.5 to 4, so auto applies."])
         self.assertEqual(self.said(REMOTE_KEYBOARD="maybe"), ["REMOTE_KEYBOARD=maybe is neither on nor off, so on applies."])
         self.assertEqual(self.said(CLOSE_BEFORE_SLEEP="youtube, netflx"), ["CLOSE_BEFORE_SLEEP names netflx, which is not an app's ID; did you mean netflix?"])
+        self.assertEqual(self.said(NATIVE_RESOLUTION="defualt"), ["NATIVE_RESOLUTION names defualt, which is not an app's ID; did you mean default?"])
         self.assertEqual(self.said(HELIUM_SCALE="2", TV_SCAL="2"), ["HELIUM_SCALE is not a setting.", "TV_SCAL is not a setting; did you mean TV_SCALE?"])
 
     def test_what_is_understood_says_nothing(self):

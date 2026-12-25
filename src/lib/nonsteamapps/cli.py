@@ -426,8 +426,7 @@ def steam_add(paths: Paths, chosen: Sequence[App], user: str = "all", restart: b
         return
     ui.log(f"Adding {_listing(chosen)} to your Steam library" if overwrite else f"Refreshing {_listing(chosen)} in your Steam library")
     added: Dict[int, List[int]] = {}
-    moved: Dict[int, List[int]] = {}
-    retired: List[int] = []
+    moved: Dict[int, Dict[int, int]] = {}
     owners: Dict[int, App] = {}
     freed: Dict[int, str] = {}
     waiting: List[str] = []
@@ -443,8 +442,7 @@ def steam_add(paths: Paths, chosen: Sequence[App], user: str = "all", restart: b
         files = steam.open_shortcuts(root, accounts)
         for app, spec, art in work:
             for account, before, after in steam.move_shortcut(files, [str(paths.shared_app_link(app.id))], spec, record):
-                moved.setdefault(account, []).append(after)
-                retired.append(before)
+                moved.setdefault(account, {})[before] = after
             for result in steam.add_shortcut(files, spec, art, app.logo_size, overwrite=overwrite, record=record, create=overwrite):
                 results.append(result)
                 added.setdefault(result.account, []).append(result.appid)
@@ -454,7 +452,7 @@ def steam_add(paths: Paths, chosen: Sequence[App], user: str = "all", restart: b
         for account, shortcuts in files.items():
             shortcuts.save()
             controllers.assign(root, account, wanted.get(account, {}), force=overwrite)
-            changed = resolution.assign(root, account, sizes.get(account, {}))
+            changed = resolution.assign(root, account, sizes.get(account, {}), there=shortcuts.appids(), moved=moved.get(account, {}))
             resized.update(owners[appid].id for appid in changed or ())
             if changed is None and any(sizes.get(account, {}).values()):
                 unsized.append(names.get(account) or str(account))
@@ -474,10 +472,10 @@ def steam_add(paths: Paths, chosen: Sequence[App], user: str = "all", restart: b
             if moved.get(account):
                 collection.delete(path, collection.SHARED_ID)
             if name:
-                collection.update(path, ident, _collection_label(name), add=added.get(account, []) if overwrite else moved[account])
+                collection.update(path, ident, _collection_label(name), add=added.get(account, []) if overwrite else moved[account].values())
             else:
                 collection.delete(path, ident)
-        freed = compat.clear(root, owners, retired)
+        freed = compat.clear(root, owners, [before for found in moved.values() for before in found])
     record.save()
     for appid, tool in sorted(freed.items()):
         ui.ok(f"{owners[appid].name} no longer forces the Steam Play tool {tool}: like every NonSteamApps app, it runs natively")
@@ -539,7 +537,7 @@ def steam_remove(paths: Paths, chosen: Sequence[App], user: str = "all", restart
                 for ident, label in ((_collection_id(), _collection_label(name)), (collection.SHARED_ID, name)):
                     collection.update(path, ident, label, remove=[result.appid for _, result in mine])
             controllers.release(root, account, [title for app, result in mine if app.controller for title in _layout_names(result)])
-            resolution.assign(root, account, {result.appid: False for _, result in mine})
+            resolution.assign(root, account, {}, there=files[account].appids())
         everyone = steam.open_shortcuts(root, steam.account_ids(root))
         gone = [app for app in present if not _shortcuts(everyone, paths, app)]
         compat.clear(root, gone=[result.appid for app, result in removed if app in gone])
@@ -1585,7 +1583,9 @@ def _app_details(paths: Paths, app: App, status: str, results: Sequence[steam.Sh
     print(f"  {app.id:<10} {status}")
     for result in results:
         print(f"  {'':<10} {_report(result, 'in the library as', names)}")
-        print(f"  {'':<12} resolution on a TV: {sizes[result.account].get(result.appid, 'as Steam chooses')}")
+        size = sizes[result.account].get(result.appid, "as Steam chooses" if device.current().tv else "")
+        if size:
+            print(f"  {'':<12} resolution on a TV: {size}")
     if app.browser or app.system or app.release or app.appimage:
         folders = sorted(path for name in dict.fromkeys((app.profiles_name, app.id)) for path in (paths.profiles / name).glob("*") if path.is_dir())
     else:

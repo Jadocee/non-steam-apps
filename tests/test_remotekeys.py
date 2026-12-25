@@ -18,6 +18,7 @@ from _fakes import cec_mappings, cec_message, wait_for
 from nonsteamapps import appmenu, cecwatch, inputs, remote, remotekeys, remotelog
 
 DEVICE_PATH = "/com/steampowered/CecDaemon1/Devices/cec0"
+LOST_PATH = "/com/steampowered/CecDaemon1/Devices/Cec0"
 MANAGER = "com.steampowered.SteamOSManager1"
 MAPPED = {b"\x00": 28, b"\x01": 103, b"\x02": 108, b"\x0d": 1, b"\x60": 207}
 MS = 1_000_000
@@ -309,7 +310,7 @@ class FakeCecd(_fakes.BusService):
     def __init__(self, address, home, mapped=MAPPED, keyboard=True, takes_fragment=True):
         super().__init__(address, cecwatch.SERVICE, MANAGER)
         self.home, self.mapped, self.keyboard, self.takes_fragment = home, mapped, keyboard, takes_fragment
-        self.calls = []
+        self.calls, self.has_device = [], False
 
     @property
     def reloads(self):
@@ -324,7 +325,7 @@ class FakeCecd(_fakes.BusService):
         self.signal(DEVICE_PATH, cecwatch.DEVICE, "ReceivedMessage", "yytay", cec_message(0, 4, sent, data))
 
     def let_go(self, *interfaces):
-        body = appmenu.Writer().string("/com/steampowered/CecDaemon1/Devices/Cec0").value("as", interfaces)
+        body = appmenu.Writer().string(LOST_PATH).value("as", interfaces)
         self.signal("/com/steampowered/CecDaemon1", "org.freedesktop.DBus.ObjectManager", "InterfacesRemoved", "oas", bytes(body.data))
 
     def changed(self):
@@ -346,6 +347,8 @@ class FakeCecd(_fakes.BusService):
             self.reply(call, "v", cec_mappings(self.current().items()))
         elif wanted == (cecwatch.CONFIG, "Uinput"):
             self.reply(call, "v", b"\x01b\x00\x00" + struct.pack("<I", self.keyboard))
+        elif wanted == (cecwatch.DEVICE, "PhysicalAddress") and call.fields.get(appmenu.PATH) == LOST_PATH and self.has_device:
+            self.reply(call, "v", b"\x01q\x00\x00" + struct.pack("<H", 0x1000))
         else:
             self.refuse(call)
 
@@ -455,29 +458,28 @@ class ServiceTests(unittest.TestCase):
         self.assertTrue(wait_for(lambda: keyboard.typed == [103]), keyboard.typed)
         stop()
 
-    def test_a_cecd_that_lets_go_of_a_device_still_there_is_started_again_but_not_over_and_over(self):
-        self.enterContext(mock.patch.multiple(remotekeys, DEV=self.folder, GONE_WITHIN=0.05))
+    def test_a_cecd_that_lets_go_of_a_device_still_there_is_started_again(self):
+        self.enterContext(mock.patch.multiple(remotekeys, DEV=self.folder, GONE_WITHIN=50 * MS))
         asked = self.enterContext(mock.patch.object(remotekeys.systemd, "systemctl", return_value=mock.Mock(returncode=0)))
         cecd = self.cecd()
         lines, stop, _ = self.serve()
-        cecd.let_go("com.steampowered.CecDaemon1.MessageHandler1")
-        cecd.let_go(cecwatch.DEVICE)
-        time.sleep(0.3)
-        asked.assert_not_called()
         node = self.folder / "cec0"
+        cecd.let_go(cecwatch.DEVICE)
+        time.sleep(0.2)
+        asked.assert_not_called()
         node.touch()
+        cecd.let_go("com.steampowered.CecDaemon1.MessageHandler1")
+        cecd.has_device = True
         cecd.let_go(cecwatch.DEVICE)
-        self.assertTrue(wait_for(lambda: asked.called), lines)
-        asked.assert_called_once_with("--no-block", "try-restart", "cecd.service")
-        self.assertIn(f"cecd let go of {node}, though it is still there, so cecd is started again", lines)
-        cecd.let_go(cecwatch.DEVICE)
-        self.assertTrue(wait_for(lambda: lines[-1].startswith(f"cecd let go of {node} again. ")), lines)
-        asked.assert_called_once()
-        started = self.folder / "run" / remotekeys.STARTED_AGAIN
-        os.utime(started, (time.time() - remotekeys.STARTED_AGAIN_FOR,) * 2)
+        time.sleep(0.2)
+        asked.assert_not_called()
+        cecd.has_device = False
         cecd.let_go(cecwatch.DEVICE)
         self.assertTrue(wait_for(lambda: asked.call_count == 2), lines)
-        stop()
+        self.assertEqual(asked.call_args_list, [mock.call("reset-failed", "nonsteamapps-remote.service"),
+                                                mock.call("--no-block", "try-restart", "cecd.service")])
+        self.assertIn(f"cecd let go of {node}, though it is still there, so cecd is started again", lines)
+        self.assertEqual(stop(), [0])
 
     def test_a_cecd_that_keeps_its_keys_is_left_with_them(self):
         cecd = self.cecd(takes_fragment=False)
@@ -547,6 +549,51 @@ class ServiceTests(unittest.TestCase):
         lines = []
         self.assertEqual(remotekeys.serve(0, environ, lines.append, FakeKeyboard, self.devices), 0)
         self.assertEqual(lines, ["there is no session bus or runtime folder, so the remote's keys stay cecd's"])
+
+
+class LostDeviceTests(unittest.TestCase):
+    """When cecd is started again for a device it let go of, by a clock the test sets."""
+
+    def setUp(self):
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.started = self.folder / remotekeys.STARTED_AGAIN
+        self.started.parent.mkdir()
+        (self.folder / "cec0").touch()
+        self.enterContext(mock.patch.object(remotekeys, "DEV", self.folder))
+        self.enterContext(mock.patch.object(cecwatch, "physical_address", return_value=None))
+        self.systemctl = self.enterContext(mock.patch.object(remotekeys.systemd, "systemctl", return_value=mock.Mock(returncode=0)))
+        self.lines = []
+        self.remote = remotekeys.Remote(None, self.folder, self.folder, None, None, self.lines.append)
+        self.remote.keys = remotekeys.Keys(None, {})
+
+    def restarts(self):
+        return self.systemctl.call_args_list.count(mock.call("--no-block", "try-restart", "cecd.service"))
+
+    def test_a_device_lost_again_within_ten_minutes_waits_for_the_rest_of_them(self):
+        self.started.touch()
+        os.utime(self.started, (time.time() - 240,) * 2)
+        self.assertIsNone(self.remote.wait(0))
+        self.remote.lost[LOST_PATH] = remotekeys.GONE_WITHIN
+        self.assertEqual(self.remote.wait(500 * MS), 1.5)
+        self.remote.look_again(remotekeys.GONE_WITHIN - 1)
+        self.assertEqual(self.lines, [])
+        self.remote.look_again(remotekeys.GONE_WITHIN)
+        self.assertEqual(self.restarts(), 0)
+        self.assertEqual(self.lines, [f"cecd let go of {self.folder / 'cec0'} again, and is started again in 6 min. To do so now, run: "
+                                      "systemctl --user restart cecd.service"])
+        left = self.remote.wait(remotekeys.GONE_WITHIN)
+        self.assertAlmostEqual(left, 361, delta=2)
+        os.utime(self.started, (time.time() - remotekeys.STARTED_AGAIN_FOR,) * 2)
+        self.remote.look_again(remotekeys.GONE_WITHIN + int(left * 1e9) + 1)
+        self.assertEqual(self.restarts(), 1)
+        self.assertLess(time.time() - self.started.stat().st_mtime, 60)
+        self.assertIsNone(self.remote.wait(0))
+
+    def test_two_devices_lost_together_start_cecd_again_once(self):
+        (self.folder / "cec1").touch()
+        self.remote.lost = {LOST_PATH: 1, LOST_PATH.replace("Cec0", "Cec1"): 2}
+        self.remote.look_again(remotekeys.GONE_WITHIN)
+        self.assertEqual((self.restarts(), len(self.lines), self.remote.lost), (1, 1, {}))
 
 
 class UnitTests(unittest.TestCase):

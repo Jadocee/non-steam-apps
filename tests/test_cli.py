@@ -671,14 +671,21 @@ class LaunchTests(CliTestCase):
         argv, _ = self.launch("youtube", "--steam-account", str(ALPHA))
         self.assertEqual(argv[3:], ["--fullscreen", f"--portable={folder}"])
         self.assertNotIn("unlock_resolution", json.loads(settings.read_text()))
-        for height, scale in ((1080, []), (1440, ["--force-device-scale-factor=1.25"]), (2160, ["--force-device-scale-factor=2"])):
+        for height, scale, unlocked in ((1080, [], None), (1440, ["--force-device-scale-factor=1.25"], True), (2160, ["--force-device-scale-factor=2"], True),
+                                        (1080, [], False), (2160, ["--force-device-scale-factor=2"], True), (800, [], False)):
             with self.game_mode(height):
                 argv, _ = self.launch("youtube", "--steam-account", str(ALPHA))
             self.assertEqual(argv[3:], ["--fullscreen", f"--portable={folder}", *scale])
-            self.assertEqual(json.loads(settings.read_text()).get("unlock_resolution"), True if scale else None)
-        settings.write_text(json.dumps({"unlock_resolution": False}))
+            self.assertEqual(json.loads(settings.read_text()).get("unlock_resolution"), unlocked)
+
+    def test_unlock_resolution_turned_on_in_vacuumtube_stays_on(self):
+        settings = self.home / f".var/app/rocks.shy.VacuumTube/config/VacuumTube-steam-{ALPHA}/config.json"
         self.launch("youtube", "--steam-account", str(ALPHA))
-        self.assertFalse(json.loads(settings.read_text())["unlock_resolution"])
+        settings.write_text(json.dumps({"unlock_resolution": True}))
+        for height in (2160, 1080):
+            with self.game_mode(height):
+                self.launch("youtube", "--steam-account", str(ALPHA))
+            self.assertTrue(json.loads(settings.read_text())["unlock_resolution"])
 
     def test_signal_starts_through_env_with_the_accounts_folder(self):
         with self.game_mode(1080):
@@ -1057,6 +1064,14 @@ class SharedAppIdTests(CollectionCase):
         self.assertEqual(self.run_cli("update", "--yes", "--no-restart-steam"), 0, self.errors)
         self.assertNotIn("app IDs of their own", self.errors)
         self.assertEqual(self.appids(ALPHA)["My Tube"], new)
+
+    def test_a_resolution_chosen_in_steam_moves_with_its_shortcut(self):
+        self.install("youtube")
+        old, path = self.share("youtube")[ALPHA][0], _fakes.make_localconfig(self.root, ALPHA)
+        path.write_text(vdf.edit_block(path.read_text(errors="surrogateescape"), (*resolution.SHORTCUTS, str(old)),
+                                       lambda entry: entry.set(resolution.KEY, "1920x1080") or True), errors="surrogateescape")
+        self.assertEqual(self.run_cli("update", "--yes"), 0, self.errors)
+        self.assertEqual(resolution.described(self.root, ALPHA), {self.appids(ALPHA)["YouTube"]: "1920x1080, chosen in Steam"})
 
     def test_shortcuts_on_the_shared_link_are_found_removed_and_shown_until_then(self):
         self.install("youtube")
@@ -1898,6 +1913,16 @@ class ResolutionTests(CliTestCase):
         self.assertEqual(self.run_cli("remove", "youtube", "files", "--yes"), 0, self.errors)
         self.assertEqual(self.files[BETA].read_bytes(), _fakes.LOCALCONFIG)
         self.assertEqual(list(resolution.described(self.root, ALPHA).values()), ["1280x720, chosen in Steam"])
+        self.assertNotIn(b"nonsteamapps", self.files[ALPHA].read_bytes())
+
+    def test_a_shortcut_deleted_in_steam_leaves_nothing_behind_once_the_library_changes(self):
+        self.install("youtube", "files")
+        for account in (ALPHA, BETA):
+            shortcuts = steam.ShortcutsFile.load(steam.shortcuts_path(self.root, account))
+            shortcuts.remove(str(self.paths.app_link("youtube")))
+            shortcuts.save()
+        self.assertEqual(self.run_cli("remove", "files", "--yes"), 0, self.errors)
+        self.assertEqual([path.read_bytes() for path in self.files.values()], [_fakes.LOCALCONFIG] * 2)
 
     def test_settings_that_cannot_be_read_cost_the_install_no_more_than_a_line(self):
         self.files[BETA].write_bytes(b'"UserLocalConfigStore"\n{\n')
@@ -2885,6 +2910,8 @@ class SteamFrameTests(CliTestCase):
         self.assertEqual(path.read_bytes(), _fakes.LOCALCONFIG)
         self.assertNotIn("On a TV", self.errors)
         self.assertNotIn("resolution", self.errors)
+        self.assertEqual(self.run_cli("doctor", "youtube"), 0, self.errors)
+        self.assertNotIn("resolution on a TV", self.output)
 
     def test_an_install_leaves_them_out_and_refuses_them_alone(self):
         self.assertEqual(self.run_cli("install", "youtube", "discord", "vlc", "--yes", "--no-auto-update"), 0, self.errors)

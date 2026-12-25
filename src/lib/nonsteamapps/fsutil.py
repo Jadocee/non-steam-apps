@@ -6,6 +6,7 @@ import json
 import os
 import tempfile
 from pathlib import Path
+from typing import Optional
 
 
 def read_json(path: Path) -> dict:
@@ -17,8 +18,11 @@ def read_json(path: Path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def atomic_write_bytes(path: Path, data: bytes) -> bool:
-    """Replace ``path`` with ``data`` without ever leaving a partial file behind, unless it holds that already; return whether it changed."""
+def atomic_write_bytes(path: Path, data: bytes, mode: Optional[int] = None) -> bool:
+    """Replace ``path`` with ``data`` without ever leaving a partial file behind, unless it holds that already; return whether it changed.
+
+    The file keeps its mode, unless ``mode`` gives it another.
+    """
     path = Path(path)
     try:
         if path.read_bytes() == data:
@@ -26,7 +30,8 @@ def atomic_write_bytes(path: Path, data: bytes) -> bool:
     except OSError:
         pass
     path.parent.mkdir(parents=True, exist_ok=True)
-    mode = path.stat().st_mode & 0o7777 if path.exists() else 0o644
+    if mode is None:
+        mode = path.stat().st_mode & 0o7777 if path.exists() else 0o644
     fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
     try:
         with os.fdopen(fd, "wb") as handle:
@@ -42,6 +47,12 @@ def atomic_write_bytes(path: Path, data: bytes) -> bool:
             pass
         raise
     return True
+
+
+def back_up(path: Path, suffix: str) -> None:
+    """Keep a copy of ``path``, with its mode, beside it under its name and ``suffix``; the copy before goes only once this one is whole."""
+    path = Path(path)
+    atomic_write_bytes(path.with_name(path.name + suffix), path.read_bytes(), path.stat().st_mode & 0o7777)
 
 
 def atomic_write_json(path: Path, value, compact: bool = False) -> bool:

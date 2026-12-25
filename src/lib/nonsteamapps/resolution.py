@@ -4,7 +4,8 @@ In Game Mode, Steam runs a game at no more than its **Maximum Game Resolution**,
 Machine, so a 4K TV shows an app enlarged and soft; **Native** is the TV's own. Steam keeps the choice, for each account,
 in ``localconfig.vdf``, as ``ResolutionOverride2`` under the shortcut's app ID, and still reads ``ResolutionOverride``, where
 it was kept before late 2026, while the newer is missing. NonSteamApps sets it only where neither is there, with a mark of
-its own beside it, and takes back only what still carries that mark, so a resolution chosen in Steam stays.
+its own beside it, and takes back only what still carries that mark, so a resolution chosen in Steam stays. The mark beside
+such a choice, and what a shortcut deleted in Steam leaves behind, go the next time the file is changed anyway.
 
 An app that runs games keeps Steam's own choice, made for their speed (see :attr:`apps.App.runs_games`), and so does every
 app on a Steam Frame, which has no TV, unless ``NATIVE_RESOLUTION`` says otherwise.
@@ -15,12 +16,11 @@ rest of it, which holds much else of the account's, stays as it is, byte for byt
 
 from __future__ import annotations
 
-import shutil
 from pathlib import Path
-from typing import Dict, List, Mapping, Optional
+from typing import Collection, Dict, List, Mapping, Optional
 
 from . import config, device, vdf
-from .fsutil import atomic_write_bytes
+from .fsutil import atomic_write_bytes, back_up
 from .steam import BACKUP_SUFFIX, config_dir
 
 SETTING = "NATIVE_RESOLUTION"
@@ -49,19 +49,42 @@ def _chosen(entry) -> str:
     return str(entry.get(KEY) or entry.get(OLDER_KEY) or "") if isinstance(entry, vdf.KeyValues) else ""
 
 
+def _marked(entry) -> bool:
+    return isinstance(entry, vdf.KeyValues) and MARKER in entry
+
+
 def _ours(entry) -> bool:
-    return isinstance(entry, vdf.KeyValues) and MARKER in entry and entry.get(MARKER) == entry.get(KEY)
+    return _marked(entry) and entry.get(MARKER) == entry.get(KEY)
 
 
-def assign(root: Path, account: int, wanted: Mapping[int, bool], dry_run: bool = False) -> Optional[List[int]]:
-    """Give the shortcuts whose app IDs ``wanted`` maps to true the TV's own resolution, and take NonSteamApps' choice back from the rest.
+def _release(shortcuts: vdf.KeyValues, appid: str) -> None:
+    """Take NonSteamApps' mark out of a shortcut's entry, with the resolution it still stands for, and the entry if nothing is left in it."""
+    entry = shortcuts.get(appid)
+    if _ours(entry):
+        entry.remove(KEY)
+    entry.remove(MARKER)
+    if not len(entry):
+        shortcuts.remove(appid)
 
-    Return the app IDs that change, or ``None`` where the account's file cannot be read or written. An account that has no such file
-    yet has nothing to change. ``dry_run`` writes nothing; without it, call this only while Steam is closed.
+
+def assign(root: Path, account: int, wanted: Mapping[int, bool], dry_run: bool = False, there: Optional[Collection[int]] = None,
+           moved: Mapping[int, int] = {}) -> Optional[List[int]]:
+    """Give the shortcuts whose app IDs ``wanted`` maps to true the TV's own resolution, and take NonSteamApps' choice back from its others.
+
+    Return the app IDs of ``wanted`` that change, or ``None`` where the account's file cannot be read or written. An account that has no
+    such file yet has nothing to change. ``dry_run`` writes nothing; without it, call this only while Steam is closed.
+
+    What NonSteamApps left behind goes too: its mark beside a resolution chosen in Steam since, and where ``there`` names the app IDs of
+    all the account's shortcuts, what it set for any other. Steam is not worth closing for that, so it is not among what changes. A
+    shortcut ``moved`` from one app ID to another takes what Steam keeps of it here along.
     """
     changed: List[int] = []
 
     def change(shortcuts: vdf.KeyValues) -> bool:
+        carried = [(str(old), str(new)) for old, new in moved.items() if str(old) in shortcuts and str(new) not in shortcuts]
+        for old, new in carried:
+            shortcuts.set(new, shortcuts.get(old))
+            shortcuts.remove(old)
         for appid, native in wanted.items():
             entry = shortcuts.get(str(appid))
             if native and not _chosen(entry):
@@ -70,20 +93,21 @@ def assign(root: Path, account: int, wanted: Mapping[int, bool], dry_run: bool =
                 entry.set(MARKER, NATIVE, vdf.STRING)
                 shortcuts.set(str(appid), entry, vdf.MAP)
             elif not native and _ours(entry):
-                entry.remove(KEY)
-                entry.remove(MARKER)
-                if not len(entry):
-                    shortcuts.remove(str(appid))
+                _release(shortcuts, str(appid))
             else:
                 continue
             changed.append(appid)
-        return bool(changed)
+        left = {appid for appid in shortcuts if _marked(entry := shortcuts.get(appid))
+                and (not _ours(entry) or there is not None and appid not in map(str, there))}
+        for appid in left:
+            _release(shortcuts, appid)
+        return bool(changed or left or carried)
 
     path = config_file(root, account)
     try:
         edited = vdf.edit_block(_read(path), SHORTCUTS, change)
         if edited is not None and not dry_run:
-            shutil.copy2(path, path.with_name(path.name + BACKUP_SUFFIX))
+            back_up(path, BACKUP_SUFFIX)
             atomic_write_bytes(path, edited.encode("utf-8", "surrogateescape"))
     except FileNotFoundError:
         return []

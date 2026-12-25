@@ -10,10 +10,10 @@ import re
 import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 from . import device, vdf
-from .fsutil import atomic_write_bytes, atomic_write_json, read_json
+from .fsutil import atomic_write_bytes, atomic_write_json, back_up, read_json
 
 STEAM_ID64_BASE = 76561197960265728
 MAX_ACCOUNT_ID = 0xFFFFFFFF
@@ -278,6 +278,10 @@ class ShortcutsFile:
         value = entry.get("appid")
         return to_unsigned32(value) if isinstance(value, int) else None
 
+    def appids(self) -> Set[int]:
+        """The app IDs of all the account's shortcuts, those NonSteamApps did not add too."""
+        return {appid for appid in map(self.entry_appid, self.entries()) if appid is not None}
+
     def upsert(self, spec: ShortcutSpec, overwrite: bool = True) -> Tuple[vdf.KeyValues, int, bool]:
         """Add or refresh the shortcut whose executable is ``spec.exe``.
 
@@ -334,7 +338,7 @@ class ShortcutsFile:
         """Write the file, if anything in it changed, with a backup of the file as it was."""
         if self.changed:
             if self.path.exists():
-                atomic_write_bytes(self.path.with_name(self.path.name + BACKUP_SUFFIX), self.path.read_bytes())
+                back_up(self.path, BACKUP_SUFFIX)
             self.saved = self.dumps()
             atomic_write_bytes(self.path, self.saved)
 
