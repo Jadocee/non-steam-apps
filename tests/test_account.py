@@ -110,8 +110,7 @@ class AccountTests(unittest.TestCase):
         self.assertEqual(self.account.blocker(),
                          "after 3 wrong passwords, SteamOS refuses your account's password, even the right one, for 9 more minutes")
         self.assertEqual(self.account.advice(),
-                         "After 3 wrong passwords, SteamOS refuses your account's password, even the right one, for 9 more minutes; then run "
-                         "the installer again.")
+                         "After 3 wrong passwords, SteamOS refuses your account's password, even the right one, for 9 more minutes.")
         self.assertIn("deck has a password; after 3 wrong passwords", self.account.status())
         self.failed(9.5, 9.2, 9)
         self.assertIn("for 1 more minute", self.account.blocker())

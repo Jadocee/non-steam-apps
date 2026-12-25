@@ -3,7 +3,7 @@ Description=Weekly update of the apps NonSteamApps installed
 
 [Timer]
 OnCalendar=weekly
-RandomizedDelaySec=6h
+RandomizedDelaySec=30min
 Persistent=true
 
 [Install]

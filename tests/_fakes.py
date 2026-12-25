@@ -28,6 +28,15 @@ FAKES = Path(__file__).resolve().parent / "fakes"
 ALPHA, BETA = 111, 222
 
 
+def change(call, root, accounts, *args, **kwargs):
+    """Open each account's shortcuts, call ``call`` on them and save them, unless it only plans."""
+    files = steam.open_shortcuts(root, accounts)
+    found = call(files, *args, **kwargs)
+    for shortcuts in files.values() if not kwargs.get("dry_run") else ():
+        shortcuts.save()
+    return found
+
+
 def _emulated() -> bool:
     """Whether QEMU runs the programs the tests start, as in the Steam Frame's image on another processor."""
     if platform.machine() == device.X86_64:

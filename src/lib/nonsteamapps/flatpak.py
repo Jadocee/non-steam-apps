@@ -8,12 +8,14 @@ import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from . import ui
 
 REMOTE = "flathub"
 REMOTE_URL = "https://dl.flathub.org/repo/flathub.flatpakrepo"
+SYSTEM = Path("/var/lib/flatpak")
 
 _COUNTS = re.compile(r"(\d+)\s*/\s*(\d+)")
 _PERCENT = re.compile(r"(\d{1,3})\s?%|%\s?(\d{1,3})")
@@ -27,6 +29,12 @@ as well where the fallback is turned off after it, so the order counts."""
 
 class FlatpakError(RuntimeError):
     """A ``flatpak`` command failed."""
+
+
+def installations(home: Path) -> List[Path]:
+    """The folders of Flatpak's per-user and system-wide installations."""
+    user = os.environ.get("FLATPAK_USER_DIR") or str(Path(home) / ".local" / "share" / "flatpak")
+    return [Path(user), Path(os.environ.get("FLATPAK_SYSTEM_DIR") or SYSTEM)]
 
 
 class Progress:
@@ -129,6 +137,15 @@ class Flatpak:
             return self.listed()
         except FlatpakError:
             return {}
+
+    def present(self, app_id: str, home: Path) -> bool:
+        """Whether ``app_id`` is installed, as Flatpak's own folders show, or else as Flatpak says; where that cannot be told, it is."""
+        if any((folder / "app" / app_id / "current" / "active").exists() for folder in installations(home)):
+            return True
+        try:
+            return app_id in self.listed()
+        except FlatpakError:
+            return True
 
     def listed(self) -> Dict[str, Installed]:
         """Map installed app IDs to their version and installation, preferring the user installation."""

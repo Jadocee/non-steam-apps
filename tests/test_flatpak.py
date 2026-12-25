@@ -147,6 +147,16 @@ class FlatpakTests(unittest.TestCase):
         self.assertNotIn("install failed", "\n".join(_fakes.screen(terminal.getvalue())))
 
     @_fakes.not_emulated
+    def test_an_app_is_there_as_flatpaks_folders_or_else_flatpak_say(self):
+        system = self.tmp / "system"
+        with mock.patch("nonsteamapps.flatpak.SYSTEM", system):
+            self.assertTrue(self.flatpak.present("im.riot.Riot", self.tmp / "nobody"))
+            self.assertFalse(self.flatpak.present("org.example.Gone", self.tmp / "nobody"))
+            (system / "app" / "org.example.Gone" / "current" / "active").mkdir(parents=True)
+            self.assertTrue(self.flatpak.present("org.example.Gone", self.tmp / "nobody"))
+        with mock.patch.object(Flatpak, "listed", side_effect=FlatpakError("timed out")):
+            self.assertTrue(self.flatpak.present("org.example.Unknown", self.tmp / "nobody"))
+
     def test_missing_command_is_reported(self):
         missing = Flatpak("/nonexistent/flatpak")
         self.assertFalse(missing.available())

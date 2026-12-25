@@ -12,7 +12,7 @@ class ScaleTests(unittest.TestCase):
         self.assertEqual([display.scale("auto", True, h) for h in (800, 1080, 1200, 1440, 2160)], [None, 1.5, 1.75, 2.0, 3.0])
         self.assertIsNone(display.scale("auto", False, 2160))
         self.assertEqual(display.scale("1.25", False), 1.25)
-        self.assertEqual(display.scale("9", True), 4.0)
+        self.assertEqual(display.scale("9", True, 1080), 1.5)
         self.assertIsNone(display.scale("1", True))
         self.assertIsNone(display.scale("big", True))
 

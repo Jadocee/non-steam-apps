@@ -339,9 +339,14 @@ class ShortcutsFile:
             atomic_write_bytes(self.path, self.saved)
 
 
+def shortcuts_path(root: Path, account: int) -> Path:
+    """The file that holds the account's non-Steam games."""
+    return config_dir(root, account) / "shortcuts.vdf"
+
+
 def open_shortcuts(root: Path, accounts: Iterable[int]) -> Dict[int, ShortcutsFile]:
     """Each account's shortcuts, read once, to change with the functions below and then to save."""
-    return {account: ShortcutsFile.load(config_dir(root, account) / "shortcuts.vdf") for account in accounts}
+    return {account: ShortcutsFile.load(shortcuts_path(root, account)) for account in accounts}
 
 
 def artwork_targets(grid_dir: Path, appid: int) -> Iterable[Path]:

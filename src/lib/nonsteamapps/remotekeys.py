@@ -628,6 +628,11 @@ def running(paths: Paths) -> bool:
     return (paths.systemd / f"{UNIT}.service").exists() and _state() == "active"
 
 
+def stopped(paths: Paths) -> bool:
+    """Whether ``cecd`` runs, and types the remote's keys itself, though the service is installed to do it."""
+    return (paths.systemd / f"{UNIT}.service").exists() and systemd.state("is-active", CECD_UNIT) == "active" and _state() != "active"
+
+
 def status(paths: Paths) -> str:
     if not (paths.systemd / f"{UNIT}.service").exists():
         return "cecd's keyboard"

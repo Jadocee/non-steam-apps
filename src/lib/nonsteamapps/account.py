@@ -140,10 +140,10 @@ class Account:
         fields = self._output([self.passwd, "-S", self.user]).split()
         return fields[1] if len(fields) > 1 and fields[0] == self.user else ""
 
-    def locked_for(self, now: Optional[datetime.datetime] = None) -> Optional[int]:
+    def locked_for(self) -> Optional[int]:
         """The seconds SteamOS still refuses the account's password, even the right one: 0 for none, ``None`` until reset."""
         report = self._output([self.faillock, "--user", self.user])
-        return lockout(report, now or datetime.datetime.now(), faillock_settings(self.conf))
+        return lockout(report, datetime.datetime.now(), faillock_settings(self.conf))
 
     def _lockout(self, seconds: Optional[int]) -> str:
         deny = faillock_settings(self.conf)["deny"]
@@ -164,7 +164,7 @@ class Account:
         seconds = self.locked_for()
         if seconds != 0:
             lockout_text = self._lockout(seconds)
-            return f"{lockout_text[0].upper()}{lockout_text[1:]}; then run the installer again."
+            return f"{lockout_text[0].upper()}{lockout_text[1:]}."
         settings = faillock_settings(self.conf)
         return (f"sudo asks for the password of your account, {self.user}, the one set {_where_set()}, not your Steam "
                 f"password; after {settings['deny']} wrong ones, SteamOS refuses even the right one for "

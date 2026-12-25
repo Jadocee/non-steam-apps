@@ -9,7 +9,7 @@ import shlex
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Set
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Set, Tuple, Union
 
 from . import device
 from .fsutil import atomic_write_json, read_json
@@ -188,10 +188,71 @@ def read_settings(path: Path) -> Dict[str, str]:
         return {}
 
 
+ON, OFF = ("1", "true", "yes", "on"), ("0", "false", "no", "off", "none")
+SWITCH, SCALE, APPS, TEXT = "switch", "scale", "apps", "text"
+SETTINGS: Dict[str, Tuple[Union[str, Tuple[str, ...]], str]] = {
+    "PROFILE_PER_STEAM_ACCOUNT": (SWITCH, "1"),
+    "STEAM_COLLECTION": (TEXT, ""),
+    "APP_ICONS": (SWITCH, "1"),
+    "HELIUM_SERVICES": (SWITCH, "1"),
+    "TV_SCALE": (SCALE, "auto"),
+    "GAME_MODE_SANDBOX": (SWITCH, "0"),
+    "EDEN_CONSOLE_MODE": (("auto", "docked", "handheld", "off"), "auto"),
+    "INVISIBLE_WHILE_RUNNING": (APPS, "all"),
+    "CLOSE_BEFORE_SLEEP": (APPS, "default"),
+    "PAUSE_WHEN_TV_SWITCHES": (APPS, "default"),
+    "REMOTE_KEYBOARD": (SWITCH, "on"),
+}
+"""The settings: what each takes and its default. The apps' own modules read them, each with the default given here."""
+
+
 def enabled(value: Optional[str], default: bool = False) -> bool:
-    if value is None or not value.strip():
-        return default
-    return value.strip().lower() in ("1", "true", "yes", "on")
+    """Whether a setting that is on or off is on; one that says neither has its default."""
+    word = (value or "").strip().lower()
+    return word in ON or default and word not in OFF
+
+
+def scale(value: str) -> Optional[float]:
+    """The number a scale is set to, ``1.5`` or ``1,5``, or ``None`` for ``auto`` and for what is no number from 0.5 to 4."""
+    try:
+        number = float(value.strip().replace(",", "."))
+    except ValueError:
+        return None
+    return number if 0.5 <= number <= 4 else None
+
+
+def misread(settings: Mapping[str, str], known: Iterable[str]) -> List[str]:
+    """What in ``settings`` cannot be understood, each in a sentence that says what applies instead; ``known`` are the apps' IDs."""
+    known = list(known)
+
+    def nearest(word: str, words: Iterable[str]) -> str:
+        import difflib
+        found = difflib.get_close_matches(word, list(words), 1, 0.75)
+        return f"; did you mean {found[0]}?" if found else ""
+
+    found = []
+    for name, value in settings.items():
+        if name not in SETTINGS:
+            found.append(f"{name} is not a setting" + (nearest(name, SETTINGS) or "."))
+            continue
+        takes, default = SETTINGS[name]
+        word = value.strip().lower()
+        if takes == TEXT or not word:
+            continue
+        if takes == APPS:
+            wrong = [item for item in word.replace(",", " ").split() if item not in known]
+            if wrong and word not in ("all", "default", *ON, *OFF):
+                found.extend(f"{name} names {item}, which is not an app's ID" + (nearest(item, known) or ".") for item in wrong)
+        elif takes == SCALE:
+            if word != "auto" and scale(word) is None:
+                found.append(f"{name}={value} is neither auto nor a number from 0.5 to 4, so {default} applies.")
+        elif takes == SWITCH:
+            if word not in ON + OFF:
+                on, off = ("on", "off") if default == "on" else ("1", "0")
+                found.append(f"{name}={value} is neither {on} nor {off}, so {default} applies.")
+        elif word not in takes:
+            found.append(f"{name}={value} is none of {', '.join(takes[:-1])} and {takes[-1]}, so {default} applies.")
+    return found
 
 
 def covers(value: Optional[str], app_id: str, default: bool) -> bool:

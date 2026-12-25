@@ -16,9 +16,9 @@ from typing import Dict, Iterable, Optional
 
 from . import vdf
 from .fsutil import atomic_write_bytes
+from .steam import BACKUP_SUFFIX
 
 MAPPING_PATH = ("InstallConfigStore", "Software", "Valve", "Steam", "CompatToolMapping")
-BACKUP_SUFFIX = ".nonsteamapps.bak"
 
 
 def config_file(root: Path) -> Path:

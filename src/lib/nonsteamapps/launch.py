@@ -7,6 +7,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 import urllib.parse
 from pathlib import Path
 from typing import Dict, List, Mapping, NoReturn, Optional, Sequence, Tuple
@@ -33,7 +34,8 @@ def _choose(names: Sequence[str]) -> List[App]:
         try:
             app = apps.by_id(name)
         except KeyError:
-            raise ui.Abort(f"unknown app {name!r}; choose from: {', '.join(apps.ids())}") from None
+            nearest = apps.nearest(name)
+            raise ui.Abort(f"unknown app {name!r}{f'; did you mean {nearest}?' if nearest else '.'} To see every app, run: {config.NAME} list") from None
         if app not in chosen:
             chosen.append(app)
     return chosen
@@ -153,20 +155,85 @@ def _helium_scale(settings: Dict[str, str], game_mode: bool) -> Optional[float]:
     return display.scale(_scale_setting(settings), game_mode, handheld=device.current().steam_deck)
 
 
+class Missing(ui.Abort):
+    """What an app needs to start is not there, for ``reason``; ``command``, where there is one, brings it back."""
+
+    def __init__(self, reason: str, command: str = "") -> None:
+        super().__init__(f"{reason} To install it again, run: {command}" if command else reason)
+        self.reason, self.command = reason, command
+
+
+def _typed(paths: Paths) -> str:
+    """The command as it is typed in Konsole: its name where the installer put it on ``PATH``, which Game Mode's own ``PATH`` lacks."""
+    from . import onpath
+    return config.NAME if onpath.ours(onpath.link_path(paths.home), paths.launcher) else paths.command
+
+
+def _check(paths: Paths, flatpak: Flatpak, app: App) -> None:
+    """Raise :class:`Missing` where the program the app runs in is gone, as after an uninstall in Discover."""
+    system = "SteamOS includes it, so a system update may put it back."
+    if app.system:
+        if not shutil.which(app.system.command):
+            raise Missing(f"{app.client} is not installed. {system}")
+    elif app.flatpak:
+        if not flatpak.available():
+            raise Missing(f"Flatpak, which runs {app.client}, is not installed. {system}")
+        if not flatpak.present(app.flatpak, paths.home):
+            what = app.client if app.client == app.name else f"{app.client}, the program {app.name} runs in,"
+            raise Missing(f"{what} is no longer installed. Discover may have removed it.", f"{_typed(paths)} install {app.id}")
+    else:
+        name, runtime = ("Helium", _runtime) if app.browser else ("KytyPS5", _kyty) if app.release else ("Lichii", _lichii)
+        if not runtime(paths).current():
+            what = name if name == app.name else f"{name}, the browser {app.name} runs in,"
+            raise Missing(f"{what} is not installed.", f"{_typed(paths)} update")
+
+
 def cmd_launch(argv: Sequence[str], paths: Paths, flatpak: Flatpak) -> int:
+    """Start the app; where it cannot start, say why in its log and, unless ``--verbose``, on the screen, as Steam shows nothing."""
     app_id, hint, verbose, extra = _parse_launch(argv)
     app = _choose([app_id])[0]
+    try:
+        return _start(paths, flatpak, app, hint, verbose, extra)
+    except (ui.Abort, steam.SteamError, FlatpakError, RuntimeError, OSError) as exc:
+        ui.error(ui.reason(exc))
+        if not verbose:
+            from . import notice
+            reason, purpose, command = ui.reason(exc), "To see more", f"{_typed(paths)} doctor {app.id}"
+            if isinstance(exc, Missing):
+                reason, purpose, command = exc.reason, "To install it again", exc.command
+            steps = [f"{purpose}, {steamclient.to_konsole()} and run:", f"    {command}"] if command else []
+            notice.show(f"{app.name} cannot start", reason, *steps)
+    return EXIT_ERROR
+
+
+def _wait_for_network() -> None:
+    """Wait for a way out of the device's own network, which a device just woken has only after some seconds, and say how long it took."""
+    from . import route
+    waited = route.wait()
+    if not route.ready():
+        print(f"  no network after {waited:.0f} seconds; starting without one")
+    elif waited >= 1:
+        print(f"  waited {waited:.0f} seconds for the network")
+
+
+def _start(paths: Paths, flatpak: Flatpak, app: App, hint: str, verbose: bool, extra: Sequence[str]) -> int:
     settings, game_mode = config.read_settings(paths.settings), steamclient.in_game_mode()
     account = None
     if config.enabled(settings.get(PER_ACCOUNT), default=True):
         account = steam.launch_account(steam.find_steam_root(), hint)
     if not verbose:
         _redirect(paths.log(app.id))
-    print(f"nonsteamapps {__version__}: starting {_listing([app])} for {f'Steam account {account}' if account else 'all accounts'}")
+    print(f"nonsteamapps {__version__}: starting {_listing([app])} for {f'Steam account {account}' if account else 'all accounts'}, "
+          f"{time.strftime('%A %-d %B at %H:%M')}")
+    for line in config.misread(settings, apps.ids()):
+        print(f"warning: {line}")
     if not app.runs_on(device.current()):
         raise ui.Abort(_no_build([app], device.current()))
     if steamclient.leave_steam_environment(os.environ):
         print("  without Steam's overlay library and Steam Runtime paths")
+    _check(paths, flatpak, app)
+    if app.waits_for_network:
+        _wait_for_network()
     menu = _start_helper(paths, app, settings, hint, flatpak, game_mode)
     if app.browser:
         _launch_helium(paths, app, account, settings, game_mode, extra)
@@ -504,8 +571,6 @@ def _libraries(app: App) -> List[str]:
 
 def _launch_helium(paths: Paths, app: App, account: Optional[int], settings: Dict[str, str], game_mode: bool, extra: Sequence[str]) -> NoReturn:
     runtime = _runtime(paths)
-    if not runtime.current():
-        raise ui.Abort(f"Helium is not installed; run: {paths.command} install {app.id}")
     profile = paths.profile(app.profiles_name, account)
     services = config.enabled(settings.get(HELIUM_SERVICES), default=True)
     handheld = device.current().steam_deck
@@ -513,7 +578,7 @@ def _launch_helium(paths: Paths, app: App, account: Optional[int], settings: Dic
     drm = app.browser.drm if answer else ()
     if app.browser.drm and not drm:
         how = f"install {app.id}" if answer is False else "update"
-        print(f"  {app.name} plays no protected video until Widevine's terms are accepted: run {paths.command} {how} in Konsole")
+        print(f"  {app.name} plays no protected video until Widevine's terms are accepted. To accept them, open Konsole and run: {_typed(paths)} {how}")
     browser.prepare(profile, services, app.browser.kiosk, runtime.widevine, handheld, drm)
     if not app.browser.kiosk:
         _offer_extensions(paths, profile, services)
@@ -586,8 +651,6 @@ def _launch_kyty(paths: Paths, app: App, account: Optional[int], settings: Dict[
     """
     from . import kyty
     runtime = _kyty(paths)
-    if not runtime.current():
-        raise ui.Abort(f"KytyPS5 is not installed; run: {paths.command} install {app.id}")
     home = paths.profile(app.id, account)
     fresh = not (home / kyty.SETTINGS_FILE).exists()
     launcher = runtime.prepare_home(home)
@@ -626,8 +689,6 @@ def _launch_lichii(paths: Paths, app: App, account: Optional[int], settings: Dic
     """Start Lichii's AppImage in the account's folder, or the shared one, whose ``user`` folder holds all its data (see :mod:`lichii`)."""
     from . import lichii
     runtime = _lichii(paths)
-    if not runtime.current():
-        raise ui.Abort(f"Lichii is not installed; run: {paths.command} install {app.id}")
     home = _app_home(paths, app)
     if account:
         app.profile.prepare(home, account, lambda options: 0)
@@ -656,9 +717,7 @@ def _launch_lichii(paths: Paths, app: App, account: Optional[int], settings: Dic
 
 
 def _launch_system(paths: Paths, app: App, settings: Dict[str, str], game_mode: bool, extra: Sequence[str]) -> NoReturn:
-    command = shutil.which(app.system.command)
-    if not command:
-        raise ui.Abort(f"{app.client} ({app.system.command}) is not installed; SteamOS includes it")
+    command = shutil.which(app.system.command) or app.system.command
     profile = paths.profile(app.id, None)
     desktop = config.xdg_dir(os.environ, "XDG_CONFIG_HOME", paths.home, ".config")
     if desktop == profile / "config":
@@ -675,7 +734,7 @@ def _launch_system(paths: Paths, app: App, settings: Dict[str, str], game_mode: 
 def main(argv: Optional[Sequence[str]] = None, paths: Optional[Paths] = None, flatpak: Optional[Flatpak] = None) -> int:
     try:
         return cmd_launch(sys.argv[2:] if argv is None else argv, paths or Paths.detect(), flatpak or Flatpak())
-    except (ui.Abort, steam.SteamError, FlatpakError, RuntimeError, OSError) as exc:
+    except ui.Abort as exc:
         ui.error(str(exc))
     except KeyboardInterrupt:
         return 130

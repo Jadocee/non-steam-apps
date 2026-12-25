@@ -89,6 +89,15 @@ def in_game_mode() -> bool:
     return "gamescope" in desktop.split(":") if desktop else bool(os.environ.get("GAMESCOPE_WAYLAND_DISPLAY"))
 
 
+def to_konsole() -> str:
+    """How to get to a terminal from where Steam shows this session's windows, as the middle of a sentence."""
+    if not in_game_mode():
+        return "open Konsole"
+    if device.current().frame:
+        return "open the desktop (+ ▸ Desktop), start Konsole there"
+    return "switch to Desktop Mode (Steam ▸ Power ▸ Switch to Desktop), open Konsole"
+
+
 def command() -> Optional[str]:
     found = shutil.which("steam")
     if found:
@@ -167,6 +176,20 @@ def refuse_inside(retry: str) -> None:
                        f"(Steam ▸ Power ▸ Switch to Desktop), then run: {retry}")
 
 
+def game_running() -> bool:
+    """Whether a game, or another app of its library, runs in Steam: each has a ``reaper`` of Steam's above it, by which
+    gamescope too tells which game a window is."""
+    return any("SteamLaunch" in proctree.command_line(pid) for pid in proctree.named("reaper"))
+
+
+def may_close(when: str = "at the end") -> Optional[bool]:
+    """Ask, before a long install, whether Steam may close ``when`` its library changes; ``None`` where Steam does not run now, so nothing is asked."""
+    if not running():
+        return None
+    return ui.confirm(f"Steam must close {when} to update its library, and {'this window and ' if hands_over() else ''}a game that "
+                      f"runs in it {'close' if hands_over() else 'closes'} too. May it close then?", default=True, unattended=False)
+
+
 def _hand_over(retry: str) -> None:
     """Have the user's manager run the command ``retry`` in a service of its own, without questions, and raise
     :class:`HandedOver`. Steam's own unit starts again however that service ends, so that no Steam is left stopped."""
@@ -196,8 +219,10 @@ def _count_afresh() -> None:
         os.truncate(systemd.RUNTIME / str(os.getuid()) / FAILED_STARTS, 0)
 
 
-def stop(retry: str) -> Optional[str]:
+def stop(retry: str, agreed: Optional[bool] = None) -> Optional[str]:
     """Close Steam if it runs, after asking; return the unit it ran in, or ``None`` if it did not run.
+
+    Where :func:`may_close` has asked before, ``agreed`` is its answer, and only a game that runs by now is asked about again.
 
     Only the client that ran then is waited for, as systemd may start the next one at once. ``retry`` is the command that does
     the work from its start: the one to suggest where Steam stays open, and to hand over where this program would end with Steam.
@@ -206,8 +231,10 @@ def stop(retry: str) -> Optional[str]:
         return None
     refuse_inside(retry)
     leaving = hands_over()
-    if not ui.confirm(f"Steam must close to update its library, and {'this window and ' if leaving else ''}a game that runs in it "
-                      f"{'close' if leaving else 'closes'} too. Close Steam now?", default=True, unattended=False):
+    settled = agreed is False or agreed and not game_running()
+    if not (agreed if settled else ui.confirm(
+            f"Steam must close to update its library, and {'this window and ' if leaving else ''}a game that runs in it "
+            f"{'close' if leaving else 'closes'} too. Close Steam now?", default=True, unattended=False)):
         raise ui.Abort(f"Steam was left running, so its library stays as it was. Once Steam may close, run: {retry}")
     if leaving:
         _hand_over(retry)
@@ -272,10 +299,10 @@ def _through_a_hangup() -> Iterator[None]:
 
 
 @contextmanager
-def closed(retry: str, restart: bool = True) -> Iterator[None]:
+def closed(retry: str, restart: bool = True, agreed: Optional[bool] = None) -> Iterator[None]:
     """Keep Steam closed for the duration of the block, then start it again if it was running; :data:`SERVICES` start either way."""
     with _through_a_hangup():
-        unit = stop(retry)
+        unit = stop(retry, agreed)
         try:
             yield
         finally:

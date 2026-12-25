@@ -5,23 +5,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import _paths
+import _fakes
 from nonsteamapps import steam, vdf
 
 ACCOUNT = 22202
 OTHER = 39734273
 EXE = "/home/deck/.local/share/nonsteamapps/apps/youtube"
-
-
-def change(call, root, accounts, *args, **kwargs):
-    """Open each account's shortcuts, call ``call`` on them and save them, unless it only plans."""
-    files = steam.open_shortcuts(root, accounts)
-    kwargs.pop("save", None)
-    found = call(files, *args, **kwargs)
-    for shortcuts in files.values() if not kwargs.get("dry_run") else ():
-        shortcuts.save()
-    return found
-
 
 
 def reference_crc32(data: bytes) -> int:
@@ -162,7 +151,7 @@ class ShortcutTests(unittest.TestCase):
         self.config = steam.config_dir(self.root, ACCOUNT)
 
     def load_entries(self, account=ACCOUNT):
-        data = (steam.config_dir(self.root, account) / "shortcuts.vdf").read_bytes()
+        data = steam.shortcuts_path(self.root, account).read_bytes()
         return vdf.loads_binary(data).get("shortcuts")
 
     def add(self, **kwargs):
@@ -171,7 +160,7 @@ class ShortcutTests(unittest.TestCase):
             logo_size=(45.0, 60.0),
         )
         options.update(kwargs)
-        return change(steam.add_shortcut, self.root, [ACCOUNT], options.pop("spec", spec()), **options)
+        return _fakes.change(steam.add_shortcut, self.root, [ACCOUNT], options.pop("spec", spec()), **options)
 
     def test_adds_entry_with_steam_layout(self):
         [result] = self.add()
@@ -188,7 +177,7 @@ class ShortcutTests(unittest.TestCase):
         self.assertEqual((entry.get("AllowOverlay"), entry.type_of("AllowOverlay")), (0, vdf.INT32))
         self.assertEqual(entry.get("icon"), str(self.config / "grid" / f"{result.appid}_icon.png"))
         self.assertIsInstance(entry.get("tags"), vdf.KeyValues)
-        self.assertFalse((steam.config_dir(self.root, OTHER) / "shortcuts.vdf").exists())
+        self.assertFalse(steam.shortcuts_path(self.root, OTHER).exists())
 
     def test_artwork_names_and_logo_position(self):
         [result] = self.add()
@@ -262,10 +251,10 @@ class ShortcutTests(unittest.TestCase):
 
     def test_remove_renumbers_and_deletes_artwork(self):
         other = steam.ShortcutSpec(name="Other", exe="/usr/bin/other", start_dir="/usr/bin")
-        change(steam.add_shortcut, self.root, [ACCOUNT], other)
+        _fakes.change(steam.add_shortcut, self.root, [ACCOUNT], other)
         [result] = self.add()
-        change(steam.add_shortcut, self.root, [ACCOUNT], steam.ShortcutSpec("Third", "/usr/bin/third", "/usr/bin"))
-        removed = change(steam.remove_shortcut, self.root, [ACCOUNT, OTHER], EXE)
+        _fakes.change(steam.add_shortcut, self.root, [ACCOUNT], steam.ShortcutSpec("Third", "/usr/bin/third", "/usr/bin"))
+        removed = _fakes.change(steam.remove_shortcut, self.root, [ACCOUNT, OTHER], EXE)
         self.assertEqual([item.appid for item in removed], [result.appid])
         self.assertEqual(len(removed[0].artwork), 6)
         entries = self.load_entries()
@@ -275,9 +264,9 @@ class ShortcutTests(unittest.TestCase):
         self.assertTrue((self.config / ("shortcuts.vdf" + steam.BACKUP_SUFFIX)).exists())
 
     def test_status_reports_installed_accounts(self):
-        self.assertEqual(change(steam.shortcut_status, self.root, [ACCOUNT, OTHER], EXE), [])
+        self.assertEqual(_fakes.change(steam.shortcut_status, self.root, [ACCOUNT, OTHER], EXE), [])
         [result] = self.add()
-        [status] = change(steam.shortcut_status, self.root, [ACCOUNT, OTHER], EXE)
+        [status] = _fakes.change(steam.shortcut_status, self.root, [ACCOUNT, OTHER], EXE)
         self.assertEqual((status.account, status.appid, status.name), (ACCOUNT, result.appid, "YouTube"))
 
     def test_refresh_turns_the_steam_overlay_off(self):
@@ -290,15 +279,15 @@ class ShortcutTests(unittest.TestCase):
 
     def test_launch_options_name_each_account_and_keep_user_options(self):
         options = dataclasses.replace(spec(), launch_options=f"--steam-account {steam.ACCOUNT_PLACEHOLDER}")
-        change(steam.add_shortcut, self.root, [ACCOUNT, OTHER], options)
+        _fakes.change(steam.add_shortcut, self.root, [ACCOUNT, OTHER], options)
         for account in (ACCOUNT, OTHER):
             self.assertEqual(self.load_entries(account).get("0").get("LaunchOptions"), f"--steam-account {account}")
         shortcuts = steam.ShortcutsFile.load(self.config / "shortcuts.vdf")
         shortcuts.find(EXE)[0].set("LaunchOptions", f"LANG=de %command% --steam-account {OTHER}")
         shortcuts.save()
-        change(steam.add_shortcut, self.root, [ACCOUNT], options, overwrite=False)
+        _fakes.change(steam.add_shortcut, self.root, [ACCOUNT], options, overwrite=False)
         self.assertEqual(self.load_entries().get("0").get("LaunchOptions"), f"LANG=de %command% --steam-account {ACCOUNT}")
-        change(steam.add_shortcut, self.root, [ACCOUNT], options)
+        _fakes.change(steam.add_shortcut, self.root, [ACCOUNT], options)
         self.assertEqual(self.load_entries().get("0").get("LaunchOptions"), f"--steam-account {ACCOUNT}")
 
     def test_a_refresh_keeps_artwork_the_user_chose_and_renews_its_own(self):
@@ -338,7 +327,7 @@ class ShortcutTests(unittest.TestCase):
         self.assertTrue((grid / f"{old.appid}_hero.png").exists())
         new = steam.shortcut_appid(f'"{here.exe}"', "My Tube")
         self.assertNotEqual(new, old.appid)
-        self.assertEqual(change(steam.move_shortcut, self.root, [ACCOUNT, OTHER], [EXE], here, record), [(ACCOUNT, old.appid, new)])
+        self.assertEqual(_fakes.change(steam.move_shortcut, self.root, [ACCOUNT, OTHER], [EXE], here, record), [(ACCOUNT, old.appid, new)])
         [entry] = self.load_entries().values()
         self.assertEqual((entry.get("Exe"), entry.get("AppName"), steam.to_unsigned32(entry.get("appid"))), (f'"{here.exe}"', "My Tube", new))
         self.assertEqual(entry.get("icon"), str(grid / f"{new}_icon.png"))
@@ -348,13 +337,13 @@ class ShortcutTests(unittest.TestCase):
         self.assertIn(str(grid / f"{new}_hero.png"), record.files)
         self.assertNotIn(str(grid / f"{old.appid}_hero.png"), record.files)
         self.assertFalse(record.custom(grid / f"{new}_hero.png"))
-        self.assertEqual(change(steam.move_shortcut, self.root, [ACCOUNT], [EXE], here, record), [])
+        self.assertEqual(_fakes.change(steam.move_shortcut, self.root, [ACCOUNT], [EXE], here, record), [])
 
     def test_a_shortcut_already_on_the_new_link_wins_and_the_old_one_goes_with_its_artwork(self):
         [old] = self.add()
         here = dataclasses.replace(spec(), exe=str(Path(EXE).parent / "0a1b2c3d" / "youtube"))
         [new] = self.add(spec=here)
-        self.assertEqual(change(steam.move_shortcut, self.root, [ACCOUNT], [EXE], here), [])
+        self.assertEqual(_fakes.change(steam.move_shortcut, self.root, [ACCOUNT], [EXE], here), [])
         [entry] = self.load_entries().values()
         self.assertEqual(steam.to_unsigned32(entry.get("appid")), new.appid)
         self.assertFalse(any(path.name.startswith(str(old.appid)) for path in (self.config / "grid").iterdir()))
@@ -394,15 +383,15 @@ class ShortcutTests(unittest.TestCase):
         [refresh] = self.add(overwrite=False, dry_run=True)
         [install] = self.add(dry_run=True)
         self.assertEqual((refresh.changed, install.changed), (False, True))
-        [artwork_only] = self.add(overwrite=False, save=False)
+        [artwork_only] = self.add(overwrite=False)
         self.assertFalse(artwork_only.changed)
         self.assertEqual((self.config / "shortcuts.vdf").stat().st_mtime_ns, stamp)
 
     def test_without_create_an_account_lacking_the_shortcut_is_left_alone(self):
         self.add()
-        results = change(steam.add_shortcut, self.root, [ACCOUNT, OTHER], spec(), create=False)
+        results = _fakes.change(steam.add_shortcut, self.root, [ACCOUNT, OTHER], spec(), create=False)
         self.assertEqual([result.account for result in results], [ACCOUNT])
-        self.assertFalse((steam.config_dir(self.root, OTHER) / "shortcuts.vdf").exists())
+        self.assertFalse(steam.shortcuts_path(self.root, OTHER).exists())
 
     def test_corrupt_file_is_reported(self):
         (self.config / "shortcuts.vdf").write_bytes(b"\x00shortcuts\x00\x01broken")

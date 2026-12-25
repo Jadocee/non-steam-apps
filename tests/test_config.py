@@ -41,6 +41,36 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(paths.launcher, Path("/opt/nsa/bin/nonsteamapps"))
 
 
+class MisreadTests(unittest.TestCase):
+    """What a settings file says that NonSteamApps cannot understand."""
+
+    KNOWN = ("youtube", "netflix", "vlc")
+
+    def said(self, **settings):
+        return config.misread(settings, self.KNOWN)
+
+    def test_the_shipped_settings_are_all_understood(self):
+        shipped = config.read_settings(_paths.ROOT / "src" / "share" / "config" / config.SETTINGS_FILE)
+        self.assertEqual(config.misread(shipped, self.KNOWN), [])
+        self.assertEqual(sorted(shipped), sorted(config.SETTINGS))
+
+    def test_each_word_that_is_not_understood_says_what_applies(self):
+        self.assertEqual(self.said(TV_SCALE="150%"), ["TV_SCALE=150% is neither auto nor a number from 0.5 to 4, so auto applies."])
+        self.assertEqual(self.said(REMOTE_KEYBOARD="maybe"), ["REMOTE_KEYBOARD=maybe is neither on nor off, so on applies."])
+        self.assertEqual(self.said(CLOSE_BEFORE_SLEEP="youtube, netflx"), ["CLOSE_BEFORE_SLEEP names netflx, which is not an app's ID; did you mean netflix?"])
+        self.assertEqual(self.said(HELIUM_SCALE="2", TV_SCAL="2"), ["HELIUM_SCALE is not a setting.", "TV_SCAL is not a setting; did you mean TV_SCALE?"])
+
+    def test_what_is_understood_says_nothing(self):
+        self.assertEqual(self.said(TV_SCALE="1,5", REMOTE_KEYBOARD="Off", CLOSE_BEFORE_SLEEP="youtube vlc", STEAM_COLLECTION="My apps", INVISIBLE_WHILE_RUNNING=""), [])
+
+    def test_a_scale_with_a_decimal_comma_is_a_number(self):
+        self.assertEqual([config.scale(value) for value in ("1,5", "2", "4", "150%", "150", "0", "nan", "auto")], [1.5, 2.0, 4.0] + [None] * 5)
+
+    def test_a_switch_that_is_not_understood_keeps_its_default(self):
+        self.assertTrue(config.enabled("maybe", default=True))
+        self.assertFalse(config.enabled("maybe", default=False))
+
+
 class DefaultsTests(unittest.TestCase):
     def setUp(self):
         self.dir = Path(self.enterContext(tempfile.TemporaryDirectory()))

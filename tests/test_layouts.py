@@ -140,6 +140,12 @@ class FilesLayoutTests(unittest.TestCase):
         self.assertEqual(found[layouts.FILES.title], {})
         self.assertTrue(found[layouts.MINECRAFT.title])
 
+    def test_files_written_before_are_still_found_once_valves_base_layout_is_gone(self):
+        found, _ = layouts.install(self.root, [layouts.FILES])
+        self.assertTrue(found[layouts.FILES.title])
+        (self.folder / layouts.FILES.base).unlink()
+        self.assertEqual(layouts.install(self.root, [layouts.FILES]), (found, []))
+
     def test_without_valves_base_layout_nothing_is_written(self):
         (self.folder / layouts.FILES.base).unlink()
         self.assertEqual(layouts.install(self.root, [layouts.FILES]), ({layouts.FILES.title: {}}, []))

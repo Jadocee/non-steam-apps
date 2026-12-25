@@ -6,16 +6,22 @@ While a long command shows a progress bar (see :func:`progress`), the messages a
 from __future__ import annotations
 
 import contextlib
+import errno
 import os
+import re
 import sys
-from typing import Iterator, Optional
+from typing import Iterator, List, Optional, TextIO
 
-from .progress import Bar, wanted
+from .progress import Bar, columns, wanted
 
 quiet = False
 assume_yes = False
 
 MEGABYTE = 1 << 20
+NARROWEST, WIDEST = 40, 100
+_INDENT = " " * 4
+_NO_BREAK = "\u00a0"
+_COMMAND = re.compile(r"\S*\bnonsteamapps(?: -{0,2}[a-z0-9][a-z0-9-]*)+")
 
 _COLOUR = sys.stderr.isatty() and not os.environ.get("NO_COLOR")
 _bar: Optional[Bar] = None
@@ -29,33 +35,65 @@ class Abort(RuntimeError):
     """A failure to report as ``error: <message>`` before exiting."""
 
 
-def _say(text: str) -> None:
-    """Print ``text`` above the progress bar. Where the terminal has gone, as with an SSH connection that ended, the work goes on without it."""
+def reason(exc: BaseException) -> str:
+    """Why something failed, in words: the system's own error without its number, and a full disk by name."""
+    if not isinstance(exc, OSError) or not exc.strerror:
+        return str(exc)
+    what = "the disk is full" if exc.errno == errno.ENOSPC else f"{exc.strerror[0].lower()}{exc.strerror[1:]}"
+    return f"{exc.filename}: {what}" if exc.filename else what
+
+
+def fit(message: str, stream: TextIO, taken: int = len(_INDENT), indent: str = _INDENT) -> List[str]:
+    """``message`` in lines that fit the terminal ``stream`` writes to, broken between words, the first after ``taken`` columns
+    and each other after ``indent``; as it is where it goes elsewhere, or starts with a space, as commands to copy do.
+
+    A command of NonSteamApps' stays whole on one line, so that it can be copied. What follows a message's first line, such as the end
+    of a log, stays as it is.
+    """
+    if not wanted(stream) or message.startswith(" "):
+        return [message]
+    import textwrap
+    message, *more = message.split("\n")
+    whole = _COMMAND.sub(lambda found: found.group().replace(" ", _NO_BREAK), message)
+    width = min(max(columns(stream) or 80, NARROWEST), WIDEST)
+    lines = textwrap.wrap(whole, width - 1, initial_indent=" " * taken, subsequent_indent=indent,
+                          break_long_words=False, break_on_hyphens=False)
+    return [*(line.replace(_NO_BREAK, " ") for line in ([lines[0][taken:], *lines[1:]] if lines else [message])), *more]
+
+
+def _say(mark: str, message: str, colour: str = "", bright: bool = False, hang: int = 0) -> None:
+    """Print ``message`` after ``mark`` above the progress bar. Where the terminal has gone, as with an SSH connection that ended,
+    the work goes on without it."""
+    lines = fit(message, sys.stderr, len(mark), _INDENT + " " * hang)
+    if bright:
+        lines = [_paint("1", line) for line in lines]
+    lead = mark if not colour else mark.replace(mark.rstrip(), _paint(colour, mark.rstrip()), 1)
     with contextlib.suppress(OSError), paused():
-        print(text, file=sys.stderr)
+        print(lead + "\n".join(lines), file=sys.stderr)
 
 
 def log(message: str) -> None:
     if not quiet:
-        _say(f"{_paint('34', '==>')} {_paint('1', message)}")
+        _say("==> ", message, "34", bright=True)
 
 
-def info(message: str) -> None:
+def info(message: str, hang: int = 0) -> None:
+    """Print ``message``, whose further lines, where it needs any, start ``hang`` columns further in."""
     if not quiet:
-        _say(f"    {message}")
+        _say(_INDENT, message, hang=hang)
 
 
 def ok(message: str) -> None:
     if not quiet:
-        _say(f"{_paint('32', ' ✓')}  {message}")
+        _say(" ✓  ", message, "32")
 
 
 def warn(message: str) -> None:
-    _say(f"{_paint('33', 'warning:')} {message}")
+    _say("warning: ", message, "33")
 
 
 def error(message: str) -> None:
-    _say(f"{_paint('31', 'error:')} {message}")
+    _say("error: ", message, "31")
 
 
 def bold(text: str) -> str:
@@ -77,19 +115,30 @@ def interactive() -> bool:
 def confirm(question: str, default: bool = False, unattended: Optional[bool] = None) -> bool:
     """Ask a yes/no question on the terminal; without one, return ``unattended``, or else ``default``.
 
-    Enter answers ``default``; an end of input, as by Ctrl+D or a terminal that closes, is a no.
+    Enter answers ``default``, and anything but y, yes, n or no is asked about again. What was typed before the question is not
+    its answer. An end of input, as by Ctrl+D or a terminal that closes, is a no.
     """
     if assume_yes:
         return True
+    import termios
     try:
         with paused(), open("/dev/tty", "w", encoding="utf-8") as output, open("/dev/tty", encoding="utf-8") as answers:
-            output.write(f"{_paint('33', '?')} {question} {'[Y/n]' if default else '[y/N]'} ")
-            output.flush()
-            answer = answers.readline()
+            asked = f"{question} {'[Y/n]' if default else '[y/N]'}"
+            while True:
+                output.write(f"{_paint('33', '?')} " + "\n".join(fit(asked, output, 2)) + " ")
+                output.flush()
+                with contextlib.suppress(termios.error, OSError):
+                    termios.tcflush(answers.fileno(), termios.TCIFLUSH)
+                answer = answers.readline()
+                reply = answer.strip().lower()
+                if not answer:
+                    output.write("\n")
+                    return False
+                if reply in ("", "y", "yes", "n", "no"):
+                    return default if not reply else reply.startswith("y")
+                asked = f"Please answer y for yes or n for no. {'[Y/n]' if default else '[y/N]'}"
     except OSError:
         return default if unattended is None else unattended
-    reply = answer.strip().lower()
-    return reply in ("y", "yes") if reply else default and bool(answer)
 
 
 @contextlib.contextmanager

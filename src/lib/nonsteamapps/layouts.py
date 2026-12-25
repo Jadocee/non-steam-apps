@@ -502,7 +502,8 @@ def _for_frame(gamepad: vdf.Pairs) -> vdf.Pairs:
 
 def install(root: Path, wanted: Iterable[Layout]) -> Tuple[Dict[str, Dict[str, str]], List[str]]:
     """Write the ``wanted`` layouts for each controller type with a Valve Gamepad layout. Return each layout's files, by its
-    title and controller type, and the titles of the layouts whose files were missing or out of date."""
+    title and controller type, with those written before that Steam no longer has a base for, and the titles of the layouts whose
+    files were missing or out of date."""
     directory = controllers.templates_dir(root)
 
     @functools.cache
@@ -519,7 +520,7 @@ def install(root: Path, wanted: Iterable[Layout]) -> Tuple[Dict[str, Dict[str, s
     files: Dict[str, Dict[str, str]] = {}
     written: List[str] = []
     for layout in wanted:
-        files[layout.title] = {}
+        files[layout.title] = {path.name.removesuffix(layout.file_name("")): path.name for path in directory.glob(layout.file_name("controller_*"))}
         base = read(layout.base)
         for target in filter(None, gamepads.values() if base else []):
             built = build(layout, base, target, read(WEB_BROWSER))

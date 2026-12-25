@@ -461,12 +461,12 @@ class Builder:
             raise BuildError(f"{label} failed with exit status {status}")
         return "".join(captured)
 
-    def _tail(self, lines: int = 20) -> str:
+    def _tail(self) -> str:
         try:
             text = self.log.read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError:
             return ""
-        return f"\nThe end of {self.log}:\n" + "\n".join(f"  {line}" for line in text[-lines:])
+        return f"\nThe end of {self.log}:\n" + "\n".join(f"  {line}" for line in text[-20:])
 
 
 @contextmanager

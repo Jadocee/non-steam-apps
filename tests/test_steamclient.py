@@ -415,6 +415,43 @@ class InsideSteamTests(unittest.TestCase):
                 self.assertEqual(steamclient.in_game_mode(), wanted)
 
 
+class AgreedTests(unittest.TestCase):
+    """A question before the downloads whether Steam may close at the end."""
+
+    def test_it_is_asked_only_while_steam_runs(self):
+        with Desk()(answer=True) as desk:
+            self.assertIs(steamclient.may_close(), True)
+            self.assertEqual(desk.questions, ["Steam must close at the end to update its library, and a game that runs in it closes too. May it close then?"])
+            self.assertIs(steamclient.may_close("once the apps are installed, and again once Eden-NX2 is built,"), True)
+            self.assertIn("Steam must close once the apps are installed, and again once Eden-NX2 is built, to update its library", desk.questions[1])
+        with Desk()(answer=False):
+            self.assertIs(steamclient.may_close(), False)
+        desk = Desk()
+        desk.born.clear()
+        with desk():
+            self.assertIsNone(steamclient.may_close())
+            self.assertEqual(desk.questions, [])
+
+    def test_a_yes_closes_steam_without_asking_again_unless_a_game_runs_by_then(self):
+        for game, asked in ((False, 0), (True, 1)):
+            with self.subTest(game=game), Desk()(answer=True) as desk, mock.patch("nonsteamapps.steamclient.game_running", return_value=game):
+                with steamclient.closed("nonsteamapps install", agreed=True):
+                    self.assertFalse(steamclient.running())
+                self.assertEqual(len(desk.questions), asked)
+
+    def test_a_no_leaves_steam_running_without_asking_again(self):
+        with Desk()(answer=True) as desk:
+            with self.assertRaisesRegex(ui.Abort, "Steam was left running.* run: nonsteamapps steam add$"):
+                steamclient.stop("nonsteamapps steam add", agreed=False)
+            self.assertEqual((desk.questions, desk.started_programs), ([], []))
+
+    def test_a_game_is_known_by_steams_own_process_above_it(self):
+        lines = {7: ["/home/deck/.local/share/Steam/ubuntu12_32/reaper", "SteamLaunch", "AppId=620", "--", "portal2"], 8: ["reaper", "--other"]}
+        for pids, wanted in (([], False), ([8], False), ([7, 8], True)):
+            with mock.patch.multiple("nonsteamapps.proctree", named=lambda name: pids if name == "reaper" else [], command_line=lines.get):
+                self.assertEqual(steamclient.game_running(), wanted)
+
+
 class SteamStopTests(unittest.TestCase):
     def test_without_a_terminal_steam_is_closed_only_when_told_to(self):
         with mock.patch("nonsteamapps.steamclient.clients", return_value={4242: "1"}), \

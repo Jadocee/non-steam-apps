@@ -1046,7 +1046,8 @@ class App:
     A ``portal_links`` app opens links through the desktop portal, as Qt does in a Flatpak, which in Game Mode
     gives them to Steam's browser; it then runs without the session bus while NonSteamApps opens its links, so
     that it uses ``xdg-open`` instead, and Qt WebEngine, which in a Flatpak needs that bus for Chromium's sandbox,
-    without Chromium's sandbox (see :func:`links.without_portal`). ``helium_extension`` is the Chrome Web Store ID of the app's extension for
+    without Chromium's sandbox (see :func:`links.without_portal`). A ``waits_for_network`` app loads its page only once, as VacuumTube does,
+    so the launcher waits a little for the network of a device just woken (see :mod:`route`). ``helium_extension`` is the Chrome Web Store ID of the app's extension for
     browsers, which the Helium app installs while this app is installed (see :func:`browser.offer_extensions`), and
     ``native_host`` how that extension reaches the app (see :func:`browser.offer_native_hosts`).
     A ``qt_window`` app's first window is given the screen's size in Game Mode with ``-qwindowgeometry``:
@@ -1107,6 +1108,7 @@ class App:
     callbacks: Tuple[str, ...] = ()
     sign_in_ends: str = ""
     portal_links: bool = False
+    waits_for_network: bool = False
     helium_extension: str = ""
     native_host: Optional[NativeHost] = None
     qt_window: bool = False
@@ -1294,6 +1296,7 @@ APPS: Tuple[App, ...] = (
             handheld=False,
         ),
         sandbox_off_when=("SteamGamepadUI",),
+        waits_for_network=True,
         frame_env=FRAME_OPENGL,
     ),
     App(
@@ -1704,11 +1707,26 @@ def sharing_profiles(app: App) -> Tuple[App, ...]:
     return tuple(other for other in APPS if other is not app and other.browser and other.browser.profile == app.browser.profile)
 
 
-def by_id(app_id: str) -> App:
-    for app in APPS:
-        if app.id == app_id.strip().lower():
-            return app
-    raise KeyError(app_id)
+def _plain(name: str) -> str:
+    """``name`` in lower case, with nothing but letters and digits: ``Disney+`` as ``disney``."""
+    return "".join(filter(str.isalnum, name.lower()))
+
+
+def by_id(name: str) -> App:
+    """The app whose ID, or else whose name in the library, is ``name``, whatever its case, spaces and signs."""
+    wanted = _plain(name)
+    found = next((app for app in APPS if app.id == wanted), None) or next((app for app in APPS if _plain(app.name) == wanted), None)
+    if found is None:
+        raise KeyError(name)
+    return found
+
+
+def nearest(name: str) -> str:
+    """The ID of the app that ``name`` most resembles, or ``""`` where it resembles none."""
+    import difflib
+    known = {**{_plain(app.name): app.id for app in APPS}, **{app.id: app.id for app in APPS}}
+    found = difflib.get_close_matches(_plain(name), known, 1)
+    return known[found[0]] if found else ""
 
 
 def ids() -> List[str]:
