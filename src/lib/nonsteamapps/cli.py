@@ -87,13 +87,16 @@ def _sudo_failed(what: str, error: accounts.SudoError, who: accounts.Account) ->
         ui.info(f"  {command}")
 
 
-def _as_root(who: accounts.Account, question: str, otherwise: str, what: str, change: Callable[[], None], again: str) -> bool:
+def _as_root(who: accounts.Account, question: str, otherwise: str, what: str, change: Callable[[], None], again: str,
+             todo: List[str]) -> bool:
     """Make ``change`` through sudo once the user agrees, saying ``otherwise``, and that the command ``again`` offers it once more, when it
-    cannot or may not be made; return whether it was."""
+    cannot or may not be made, and where it cannot, also in ``todo``; return whether it was."""
     blocked = who.blocker()
+    asks = "" if who.password() == "NP" else f" sudo asks for the password of your account, {who.user}"
     if blocked:
-        ui.info(f"{otherwise}: {blocked}. After that, run: {again}")
-    elif not ui.confirm(f"{question}? sudo asks for the password of your account, {who.user}", default=True):
+        todo.append(f"{otherwise}: {blocked}. After that, run: {again}")
+        ui.info(todo[-1])
+    elif not ui.confirm(f"{question}?{asks}", default=True):
         ui.info(f"{otherwise}. To change that, run: {again}")
     else:
         try:
@@ -102,6 +105,7 @@ def _as_root(who: accounts.Account, question: str, otherwise: str, what: str, ch
             return True
         except accounts.SudoError as error:
             _sudo_failed(what, error, who)
+            todo.append(f"{otherwise}. To try again, run: {again}")
     return False
 
 
@@ -113,7 +117,7 @@ def _describe_ports(ports: Sequence[str]) -> str:
     return ", ".join(f"{number} ({' and '.join(names)})" for number, names in protocols.items())
 
 
-def _open_ports(paths: Paths, record: Record, chosen: Sequence[App]) -> None:
+def _open_ports(paths: Paths, record: Record, chosen: Sequence[App], options: str, todo: List[str]) -> None:
     """Let other devices reach the apps that need it, when SteamOS's firewall is running."""
     wanted = [app for app in chosen if app.ports]
     wall = _firewall()
@@ -127,7 +131,7 @@ def _open_ports(paths: Paths, record: Record, chosen: Sequence[App]) -> None:
         ports = _describe_ports(app.ports)
         if not _as_root(who, f"Open port {ports} in the firewall, so other devices can reach {app.client}",
                         f"Port {ports} stays closed, so other devices cannot reach {app.client}", f"open port {ports} for {app.client}",
-                        lambda: wall.change("add", closed), f"{paths.command} install {app.id}"):
+                        lambda: wall.change("add", closed), f"{paths.command} install {app.id}{options}", todo):
             continue
         opened = record.opened_ports(app.id)
         for zone, found in closed.items():
@@ -168,7 +172,7 @@ def _unlocking(paths: Paths, chosen: Sequence[App]) -> List[Tuple[App, polkit.Po
     return [(app, _polkit(paths.program / "share" / app.native_host.policy)) for app in chosen if app.native_host and app.native_host.policy]
 
 
-def _add_polkit_actions(paths: Paths, record: Record, chosen: Sequence[App]) -> None:
+def _add_polkit_actions(paths: Paths, record: Record, chosen: Sequence[App], options: str, todo: List[str]) -> None:
     """Add the polkit action an app needs to unlock with the account's password, as Bitwarden's "Unlock with system
     authentication" does, and its extension in Helium through it, where the system lacks it (see :mod:`polkit`)."""
     who = _account()
@@ -176,8 +180,8 @@ def _add_polkit_actions(paths: Paths, record: Record, chosen: Sequence[App]) -> 
         if action.present():
             continue
         if not _as_root(who, f"Add {app.client}'s polkit action, so that {app.client} and its extension in Helium can unlock with your password in "
-                             f"Desktop Mode", f"{app.client} unlocks with its master password or PIN", f"add {app.client}'s polkit action", action.install,
-                        f"{paths.command} install {app.id}"):
+                             f"Desktop Mode", f"Without its polkit action, {app.client} unlocks with its master password or PIN",
+                        f"add {app.client}'s polkit action", action.install, f"{paths.command} install {app.id}{options}", todo):
             continue
         record.set_polkit_action(app.id, str(action.path))
         record.save()
@@ -361,7 +365,7 @@ def _draw_artwork(paths: Paths, chosen: Sequence[App], refresh: bool, flatpak: O
                 break
             except (artwork.ArtworkError, OSError) as exc:
                 kept = "the artwork drawn before" if studio.files(app.id) else "NonSteamApps' artwork"
-                ui.info(f"{app.name} keeps {kept}: {exc}")
+                ui.info(f"{app.name} keeps {kept}: {ui.reason(exc)}")
     if made:
         ui.ok(f"Drew Steam artwork for {_apps_counted(made)} around {_it(made, 'its', "each app's")} own icon")
     if without:
@@ -403,7 +407,8 @@ def steam_add(paths: Paths, chosen: Sequence[App], user: str = "all", restart: b
     become NonSteamApps' again and the apps join the collection. Without it, as update does, only shortcuts
     already there are refreshed and what the user changed stays; Steam is closed only when its own files must
     change. Either way, the shortcuts keep Steam's overlay off, no Steam Play tool stays forced on them, and a
-    resolution chosen in Steam stays (see :mod:`resolution`).
+    resolution chosen in Steam stays (see :mod:`resolution`). The artwork, by far the most to write, goes last: over
+    SSH in Game Mode, the next Steam starts meanwhile, and what it has read by then it writes back.
     """
     root = steam.find_steam_root()
     if root is None:
@@ -447,7 +452,7 @@ def steam_add(paths: Paths, chosen: Sequence[App], user: str = "all", restart: b
         for app, spec, art in work:
             for account, before, after in steam.move_shortcut(files, [str(paths.shared_app_link(app.id))], spec, record):
                 moved.setdefault(account, {})[before] = after
-            for result in steam.add_shortcut(files, spec, art, app.logo_size, overwrite=overwrite, record=record, create=overwrite):
+            for result in steam.add_shortcut(files, spec, art, overwrite=overwrite, record=record, create=overwrite, dry_run=True):
                 results.append(result)
                 added.setdefault(result.account, []).append(result.appid)
                 owners[result.appid] = app
@@ -480,6 +485,8 @@ def steam_add(paths: Paths, chosen: Sequence[App], user: str = "all", restart: b
             else:
                 collection.delete(path, ident)
         freed = compat.clear(root, owners, [before for found in moved.values() for before in found])
+        for app, spec, art in work:
+            steam.add_shortcut(files, spec, art, app.logo_size, overwrite=overwrite, record=record, create=False)
         record.save()
     for appid, tool in sorted(freed.items()):
         ui.ok(f"{owners[appid].name} no longer forces the Steam Play tool {tool}: like every NonSteamApps app, it runs natively")
@@ -498,8 +505,8 @@ def steam_add(paths: Paths, chosen: Sequence[App], user: str = "all", restart: b
     if name and len(waiting) < len(added):
         ui.ok(f'Put {_apps_counted(chosen)} in the "{_collection_label(name)}" collection')
     if name and waiting:
-        ui.info(f"Steam has not set up collections for {_joined(waiting)} yet; open Steam with {_it(waiting, 'that account', 'each of these accounts')} "
-                f"once, then run: {paths.command} steam add")
+        ui.info(f"Steam's collections for {_joined(waiting)} are not there yet, or cannot be read; open Steam with "
+                f"{_it(waiting, 'that account', 'each of these accounts')} once, then run: {paths.command} steam add")
     without = [app for app in chosen if app.controller and not found_layouts.get(app.controller)]
     if any(found_layouts.values()):
         ui.ok("Gave each app its controller layout" + (f", apart from {_names(without)}" if without else ""))
@@ -567,11 +574,11 @@ def steam_remove(paths: Paths, chosen: Sequence[App], user: str = "all", restart
                 if not any(_shortcuts(everyone, paths, app) for app in users):
                     layouts.remove(root, layout)
         finally:
-            for shortcuts in files.values():
+            for account, shortcuts in files.items():
                 shortcuts.save()
-            for _, result in removed:
-                steam.remove_artwork(files[result.account].grid, result.appid)
-                ui.ok(_report(result, "removed", names))
+                for result in [result for _, result in removed if result.account == account]:
+                    steam.remove_artwork(shortcuts.grid, result.appid)
+                    ui.ok(_report(result, "removed", names))
 
 
 def _ask_widevine(paths: Paths, chosen: Sequence[App], install: bool) -> None:
@@ -605,12 +612,12 @@ def _streaming(record: Record) -> List[App]:
     return [app for app in _managed(record) if app.browser and app.browser.drm]
 
 
-def _widevine_status(paths: Paths) -> str:
+def _widevine_status(paths: Paths, playing: Sequence[App]) -> str:
     answer = _widevine_answer(paths)
     if answer:
         return "terms accepted, so the streaming apps play protected video"
     state = "declined" if answer is False else "not yet accepted"
-    return f"terms {state}, so the streaming apps play no protected video; to accept them: {paths.command} install APP"
+    return f"terms {state}, so the streaming apps play no protected video; to accept them, run: {paths.command} install {_ids(playing)}"
 
 
 def _install_engine(paths: Paths, engine: Engine, source: Optional[str], verify: bool) -> None:
@@ -650,7 +657,7 @@ def _install_app(paths: Paths, flatpak: Flatpak, record: Record, app: App, found
         record.add(app.id, installed_flatpak=False)
     else:
         ui.log(f"Installing {app.client} from Flathub ({app.ref})")
-        record.flatpaks.add(app.id)
+        record.claim_flatpak(app.id)
         record.save()
         try:
             flatpak.install(app.ref)
@@ -707,6 +714,8 @@ def _purge(paths: Paths, app: App, remaining: Sequence[App] = ()) -> None:
         folders = app.profile.existing(app.home(paths.home)) if app.profile else []
         if app.callbacks and (paths.profiles / app.id).is_dir():
             folders.append(paths.profiles / app.id)
+        if not app.profile and app.home(paths.home).is_dir():
+            ui.info(f"The data of {app.name} stays in {app.home(paths.home)}, as every Steam account shares it")
     kind = "file" if folders and all(folder.is_file() for folder in folders) else "folder"
     for folder in folders:
         _delete(folder)
@@ -747,10 +756,12 @@ def _summary(paths: Paths, managed: Sequence[App], new: Sequence[App], separate:
     row("Sign-ins", "separate for each Steam account" if separate else "shared by all Steam accounts")
     playing = [app for app in managed if app.browser and app.browser.drm]
     if playing and not _widevine_answer(paths):
-        row("Films", f"none in {_names(playing)} until you accept Widevine's terms. To do so, run: {paths.command} install {_ids(playing)}")
+        row("Films", f"none in {_names(playing)} until you accept Widevine's terms. To do so, run: "
+                     f"{paths.command} install {_ids(playing)}{args.options}")
     elif playing and not any(_runtime(paths).widevine.glob("*/manifest.json")):
         row("Films", "if the first one does not play, close the app after a minute and open it again, as Helium downloads Widevine meanwhile")
-    row("Updates", ("every week by themselves. To update at once" if args.auto_update else "by hand only. To update") + f", run: {paths.command} update")
+    row("Updates", ("every week by themselves. To update at once" if timer.on(paths) else "by hand only. To update")
+        + f", run: {paths.command} update")
     row("Settings", str(paths.settings))
     for line in todo:
         ui.warn(line)
@@ -772,15 +783,15 @@ def _warn_of_settings(paths: Paths) -> None:
         ui.warn(f"{line} To change it, edit: {paths.settings}")
 
 
-def _ask_first(paths: Paths, record: Record, chosen: Sequence[App], steam_too: bool, built: Sequence[App]) -> Optional[bool]:
-    """Settle, before the downloads, all that an install asks or needs a password for, so that it then runs to its end by itself;
-    return whether Steam may close at the end, or ``None`` where that was not asked."""
+def _ask_first(args, paths: Paths, record: Record, chosen: Sequence[App], built: Sequence[App], todo: List[str]) -> Optional[bool]:
+    """Settle, before the downloads, all that an install asks or needs a password for, so that it then runs to its end by itself, with what
+    is left of it in ``todo``; return whether Steam may close at the end, or ``None`` where that was not asked."""
     if any(app.browser for app in chosen):
         _ask_widevine(paths, chosen, install=True)
-    _open_ports(paths, record, chosen)
-    _add_polkit_actions(paths, record, chosen)
+    _open_ports(paths, record, chosen, args.options, todo)
+    _add_polkit_actions(paths, record, chosen, args.options, todo)
     when = f"once the apps are installed, and again once {_names(built)} is built," if built else "at the end"
-    agreed = steamclient.may_close(when) if steam_too and steam.find_steam_root() else None
+    agreed = steamclient.may_close(when) if args.steam and steam.find_steam_root() else None
     if ui.interactive():
         ui.info("No more questions: the install now runs to its end by itself")
     return agreed
@@ -801,7 +812,7 @@ def cmd_install(args, paths: Paths, flatpak: Flatpak) -> int:
             os.environ[selfupdate.UPDATED_FROM_VARIABLE] = __version__
         return cmd_update(argparse.Namespace(apps_only=False, yes=False, quiet=False, restart_steam=True, options=""), paths, flatpak)
     here = device.current()
-    chosen = _choose(args.apps) or _ask_each(record, here)
+    chosen = _choose(args.apps, paths.command) or _ask_each(record, here)
     if not chosen:
         ui.info(f"No app was installed or changed. To update the apps, run: {paths.command} update" if _managed(record) else
                 f"No app was installed. To choose apps later, run: {paths.command} install")
@@ -846,6 +857,7 @@ def _install(args, paths: Paths, flatpak: Flatpak, record: Record, chosen: List[
     todo = _add_command(paths)
     separate = config.enabled(config.read_settings(paths.settings).get(PER_ACCOUNT), default=True)
     new = [app for app in chosen if app.id not in record.apps]
+    again = lambda wanted: f"{paths.command} install {_ids(wanted)}{args.options}"
 
     left_out: List[App] = []
 
@@ -857,22 +869,22 @@ def _install(args, paths: Paths, flatpak: Flatpak, record: Record, chosen: List[
             install()
         except (FlatpakError, BuildError, OSError) as exc:
             chosen = [app for app in chosen if app not in needing]
-            if not chosen:
-                raise ui.Abort(f"{name} was not installed: {ui.reason(exc)}") from exc
             left_out.extend(needing)
             gone = "it is" if [app.name for app in needing] == [name] else f"{_names(needing)} {'is' if len(needing) == 1 else 'are'}"
             ui.warn(f"{name} was not installed, so {gone} left out: {ui.reason(exc)}")
+            if not chosen:
+                raise ui.Abort(f"No app was installed. To try again, run: {again(left_out)}") from exc
             return False
         return True
 
     sources = {"helium": args.helium_archive, "kytyps5": args.kytyps5_archive, "lichii": args.lichii_archive, "edennx2": args.eden_nx2_commit}
     engines = [(engine, sources[name], users) for name, engine in _engines(paths, flatpak).items()
                if (users := [app for app in chosen if app.engine == name])]
-    last, added = args.steam and steamclient.hands_over(), args.steam
+    last, added = args.steam and steamclient.hands_over(), False
     built = [app for engine, source, users in engines for app in users if app.from_source and (source or not engine.current())]
     if last or len(built) == len(chosen):
         built = []
-    agreed = _ask_first(paths, record, chosen, args.steam, built)
+    agreed = _ask_first(args, paths, record, chosen, built, todo)
     last = last and agreed is not False
     twice = bool(built) and args.steam and agreed is not False
 
@@ -896,7 +908,7 @@ def _install(args, paths: Paths, flatpak: Flatpak, record: Record, chosen: List[
             else:
                 steam_add(paths, batch, args.steam_user, args.restart_steam, flatpak=flatpak, agreed=agreed)
         except (ui.Abort, steam.SteamError, OSError) as exc:
-            return _steam_failed(paths, "The apps could not be added to Steam", exc)
+            return _steam_failed(paths, "The apps could not be fully added to Steam", exc)
         return ""
 
     with ui.progress(len(engines) + len(chosen) + 1 + bool(args.steam) + twice):
@@ -909,17 +921,15 @@ def _install(args, paths: Paths, flatpak: Flatpak, record: Record, chosen: List[
             ready = [app for app in chosen if app not in built]
             if twice and ready:
                 added = not into_steam(ready)
-            left[:] = built if added else chosen
-            count = _names(ready) if len(ready) <= 3 else f"{len(ready)} apps"
-            ui.log((f"{count} {'is' if len(ready) == 1 else 'are'} ready in Steam; " if twice and ready and added else "")
-                   + f"{_names(built)} is built last, which can take an hour")
-            ui.info(f"Keep Konsole open until it is done. To build it later instead, press Ctrl+C, then run: {paths.command} install {_ids(built)}")
+            left[:] = left_out + (built if added else chosen)
+            there = f"{_apps_counted(ready)} {'is' if len(ready) == 1 else 'are'} ready in Steam; " if added else ""
+            ui.log(f"{there}{_names(built)} is built last, which can take an hour")
+            ui.info(f"Keep Konsole open until it is done. To build it later instead, press Ctrl+C, then run: {again(left)}")
             add(built)
         managed = _managed(record)
         if left_out:
-            todo.append(f"{_names(left_out)} {'was' if len(left_out) == 1 else 'were'} left out. To try again, run: "
-                        f"{paths.command} install {_ids(left_out)}")
-        waiting = [app for app in chosen if app in built] if twice and added else chosen
+            todo.append(f"{_names(left_out)} {'was' if len(left_out) == 1 else 'were'} left out. To try again, run: {again(left_out)}")
+        waiting = [app for app in chosen if app in built] if added else chosen
         if args.steam and waiting:
             problem = into_steam(waiting)
             added = not problem
@@ -937,7 +947,7 @@ def _set_up(paths: Paths, flatpak: Flatpak, app: App, separate: bool) -> None:
     try:
         reset = _reset(paths, app, separate, _installed_version(flatpak, app) if any(map(apps.wants_version, app.settings)) else "")
     except OSError as exc:
-        ui.warn(f"{app.name}'s TV settings could not be put back: {exc}")
+        ui.warn(f"{app.name}'s TV settings could not be put back: {ui.reason(exc)}")
     else:
         if reset:
             ui.ok(f"Put back {app.name}'s TV settings ({reset} data folder{'s' if reset > 1 else ''}); sign-ins are kept")
@@ -952,8 +962,7 @@ def _question(record: Record, group: Optional[apps.Group], members: Sequence[App
         app = members[0]
         if installed:
             return f"Set up {_listing([app])} again? It stays installed either way, with its sign-ins and data."
-        built = " It is built here from its source, which can take an hour." if app.from_source else ""
-        return f"Install {_listing([app])}, {app.summary}?{built}"
+        return f"Install {_listing([app])}? {app.summary}." + (" The build can take an hour." if app.from_source else "")
     if len(installed) == len(members):
         return f"Set up {group.name} again: {_names(members)}? They stay installed either way, with their sign-ins and data."
     summary = group.summary if len(members) == len(group.ids) else " ".join(f"{app.name}: {app.summary}." for app in members)
@@ -1012,7 +1021,7 @@ def cmd_remove(args, paths: Paths, flatpak: Flatpak) -> int:
     record = Record.load(paths.record)
     options = "".join([" --purge" if args.purge else "", " --keep-app" if args.keep_app else ""])
     if args.apps:
-        chosen = _choose(args.apps)
+        chosen = _choose(args.apps, paths.command)
         _refuse_inside_steam(paths, chosen, f"{paths.command} remove {_ids(chosen)}{options}")
         question = f"Remove {_listing(chosen)} from Steam"
         question += f" and delete {'its' if len(chosen) == 1 else 'their'} data for every Steam account?" if args.purge else "? Sign-ins are kept."
@@ -1044,15 +1053,15 @@ def _refuse_inside_steam(paths: Paths, chosen: Sequence[App], retry: str) -> Non
 def _remove_apps(paths: Paths, flatpak: Flatpak, record: Record, chosen: Sequence[App], purge: bool, keep_app: bool,
                  restart: bool, retry: str = "", everything: bool = False) -> int:
     """Remove ``chosen`` from Steam and, unless ``keep_app``, uninstall those NonSteamApps installed, with what nothing else uses.
-    ``retry`` is the command that would do all of this again, by default ``remove``. With ``everything``, what NonSteamApps
-    changed in the system for apps removed earlier goes too."""
+    ``retry`` is the command that would do all of this again, by default ``remove``. With ``everything``, the shortcuts of apps not
+    installed, and what NonSteamApps changed in the system for apps removed earlier, go too."""
     options = "".join([" --purge" if purge else "", " --keep-app" if keep_app else ""])
     changed = apps.APPS if everything else chosen
     if not keep_app and steamclient.hands_over():
         _close_ports(record, changed)
         _remove_polkit_actions(paths, record, changed)
         record.save()
-    steam_remove(paths, chosen, "all", restart, retry or f"{paths.command} remove {_ids(chosen)}{options}")
+    steam_remove(paths, changed, "all", restart, retry or f"{paths.command} remove {_ids(chosen)}{options}")
     remaining = [app for app in _managed(record) if app not in chosen]
     for app in chosen:
         for link in (paths.app_link(app.id), paths.shared_app_link(app.id)):
@@ -1082,7 +1091,7 @@ def _remove_apps(paths: Paths, flatpak: Flatpak, record: Record, chosen: Sequenc
         data = paths.profiles / name
         ui.ok(f"Removed {engine.label}'s builds" + (f"; each Steam account's data stays in {data}" if data.is_dir() else ""))
     if chosen:
-        ui.ok(f"Removed {_listing(chosen)}{' from Steam' if keep_app else ''}")
+        ui.ok(f"Removed {_listing(chosen)} from Steam")
     return 0
 
 
@@ -1114,7 +1123,7 @@ def _refresh_desktop(paths: Paths, app: App) -> None:
         if desktop.write_entry(entry, _desktop_text(paths, app, entry)):
             ui.ok(f"Refreshed {app.name}'s entry in Desktop Mode's applications menu")
     except OSError as exc:
-        ui.warn(f"could not refresh {app.name}'s entry in Desktop Mode's applications menu: {exc}")
+        ui.warn(f"could not refresh {app.name}'s entry in Desktop Mode's applications menu: {ui.reason(exc)}")
 
 
 def _add_to_desktop(paths: Paths, app: App) -> None:
@@ -1124,7 +1133,7 @@ def _add_to_desktop(paths: Paths, app: App) -> None:
     try:
         desktop.write_entry(entry, text)
     except OSError as exc:
-        ui.warn(f"could not add {app.name} to Desktop Mode's applications menu: {exc}")
+        ui.warn(f"could not add {app.name} to Desktop Mode's applications menu: {ui.reason(exc)}")
         return
     pinned = desktop.pin(desktop.launcher(entry), paths.plasma_layout)
     if pinned is None:
@@ -1214,7 +1223,7 @@ def _remote_keyboard(paths: Paths) -> None:
         return
     installed = remotekeys.install(paths)
     if installed is None:
-        ui.warn(f"could not start {remotekeys.UNIT}.service (no systemd user session?), so cecd types the TV remote's keys itself")
+        raise OSError(f"this session has no service manager to run {remotekeys.UNIT}.service, so cecd types its keys itself")
     elif installed:
         ui.ok("NonSteamApps types the TV remote's buttons, each key pressed and let go at once, so none stays down when a button ends the screensaver")
 
@@ -1314,7 +1323,7 @@ def _update_flathub(paths: Paths, flatpak: Flatpak, record: Record, flathub: Seq
                     f"run: {paths.command} install {app.id}. To take it out of Steam, run: {paths.command} remove {app.id}")
     ours = [app for app in flathub if record.owns_flatpak(app.id) and getattr(installed.get(app.flatpak), "installation", "") == "user"]
     if not ours:
-        ui.info("Discover updates the Flathub apps in use, as NonSteamApps installed none of them")
+        ui.info("Discover updates the Flathub apps that are installed, as NonSteamApps installed none of them")
         return
     ui.log(f"Updating {_apps_counted(ours)} from Flathub")
     flatpak.update([app.flatpak for app in ours], quiet=ui.quiet)
@@ -1356,8 +1365,10 @@ def _update(args, paths: Paths, flatpak: Flatpak) -> int:
             message = config.install_defaults(paths.program / "share" / "config" / config.SETTINGS_FILE, paths.settings)
             if message:
                 ui.info(message)
-            for line in _set_up_around(paths, timer.refresh, force=False) + _add_command(paths):
+            around = _set_up_around(paths, timer.refresh, force=False)
+            for line in around + _add_command(paths):
                 ui.warn(line)
+            failed += around
             for app in managed:
                 _link(paths, app)
                 if app.desktop:
@@ -1367,12 +1378,17 @@ def _update(args, paths: Paths, flatpak: Flatpak) -> int:
             ui.step("Steam library")
             try:
                 steam_add(paths, managed, "all", args.restart_steam, overwrite=False, flatpak=flatpak)
+                there = _in_library(paths, managed)
+                absent = [app for app in managed if app not in there]
+                if absent:
+                    ui.warn(f"{_apps_counted(absent)} {_it(absent, 'is', 'are')} installed, but in no Steam library. To add {_it(absent)}, "
+                            f"run: {paths.command} steam add{_apart(paths, absent)}")
                 for line in _empty_accounts(paths, managed):
                     ui.info(line)
             except steamclient.HandedOver:
                 pass
             except (ui.Abort, steam.SteamError, OSError) as exc:
-                ui.warn(_steam_failed(paths, "The Steam library was not updated", exc))
+                ui.warn(_steam_failed(paths, "The Steam library was not fully updated", exc))
                 complete = False
     if manual:
         _warn_of_settings(paths)
@@ -1417,7 +1433,7 @@ def cmd_rollback(args, paths: Paths, flatpak: Flatpak) -> int:
 def cmd_steam(args, paths: Paths, flatpak: Flatpak) -> int:
     _refuse_root()
     managed = _managed(Record.load(paths.record))
-    chosen = _choose(args.apps) or managed
+    chosen = _choose(args.apps, paths.command) or managed
     if not chosen:
         raise ui.Abort(f"no apps are installed; install some with: {paths.command} install")
     if args.action in ("add", "refresh"):
@@ -1444,7 +1460,7 @@ def cmd_steam(args, paths: Paths, flatpak: Flatpak) -> int:
                 print(_report(result, "present", names))
             if not results:
                 command = "steam add" if app in managed else "install"
-                print(f"{app.name}: not in the Steam library (add it with: {paths.command} {command} {app.id})")
+                print(f"{app.name}: not in the Steam library. To add it, run: {paths.command} {command} {app.id}")
     return 0
 
 
@@ -1670,7 +1686,7 @@ def _system_rows(paths: Paths, flatpak: Flatpak, record: Record, settings: Dict[
         ("Python", platform.python_version()),
         ("Flatpak", "available" if flatpak.available() else "not installed"),
         ("Helium", _helium_status(paths, settings)),
-        *([("Widevine", _widevine_status(paths))] if _streaming(record) else []),
+        *([("Widevine", _widevine_status(paths, _streaming(record)))] if _streaming(record) else []),
         *((engine.label, _build_status(paths, engine)) for name, engine in engines.items() if name != "helium" and engine.root.exists()),
         ("Firewall", _firewall_status(paths, record)),
         ("polkit", _polkit_status(paths, record)),
@@ -1687,7 +1703,7 @@ def _system_rows(paths: Paths, flatpak: Flatpak, record: Record, settings: Dict[
 
 def cmd_doctor(args, paths: Paths, flatpak: Flatpak) -> int:
     """Show the system, or the details of the apps named, and then each problem with its cause and the command that puts it right."""
-    asked = _choose(args.apps)
+    asked = _choose(args.apps, paths.command)
     settings, record, engines = config.read_settings(paths.settings), Record.load(paths.record), _engines(paths, flatpak)
     root = steam.find_steam_root()
     names = steam.account_names(root) if root else {}
@@ -1699,7 +1715,7 @@ def cmd_doctor(args, paths: Paths, flatpak: Flatpak) -> int:
         back = ("To go back to the list from before NonSteamApps' last change, close Steam and run",
                 shlex.join(["cp", str(backup), str(path)]))
         problems.append(Problem(f"Steam's list of non-Steam games for {names.get(account) or account} cannot be read, so doctor cannot say "
-                                f"which apps are in it: {exc}.", (back,) if backup.is_file() else ()))
+                                f"which apps are in it: {ui.reason(exc)}.", (back,) if backup.is_file() else ()))
     if not asked:
         print(ui.bold(f"NonSteamApps {__version__}"))
         for label, value in _system_rows(paths, flatpak, record, settings, engines, root):
@@ -1734,8 +1750,10 @@ def cmd_remote_log(args, paths: Paths, flatpak: Flatpak) -> int:
         ui.warn("cecd is not installed here, so there is nothing to show")
     elif not remotekeys.running(paths):
         ui.warn(f"{remotekeys.UNIT}.service is not running, so only cecd's own lines are shown")
-    ui.info(f"What the TV's remote sent, since {remotelog.since(args.since)}: lines from {remotekeys.UNIT} give each message, how long it took "
-            "to arrive and the key typed for it; cecd's say when it woke the TV")
+    start = remotelog.since(args.since)
+    when = f"in the last {start[1:]}" if start.startswith("-") else f"since {start}"
+    ui.info(f"What the TV's remote sent {when}: lines from {remotekeys.UNIT} give each message, how long it took to arrive and the "
+            "key typed for it; cecd's say when it woke the TV")
     log = paths.state / remotelog.FILE
     log.parent.mkdir(parents=True, exist_ok=True)
     process = subprocess.Popen(remotelog.command(args.since, args.follow), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True, errors="replace")
@@ -1771,8 +1789,8 @@ def cmd_uninstall(args, paths: Paths, flatpak: Flatpak) -> int:
     managed = _managed(record)
     purge = args.purge
     retry = f"{paths.command} uninstall" + (" --purge" if purge else "") + (" --keep-apps" if args.keep_apps else "")
-    _refuse_inside_steam(paths, managed, retry)
-    keeping = [app for app in managed if args.keep_apps and (app.flatpak or app.system)]
+    _refuse_inside_steam(paths, apps.APPS, retry)
+    keeping = [app for app in managed if app.system or app.flatpak and (args.keep_apps or not record.owns_flatpak(app.id))]
     going = [app for app in managed if app not in keeping]
     if managed and ui.interactive():
         whole = (f"Remove all of NonSteamApps: its Steam shortcuts{f' and {_listing(going)}' if going else ''}"
@@ -1837,9 +1855,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     def restart(sub: argparse.ArgumentParser) -> None:
         sub.add_argument("--no-restart-steam", dest="restart_steam", action="store_false",
-                         help="leave Steam closed after changing its library")
+                         help="leave Steam closed after changing its library, except on a Steam Frame and over SSH in Game Mode")
 
-    sub = commands.add_parser("install", help="install apps, or set them up again, and add them to Steam (default: ask about each app)")
+    sub = commands.add_parser("install", help="install apps, or set them up again, and add them to Steam (default: offer to update those "
+                                                   "there, or ask about each app)")
     sub.add_argument("apps", nargs="*", metavar="APP")
     sub.add_argument("--steam-user", default="all", help="Steam accounts that get shortcuts: all (default), auto or an account ID")
     sub.add_argument("--no-steam", dest="steam", action="store_false", help="do not change the Steam library")

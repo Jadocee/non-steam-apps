@@ -58,7 +58,7 @@ class DownloadTests(unittest.TestCase):
             for call in (lambda: net.fetch_bytes(url), lambda: net.fetch_bytes(url, most=50), lambda: net.download(url, target)):
                 served = pool.submit(serve)
                 call()
-                for reason in ("closed (after 4 of 9 bytes|before the end)", "closed before the end", "cannot be read: BadStatusLine"):
+                for reason in ("closed after 4 of 9 bytes|broke off", "broke off", "makes no sense"):
                     with self.assertRaisesRegex(OSError, reason):
                         call()
                 served.result(10)

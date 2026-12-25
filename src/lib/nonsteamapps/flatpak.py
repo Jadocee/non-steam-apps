@@ -105,7 +105,7 @@ class Flatpak:
         try:
             result = subprocess.run([self.command, *args], stdin=subprocess.DEVNULL, stdout=stream, check=False)
         except OSError as exc:
-            raise FlatpakError(f"could not run {self.command}: {exc}") from exc
+            raise FlatpakError(f"could not run {ui.reason(exc)}") from exc
         if result.returncode != 0:
             raise FlatpakError(f"'flatpak {' '.join(args)}' failed with exit status {result.returncode}")
 
@@ -117,7 +117,7 @@ class Flatpak:
                 process = subprocess.Popen([self.command, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=said,
                                            env={**os.environ, "FLATPAK_FANCY_OUTPUT": "0"}, encoding="utf-8", errors="replace")
             except OSError as exc:
-                raise FlatpakError(f"could not run {self.command}: {exc}") from exc
+                raise FlatpakError(f"could not run {ui.reason(exc)}") from exc
             with process:
                 for line in process.stdout:
                     found = reader.read(line)
@@ -132,11 +132,14 @@ class Flatpak:
             raise FlatpakError(_LABEL.sub("", lines[-1]) if lines else f"'flatpak {' '.join(args)}' failed with exit status {process.returncode}")
 
     def installed(self) -> Dict[str, Installed]:
-        """What :meth:`listed` says, or nothing where Flatpak is missing or cannot say."""
+        """What :meth:`listed` says, or, where Flatpak cannot say, as with one damaged installation among them, what its folders show, which
+        name no version."""
         try:
             return self.listed()
         except FlatpakError:
-            return {}
+            user, system = installations(Path.home())
+            return {active.parents[1].name: Installed("", name) for name, folder in (("system", system), ("user", user))
+                    for active in folder.glob("app/*/current/active")}
 
     def present(self, app_id: str, home: Path) -> bool:
         """Whether ``app_id`` is installed, as Flatpak's own folders show, or else as Flatpak says; where that cannot be told, it is."""
@@ -158,7 +161,7 @@ class Flatpak:
                 check=True,
             ).stdout
         except OSError as exc:
-            raise FlatpakError(f"could not run {self.command}: {exc}") from exc
+            raise FlatpakError(f"could not run {ui.reason(exc)}") from exc
         except subprocess.CalledProcessError as exc:
             raise FlatpakError(f"Flatpak could not list its apps: {exc.stderr.strip() or f'exit status {exc.returncode}'}") from exc
         apps: Dict[str, Installed] = {}

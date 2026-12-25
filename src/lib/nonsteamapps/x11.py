@@ -200,7 +200,7 @@ class Display:
 
     def windows(self) -> List[Window]:
         """The root's child windows: their ID, ``WM_CLASS`` name and class, whether they are shown and managed, and the
-        window they are transient for (0 for none)."""
+        window they are transient for (0 for none). From then on, the connection is told of each change to one's properties."""
         root, parent = ctypes.c_ulong(), ctypes.c_ulong()
         children, count = ctypes.POINTER(ctypes.c_ulong)(), ctypes.c_uint()
         if not self.lib.XQueryTree(self.handle, self.root, ctypes.byref(root), ctypes.byref(parent), ctypes.byref(children), ctypes.byref(count)):
@@ -211,6 +211,7 @@ class Display:
         found = []
         for window in ids:
             hint, attributes = ClassHint(), Attributes()
+            self.lib.XSelectInput(self.handle, window, PROPERTY_CHANGE)
             if not self.lib.XGetClassHint(self.handle, window, ctypes.byref(hint)):
                 continue
             name, kind = self._text(hint.res_name), self._text(hint.res_class)
@@ -366,8 +367,6 @@ def keep_fullscreen(names: Collection[str], app: int, display: Optional[str] = N
     """Make each new window called one of ``names`` full screen until the pidfd ``app`` says the app has ended, and again one
     that leaves it (see :func:`left_fullscreen`); return how many windows were. When none has shown after ``patience``
     seconds, ``missing`` is given what the windows shown then are called.
-
-    Until then, the windows are also listed four times a second, as nothing tells of one that is named only once it is shown.
     """
     lib = library()
     if lib is None:
@@ -382,7 +381,6 @@ def keep_fullscreen(names: Collection[str], app: int, display: Optional[str] = N
             while True:
                 windows = connection.windows()
                 for window in matching(windows, names, done):
-                    lib.XSelectInput(connection.handle, window, PROPERTY_CHANGE)
                     connection.fullscreen(window)
                     done.add(window)
                 for window in left_fullscreen(windows, done, seen, connection.is_fullscreen):
@@ -391,8 +389,9 @@ def keep_fullscreen(names: Collection[str], app: int, display: Optional[str] = N
                     if not done:
                         missing(sorted({kind or name for _, name, kind, shown, _ in windows if shown}))
                     deadline = None
+                remaining = max(0.0, deadline - time.monotonic()) if deadline else None
                 if not lib.XPending(connection.handle) and app in select.select(
-                        [app, lib.XConnectionNumber(connection.handle)], [], [], 0.25 if deadline else None)[0]:
+                        [app, lib.XConnectionNumber(connection.handle)], [], [], remaining)[0]:
                     return len(done)
                 while lib.XPending(connection.handle):
                     lib.XNextEvent(connection.handle, ctypes.byref(event))

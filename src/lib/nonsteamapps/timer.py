@@ -19,10 +19,14 @@ UNITS = (f"{UNIT}.service", f"{UNIT}.timer")
 def install(paths: Paths) -> None:
     for name in UNITS:
         systemd.write_unit(paths, name)
-    if systemd.succeeds("daemon-reload") and systemd.succeeds("enable", "--now", f"{UNIT}.timer"):
-        ui.ok(f"Enabled weekly app updates ({UNIT}.timer)")
-    else:
-        ui.warn(f"Weekly app updates could not be switched on, as this session has no service manager; now and then, run: {paths.command} update")
+    if not (systemd.succeeds("daemon-reload") and systemd.succeeds("enable", "--now", f"{UNIT}.timer")):
+        raise OSError("this session has no service manager")
+    ui.ok(f"Enabled weekly app updates ({UNIT}.timer)")
+
+
+def on(paths: Paths) -> bool:
+    """Whether the timer is switched on, which systemd keeps as a link."""
+    return (paths.systemd / "timers.target.wants" / f"{UNIT}.timer").exists()
 
 
 def refresh(paths: Paths) -> None:
@@ -71,11 +75,9 @@ def overdue(paths: Paths) -> str:
 
 
 def status(paths: Paths) -> str:
-    """How the apps are updated, when they last were and what failed then. Where systemd gives no answer, the timer counts as on, as the
-    install turned it on."""
+    """How the apps are updated, when they last were and what failed then."""
     tried, since, failed = _last(paths)
-    weekly = (paths.systemd / f"{UNIT}.timer").exists() and systemd.state("is-enabled", f"{UNIT}.timer") in ("enabled", "")
-    how = "every week" if weekly else "by hand only"
+    how = "every week" if on(paths) else "by hand only"
     if not tried:
         return f"{how}; none noted yet"
     if not failed:

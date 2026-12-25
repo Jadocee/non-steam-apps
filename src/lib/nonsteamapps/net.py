@@ -19,16 +19,16 @@ def request(url: str, accept: str = "", etag: str = ""):
 
 @contextmanager
 def _answer(url: str, accept: str = "", etag: str = "") -> Iterator:
-    """The server's answer to ``url``. One that makes no sense or breaks off is an ``OSError``, as one that never comes is."""
+    """The server's answer to ``url``. One that breaks off or makes no sense is an ``OSError``, as one that never comes is."""
     import http.client
     import urllib.request
     try:
         with urllib.request.urlopen(request(url, accept, etag), timeout=TIMEOUT) as response:
             yield response
-    except http.client.IncompleteRead as exc:
-        raise OSError("the connection closed before the end of the answer") from exc
+    except OSError:
+        raise
     except http.client.HTTPException as exc:
-        raise OSError(f"the server's answer cannot be read: {exc!r}") from exc
+        raise OSError("the server's answer broke off or makes no sense") from exc
 
 
 def _whole(received: int, size: int) -> None:

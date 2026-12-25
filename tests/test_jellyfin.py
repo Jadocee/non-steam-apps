@@ -61,6 +61,24 @@ class SettingsTests(unittest.TestCase):
         jellyfin.apply(self.folder, jellyfin.sound(receiver))
         self.assertEqual((self.sections()["audio"]["channels"], self.sections()["audio"]["devicetype"]), ("5.1,2.0", "hdmi"))
 
+    def test_a_choice_of_sound_stays_after_a_start_whose_device_matched_it(self):
+        soundbar = hdmiaudio.Plan("hdmi", "5.1,2.0", frozenset({"ac3"}))
+        jellyfin.apply(self.folder, jellyfin.sound(soundbar))
+        data = json.loads(self.conf.read_text())
+        data["sections"]["audio"].update({"devicetype": "basic", "channels": "2.0", "passthrough.ac3": False})
+        self.conf.write_text(json.dumps(data))
+        for plan in (soundbar, hdmiaudio.STEREO_PLAN, soundbar):
+            self.assertEqual(jellyfin.apply(self.folder, jellyfin.sound(plan)), [])
+            self.assertEqual(self.sections(), data["sections"])
+
+    def test_the_sound_still_follows_the_device_after_its_record_was_lost(self):
+        soundbar = hdmiaudio.Plan("hdmi", "5.1,2.0", frozenset({"ac3"}))
+        jellyfin.apply(self.folder, jellyfin.sound(soundbar))
+        (self.folder / jellyfin.RECORD).unlink()
+        self.assertEqual(jellyfin.apply(self.folder, jellyfin.sound(soundbar)), [])
+        jellyfin.apply(self.folder, jellyfin.sound(hdmiaudio.STEREO_PLAN))
+        self.assertEqual((self.sections()["audio"]["devicetype"], self.sections()["audio"]["channels"]), ("basic", "2.0"))
+
     def test_a_file_that_is_not_jellyfins_json_is_left_alone(self):
         self.conf.write_text("not json")
         self.assertEqual(jellyfin.apply(self.folder, jellyfin.TV), [])

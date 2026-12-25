@@ -108,6 +108,9 @@ status_back() {
 }
 
 mkdir -p "$WORK/bin" "$WORK/sdcard" "$STEAM/userdata/111/config" "$STEAM/userdata/222/config" "$STEAM/config" "$STEAM/steamapps"
+mkdir "$HOME_DIR/.steam"
+mkfifo "$HOME_DIR/.steam/steam.pipe"
+exec 9<>"$HOME_DIR/.steam/steam.pipe"
 for account in 111 222; do
     mkdir -p "$STEAM/userdata/$account/config/cloudstorage"
     echo '[[1,"798"]]' >"$STEAM/userdata/$account/config/cloudstorage/cloud-storage-namespaces.json"
@@ -356,6 +359,7 @@ check "the Helium profile and Helium's own folder kept no host for Bitwarden's e
 check "NonSteamApps' controller layouts were removed" test -z "$(find "$TEMPLATES" -name '*_nonsteamapps_*')"
 run "$ROOT/uninstall.sh" --purge --yes >"$WORK/purge.log" 2>&1
 check "--purge afterwards deletes the sign-ins and settings that were kept" test ! -e "$PROGRAM" -a ! -e "$HOME_DIR/.config/nonsteamapps"
+check "and says where those of the Flathub apps stay" grep -qF "stay in ~/.var/app" "$WORK/purge.log"
 
 echo "==> on a Steam Frame"
 frame() {

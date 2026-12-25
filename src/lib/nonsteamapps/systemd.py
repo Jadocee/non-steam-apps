@@ -52,7 +52,7 @@ def succeeds(*args: str) -> bool:
 
 
 def state(question: str, unit: str) -> str:
-    """The word ``is-active`` or ``is-enabled`` answers about ``unit``, or ``""`` where there is no answer."""
+    """The word that ``question``, as ``is-active``, answers about ``unit``, or ``""`` where there is no answer."""
     return systemctl(question, unit).stdout.strip()
 
 

@@ -13,8 +13,8 @@ export HOME="$WORK/home" XDG_RUNTIME_DIR="$WORK/runtime" DISPLAY=:99 LANG=C.UTF-
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$WORK/bus" DBUS_SYSTEM_BUS_ADDRESS="unix:path=$WORK/bus"
 mkdir -p "$HOME" "$WORK/bin" "$XDG_RUNTIME_DIR"
 chmod 700 "$XDG_RUNTIME_DIR"
-ln -s "$ROOT/tests/fakes/systemctl" "$WORK/bin/systemctl"
-export PATH="$WORK/bin:$PATH"
+ln -s "$ROOT"/tests/fakes/{passwd,sudo,systemctl} "$WORK/bin"
+export PATH="$WORK/bin:$PATH" NONSTEAMAPPS_POLKIT_ROOT="$WORK/polkit"
 
 bus=$(dbus-daemon --session --fork --address="$DBUS_SESSION_BUS_ADDRESS" --print-pid)
 Xvfb "$DISPLAY" -screen 0 1920x1080x24 >"$WORK/xvfb.log" 2>&1 &

@@ -12,13 +12,11 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import json
-import lzma
 import os
 import re
 import shutil
 import tarfile
 import tempfile
-import zlib
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -233,7 +231,9 @@ class Builds:
             if target.exists():
                 shutil.rmtree(target)
             tree.rename(target)
-        except (tarfile.TarError, lzma.LZMAError, zlib.error, EOFError, LookupError, ValueError, OSError) as exc:
+        except BuildError:
+            raise
+        except Exception as exc:
             raise BuildError(f"could not unpack {archive.name}: {ui.reason(exc)}") from exc
         finally:
             shutil.rmtree(staging, ignore_errors=True)
@@ -281,7 +281,7 @@ class Builds:
             except BlockingIOError:
                 ui.info(f"Waiting for another install of {self.label} to finish")
                 fcntl.flock(lock, fcntl.LOCK_EX)
-            for left in self.root.glob(".unpack.*"):
+            for left in (self.downloads, *self.root.glob(".unpack.*")):
                 shutil.rmtree(left, ignore_errors=True)
             yield
 
@@ -293,7 +293,6 @@ class Builds:
         build = build or self.latest()
         name = f"{self.label} {self.describe(build.tag)}"
         with self._alone():
-            before = self.current()
             if archive or not self._complete(build.tag):
                 try:
                     archive = archive or self.download(build)
@@ -308,6 +307,7 @@ class Builds:
                 finally:
                     shutil.rmtree(self.downloads, ignore_errors=True)
             (self.root / build.tag / BUILD_RECORD).touch()
+            before = self.current()
             self.activate(build.tag)
             self.prune(before)
         return build.tag

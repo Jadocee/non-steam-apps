@@ -9,7 +9,7 @@ import shlex
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Set, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Set, Tuple, Union
 
 from . import device
 from .fsutil import atomic_write_bytes, atomic_write_json, read_json
@@ -319,6 +319,7 @@ class Record:
         self.flatpaks: Set[str] = set(flatpaks)
         self.ports: Dict[str, Dict[str, List[str]]] = ports or {}
         self.actions: Dict[str, str] = actions or {}
+        self._changes: List[Callable[["Record"], object]] = []
 
     @classmethod
     def load(cls, path: Path) -> "Record":
@@ -345,35 +346,49 @@ class Record:
         """Whether NonSteamApps installed the app's Flatpak itself."""
         return app_id in self.flatpaks
 
+    def _change(self, change: Callable[["Record"], object]) -> None:
+        change(self)
+        self._changes.append(change)
+
     def add(self, app_id: str, installed_flatpak: bool) -> None:
-        self.apps[app_id] = {}
+        self._change(lambda record: record.apps.update({app_id: {}}))
         if installed_flatpak:
-            self.flatpaks.add(app_id)
+            self.claim_flatpak(app_id)
+
+    def claim_flatpak(self, app_id: str) -> None:
+        """Keep that NonSteamApps installs the app's Flatpak itself."""
+        self._change(lambda record: record.flatpaks.add(app_id))
 
     def forget_flatpak(self, app_id: str) -> None:
         """Forget that NonSteamApps installed the app's Flatpak, once it is uninstalled or found installed another way."""
-        self.flatpaks.discard(app_id)
+        self._change(lambda record: record.flatpaks.discard(app_id))
 
     def opened_ports(self, app_id: str) -> Dict[str, List[str]]:
         """Firewall ports NonSteamApps opened for the app, by zone."""
         return {zone: list(found) for zone, found in self.ports.get(app_id, {}).items()}
 
     def set_opened_ports(self, app_id: str, ports: Dict[str, List[str]]) -> None:
-        self.ports[app_id] = ports
+        self._change(lambda record: record.ports.update({app_id: ports}))
 
     def polkit_action(self, app_id: str) -> str:
         """Where NonSteamApps installed a polkit action for the app, or nothing (see :mod:`polkit`)."""
         return self.actions.get(app_id, "")
 
     def set_polkit_action(self, app_id: str, path: str) -> None:
-        self.actions[app_id] = path
+        self._change(lambda record: record.actions.update({app_id: path}))
 
     def discard(self, app_id: str) -> None:
-        self.apps.pop(app_id, None)
+        self._change(lambda record: record.apps.pop(app_id, None))
 
     def save(self) -> None:
+        """Make the changes made here since the last time in the record as it is now, which another command may have changed meanwhile: an
+        install can take an hour."""
+        now = Record.load(self.path)
+        for change in self._changes:
+            change(now)
         atomic_write_json(self.path, {
-            "version": 1, "apps": self.apps, "flatpaks": sorted(self.flatpaks),
-            "opened_ports": {key: found for key, found in self.ports.items() if found},
-            "polkit_actions": {key: found for key, found in self.actions.items() if found},
+            "version": 1, "apps": now.apps, "flatpaks": sorted(now.flatpaks),
+            "opened_ports": {key: found for key, found in now.ports.items() if found},
+            "polkit_actions": {key: found for key, found in now.actions.items() if found},
         })
+        self.apps, self.flatpaks, self.ports, self.actions, self._changes = now.apps, now.flatpaks, now.ports, now.actions, []

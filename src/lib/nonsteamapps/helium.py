@@ -103,7 +103,11 @@ class Runtime(builds.Builds):
 
     def download(self, build: Build) -> Path:
         self.downloads.mkdir(parents=True, exist_ok=True)
-        net.download(f"{build.url}.asc", self.downloads / f"{self.asset(build.tag)}.asc")
+        signature = f"{self.asset(build.tag)}.asc"
+        try:
+            net.download(f"{build.url}.asc", self.downloads / signature)
+        except OSError as exc:
+            raise BuildError(f"could not download {signature}: {ui.reason(exc)}") from exc
         return super().download(build)
 
     def flaw(self, archive: Path, build: Build) -> str:

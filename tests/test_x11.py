@@ -231,11 +231,13 @@ class XServerTests(unittest.TestCase):
     def test_a_window_named_only_once_it_is_shown_is_made_full_screen_too(self):
         self.listen()
         end = self.keep_fullscreen("vlc")
-        window = self.make_window("", "")
-        time.sleep(0.2)
-        LIB.XSetClassHint(self.display, window, ctypes.byref(SetClassHint(b"vlc", b"vlc")))
-        self.assertEqual([found[0] for found in self.requests(1)], [window])
-        self.assertEqual(end(), [1])
+        for name in ("", "splash"):
+            with self.subTest(name):
+                window = self.make_window(name, name)
+                time.sleep(0.2)
+                LIB.XSetClassHint(self.display, window, ctypes.byref(SetClassHint(b"vlc", b"vlc")))
+                self.assertEqual([found[0] for found in self.requests(1)], [window])
+        self.assertEqual(end(), [2])
 
     def test_what_shows_instead_is_reported_once_when_no_window_has_the_apps_name(self):
         self.listen()

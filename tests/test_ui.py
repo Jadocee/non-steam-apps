@@ -41,11 +41,14 @@ class ReasonTests(unittest.TestCase):
                 self.assertEqual(ui.reason(failure), f"/home/deck/link: {wanted}")
 
     def test_a_file_that_cannot_be_replaced_is_named_and_not_the_one_beside_it(self):
-        failure = PermissionError(errno.EACCES, "Permission denied", "/home/deck/.settings.x1y2.tmp")
-        with tempfile.TemporaryDirectory() as folder, mock.patch("nonsteamapps.fsutil.tempfile.mkstemp", side_effect=failure):
-            with self.assertRaises(PermissionError) as raised:
-                fsutil.atomic_write_bytes(Path(folder) / "settings", b"A=1")
-            self.assertEqual(ui.reason(raised.exception), f"{folder}/settings: permission denied")
+        for step, named in (("tempfile.mkstemp", ("/home/deck/.settings.x1y2.tmp",)), ("os.fsync", ()),
+                            ("os.replace", ("/home/deck/.x", None, "/home/deck/y"))):
+            failure = PermissionError(errno.EACCES, "Permission denied", *named)
+            with self.subTest(step), tempfile.TemporaryDirectory() as folder, \
+                    mock.patch(f"nonsteamapps.fsutil.{step}", side_effect=failure):
+                with self.assertRaises(PermissionError) as raised:
+                    fsutil.atomic_write_bytes(Path(folder) / "settings", b"A=1")
+                self.assertEqual((ui.reason(raised.exception), os.listdir(folder)), (f"{folder}/settings: permission denied", []))
 
 
 class FitTests(unittest.TestCase):

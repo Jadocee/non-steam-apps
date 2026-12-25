@@ -34,7 +34,8 @@ class FlatpakTests(unittest.TestCase):
             "im.riot.Riot": {"version": "", "installation": "system"},
         }
         self.fake = _fakes.FakeFlatpak(self.tmp, installed)
-        self.enterContext(mock.patch.dict(os.environ, self.fake.env))
+        self.enterContext(mock.patch.dict(os.environ, {**self.fake.env, "FLATPAK_USER_DIR": str(self.tmp / "user"),
+                                                       "FLATPAK_SYSTEM_DIR": str(self.tmp / "system")}))
         self.flatpak = Flatpak(self.fake.command)
 
     def test_lists_installed_apps_with_their_installation(self):
@@ -55,12 +56,16 @@ class FlatpakTests(unittest.TestCase):
         )
         self.assertEqual(self.flatpak.installed()["org.jellyfin.JellyfinDesktop"].installation, "user")
 
-    def test_failures_raise_and_listing_failures_mean_nothing_installed(self):
+    def test_failures_raise(self):
         with mock.patch.dict(os.environ, {"FAKE_FLATPAK_FAIL": "install"}):
             with self.assertRaises(FlatpakError):
                 self.flatpak.install("org.jellyfin.JellyfinDesktop")
+
+    def test_where_flatpak_cannot_list_its_apps_its_folders_do(self):
+        for folder, app_id in (("system", "im.riot.Riot"), ("system", "org.videolan.VLC"), ("user", "org.videolan.VLC")):
+            (self.tmp / folder / "app" / app_id / "current" / "active").mkdir(parents=True)
         with mock.patch.dict(os.environ, {"FAKE_FLATPAK_FAIL": "list"}):
-            self.assertEqual(self.flatpak.installed(), {})
+            self.assertEqual(self.flatpak.installed(), {"im.riot.Riot": Installed("", "system"), "org.videolan.VLC": Installed("", "user")})
 
     def test_update_uninstall_and_run(self):
         self.flatpak.update([])
@@ -148,12 +153,10 @@ class FlatpakTests(unittest.TestCase):
 
     @_fakes.not_emulated
     def test_an_app_is_there_as_flatpaks_folders_or_else_flatpak_say(self):
-        system = self.tmp / "system"
-        with mock.patch("nonsteamapps.flatpak.SYSTEM", system):
-            self.assertTrue(self.flatpak.present("im.riot.Riot", self.tmp / "nobody"))
-            self.assertFalse(self.flatpak.present("org.example.Gone", self.tmp / "nobody"))
-            (system / "app" / "org.example.Gone" / "current" / "active").mkdir(parents=True)
-            self.assertTrue(self.flatpak.present("org.example.Gone", self.tmp / "nobody"))
+        self.assertTrue(self.flatpak.present("im.riot.Riot", self.tmp / "nobody"))
+        self.assertFalse(self.flatpak.present("org.example.Gone", self.tmp / "nobody"))
+        (self.tmp / "system" / "app" / "org.example.Gone" / "current" / "active").mkdir(parents=True)
+        self.assertTrue(self.flatpak.present("org.example.Gone", self.tmp / "nobody"))
         with mock.patch.object(Flatpak, "listed", side_effect=FlatpakError("timed out")):
             self.assertTrue(self.flatpak.present("org.example.Unknown", self.tmp / "nobody"))
 
@@ -162,7 +165,7 @@ class FlatpakTests(unittest.TestCase):
         missing = Flatpak("/nonexistent/flatpak")
         self.assertFalse(missing.available())
         self.assertEqual(missing.installed(), {})
-        with self.assertRaises(FlatpakError):
+        with self.assertRaisesRegex(FlatpakError, "^could not run /nonexistent/flatpak: no such file or directory$"):
             missing.install("im.riot.Riot")
         with mock.patch.dict(os.environ, {"TERM": "xterm"}), contextlib.redirect_stderr(_fakes.Terminal()), ui.progress(1):
             with self.assertRaisesRegex(FlatpakError, "could not run /nonexistent/flatpak"):

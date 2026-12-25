@@ -259,7 +259,7 @@ class BusTests(Processes, unittest.TestCase):
         self.assertTrue((self.folder / "vacuumtube-term").exists())
         self.assertFalse((self.folder / "bwrap-term").exists())
         self.assertFalse((self.folder / "sh-term").exists())
-        self.assertTrue(logind.released())
+        self.assertFalse(logind.released(timeout=0.1), "the lock is kept until the helper ends, once Steam has the status back")
         self.assertEqual(self.lines, ["  closing VacuumTube: the Steam Machine sleeps", "  closed VacuumTube"])
 
     @_fakes.not_emulated

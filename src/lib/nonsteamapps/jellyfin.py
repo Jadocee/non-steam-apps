@@ -6,7 +6,7 @@ Jellyfin Desktop keeps a profile's settings in ``jellyfin-desktop.conf`` in the 
 with its defaults, so NonSteamApps writes into the file Jellyfin made, keeping its version, and starts a missing file
 at version 7, as Jellyfin's own first save would. Each value in :data:`TV` and from :func:`sound` is set where it is
 missing, still Jellyfin's default, or still what NonSteamApps last wrote, which ``nonsteamapps.json`` in the profile
-records; a value changed in Jellyfin's settings stays, until an install sets them all again.
+records; a value changed in Jellyfin's settings stays, until an install sets those in :data:`TV` again.
 
 Jellyfin Desktop also reads key maps from the profile's ``inputmaps`` folder besides its own, and adds a map's actions
 to those of every other map whose ``idmatcher`` matches the input. Its keyboard names a key as Qt does, so the TV
@@ -87,15 +87,13 @@ def apply(folder: Path, values: Sequence[Value], force: bool = False) -> List[st
         if not isinstance(entries, dict):
             continue
         current, recorded = entries.get(key, _MISSING), written.get(name, _MISSING)
-        if current == value:
-            written[name] = value
-            continue
-        untouched = current is _MISSING or current == recorded or (recorded is _MISSING and current == default)
+        untouched = current is _MISSING or current == recorded or (recorded is _MISSING and current in (default, value))
         if not force and not untouched:
             continue
-        entries[key] = value
         written[name] = value
-        changed.append(name)
+        if current != value:
+            entries[key] = value
+            changed.append(name)
     if changed:
         atomic_write_json(path, data)
     if written:

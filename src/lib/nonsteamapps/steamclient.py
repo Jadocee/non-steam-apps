@@ -78,6 +78,15 @@ def running() -> bool:
     return bool(clients())
 
 
+def listens() -> bool:
+    """Whether a Steam runs that the ``steam`` command can reach. With none, that command sets one up, even with ``-ifrunning``,
+    and may still report success."""
+    with suppress(OSError):
+        os.close(os.open(Path.home() / ".steam/steam.pipe", os.O_WRONLY | os.O_NONBLOCK))
+        return True
+    return False
+
+
 def _unit() -> str:
     """The unit of the user's service manager that Steam runs in, or ``""``."""
     return next(filter(None, map(proctree.unit, clients())), "")
@@ -283,18 +292,22 @@ def _start_unit(unit: str) -> bool:
         if time.monotonic() > deadline:
             return False
         time.sleep(0.5)
-    return systemd.succeeds("start", "--no-block", unit)
+    return systemd.succeeds("start", unit)
 
 
 def start(unit: str = "") -> None:
-    """Start Steam again after it ran in ``unit``: one of :data:`SERVICES` comes back by itself, unless it was told to stop."""
+    """Start Steam again after it ran in ``unit``: one of :data:`SERVICES` comes back by itself, unless it was told to stop.
+
+    Systemd takes a start of :data:`AUTOSTART` on, and skips it, on a desktop that SteamOS's autostart entry leaves out, which is any
+    but Plasma. Where Steam ran in that unit before, Game Mode has taken the desktop's place since, and starts its own.
+    """
     if unit == FRAME_SERVICE:
         _count_afresh()
     if unit in SERVICES and (unit != FRAME_SERVICE or systemd.succeeds("start", "--no-block", unit)):
         ui.info("Steam starts again by itself")
         return
     ui.log("Starting Steam again")
-    if unit not in SERVICES and _start_unit(AUTOSTART):
+    if unit not in SERVICES and _start_unit(AUTOSTART) and (unit == AUTOSTART or systemd.succeeds("is-active", "--quiet", AUTOSTART)):
         return
     here = device.current()
     known = here.processor == device.X86_64

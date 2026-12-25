@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
-from . import device
+from . import device, ui
 
 CONF = Path("/etc/security/faillock.conf")
 DEFAULTS = {"deny": 3, "fail_interval": 900, "unlock_time": 600}
@@ -105,7 +105,7 @@ def sudo(commands: Sequence[Sequence[str]], program: str = "sudo") -> None:
         try:
             result = subprocess.run([program, *command], stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
         except OSError as exc:
-            raise SudoError(str(exc), commands[index:]) from exc
+            raise SudoError(ui.reason(exc), commands[index:]) from exc
         if result.returncode:
             raise SudoError((result.stderr.strip().splitlines() or [f"exit status {result.returncode}"])[-1], commands[index:])
 

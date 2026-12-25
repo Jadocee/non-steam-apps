@@ -35,4 +35,4 @@ if ((assume_yes == 0)); then
 fi
 rm -rf "${left[@]}"
 rmdir "$app_home" 2>/dev/null || true
-printf 'Removed the settings and sign-ins NonSteamApps left.\n' >&2
+printf 'Deleted %s. The sign-ins of apps from Flathub stay in ~/.var/app\n' "${left[*]}" >&2

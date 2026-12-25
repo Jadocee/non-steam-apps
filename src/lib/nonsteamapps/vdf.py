@@ -185,7 +185,10 @@ class _Reader:
 def loads_binary(data: bytes) -> KeyValues:
     """Decode binary VDF ``data`` (for example ``shortcuts.vdf``)."""
     reader = _Reader(bytes(data))
-    root = _read_map(reader, top_level=True)
+    try:
+        root = _read_map(reader, top_level=True)
+    except RecursionError:
+        raise VdfError("its maps are nested too deeply, as where a crash left zeros in place of data") from None
     if reader.pos < len(reader.data) and reader.data[reader.pos:].strip(b"\x00\x08"):
         raise VdfError(f"unexpected trailing data at offset {reader.pos}")
     return root

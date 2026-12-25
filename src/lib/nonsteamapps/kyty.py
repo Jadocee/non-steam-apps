@@ -93,8 +93,8 @@ class Runtime(builds.Builds):
     def prepare_home(self, home: Path) -> Path:
         """Point the folder ``home`` at the active build, keeping KytyPS5's data in it; return its launcher.
 
-        The build's programs are linked in hard, everything else symbolically. A name that NonSteamApps did not
-        link before, and that is not a link, is the user's and stays.
+        The build's programs are linked in hard, everything else symbolically. A file or folder that has the name of
+        something else in the build, but that NonSteamApps did not link there, is the user's and stays.
         """
         tag = self.current()
         if not tag:
@@ -107,14 +107,17 @@ class Runtime(builds.Builds):
             linked = {str(name) for name in json.loads(record.read_text(encoding="utf-8"))}
         except (OSError, ValueError, TypeError):
             linked = set()
-        names = sorted(entry.name for entry in build.iterdir() if _linkable(entry.name))
+        ours = linked.union(self.programs)
+        names = sorted(name for name in filter(_linkable, os.listdir(build))
+                       if name in ours or (home / name).is_symlink() or not (home / name).exists())
         for name in sorted(linked - set(names)):
             stale = home / name
             if stale.is_symlink() or stale.is_file():
                 stale.unlink()
+        atomic_write_json(record, names, compact=True)
         for name in names:
             source, target = build / name, home / name
-            if os.path.lexists(target) and not target.is_symlink() and (name not in linked or target.is_dir()):
+            if target.is_dir() and not target.is_symlink():
                 continue
             if source.is_file() and not source.is_symlink() and os.access(source, os.X_OK):
                 if not target.is_symlink() and _same_file(source, target):
@@ -122,7 +125,6 @@ class Runtime(builds.Builds):
                 _replace(target, lambda temporary, source=source: _hardlink(source, temporary))
             elif not (target.is_symlink() and os.readlink(target) == str(source)):
                 _replace(target, lambda temporary, source=source: temporary.symlink_to(source))
-        atomic_write_json(record, names, compact=True)
         return home / LAUNCHER
 
 

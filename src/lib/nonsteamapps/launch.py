@@ -28,14 +28,15 @@ GAME_MODE_SANDBOX = "GAME_MODE_SANDBOX"
 EDEN_CONSOLE_MODE = "EDEN_CONSOLE_MODE"
 
 
-def _choose(names: Sequence[str]) -> List[App]:
+def _choose(names: Sequence[str], command: str = config.NAME) -> List[App]:
     chosen: List[App] = []
     for name in names:
         try:
             app = apps.by_id(name)
         except KeyError:
             nearest = apps.nearest(name)
-            raise ui.Abort(f"unknown app {name!r}{f'; did you mean {nearest}?' if nearest else '.'} To see every app, run: {config.NAME} list") from None
+            raise ui.Abort(f"unknown app {name!r}{f'; did you mean {nearest}?' if nearest else '.'} "
+                           f"To see every app, run: {command} list") from None
         if app not in chosen:
             chosen.append(app)
     return chosen
@@ -191,7 +192,7 @@ def _check(paths: Paths, flatpak: Flatpak, app: App) -> None:
 def cmd_launch(argv: Sequence[str], paths: Paths, flatpak: Flatpak) -> int:
     """Start the app; where it cannot start, say why in its log and, unless ``--verbose``, on the screen, as Steam shows nothing."""
     app_id, hint, verbose, extra = _parse_launch(argv)
-    app = _choose([app_id])[0]
+    app = _choose([app_id], paths.command)[0]
     try:
         return _start(paths, flatpak, app, hint, verbose, extra)
     except Exception as exc:
@@ -333,7 +334,7 @@ def _start_helper(paths: Paths, app: App, settings: Dict[str, str], hint: str, f
     if hint and presence.applies(settings.get(presence.SETTING), app.id):
         root = steam.find_steam_root()
         account = steam.launch_account(root, hint) if root else None
-        keeper = presence.Presence(paths.state, steam.config_dir(root, account) / "localconfig.vdf" if root and account else None)
+        keeper = presence.Presence(paths.state, account, steam.config_dir(root, account) / "localconfig.vdf" if root and account else None)
         try:
             invisible, message = keeper.hide(pid)
         except OSError as exc:

@@ -326,14 +326,15 @@ class InstallTests(CliTestCase):
         with answers:
             self.assertEqual(self.run_cli("install", "--no-auto-update"), 0, self.errors)
         self.assertEqual(len(asked), 15)
-        self.assertEqual(asked[0], ("Install YouTube (VacuumTube), YouTube's TV interface with ad blocking, SponsorBlock, DeArrow and dislike counts?", True))
+        self.assertEqual(asked[0], ("Install YouTube (VacuumTube)? YouTube's TV interface with ad blocking, SponsorBlock, DeArrow and "
+                                    "dislike counts.", True))
         self.assertEqual(asked[1], ("Install the chat apps: Element, Signal and Discord? Each is set up for a TV and a controller, with a sign-in "
                                     "of its own for each Steam account.", True))
         self.assertIn(("Install the game sites: ProtonDB, SteamDB, Nexus Mods, IsThereAnyDeal, GG.deals, OpenCritic and Steam Ladder? Each "
                        "runs full screen in Helium, with a profile of its own for each Steam account.", True), asked)
         self.assertTrue(any(question.startswith("Install the media players: Jellyfin and VLC? ") for question, _ in asked))
         self.assertTrue(any(question.startswith("Install the emulators: Eden, Lichii and KytyPS5? ") for question, _ in asked))
-        self.assertIn(("Install Eden-NX2, " + apps.by_id("edennx2").summary + "? It is built here from its source, which can take an hour.", True), asked)
+        self.assertIn(("Install Eden-NX2? " + apps.by_id("edennx2").summary + ". The build can take an hour.", True), asked)
         self.assertIn(("Install the streaming apps: Prime Video, HBO Max, Netflix and Disney+? Each runs full screen in Helium, "
                        "with a sign-in of its own for each Steam account.", True), asked)
         self.assertIn(("Install the Proton and Wine tools: ProtonUp-Qt, Protontricks, Winetricks and Bottles? ProtonUp-Qt installs GE-Proton "
@@ -469,11 +470,29 @@ class ExistingFlatpakTests(CliTestCase):
         self.assertIn("Element Desktop stays installed: NonSteamApps did not install it", self.errors)
         self.assertEqual(self.entries(ALPHA), {})
 
+    def test_the_uninstaller_names_it_among_what_stays(self):
+        self.install("youtube", "element")
+        with mock.patch.multiple("nonsteamapps.ui", confirm=mock.Mock(return_value=False), interactive=mock.Mock(return_value=True)):
+            self.assertEqual(self.run_cli("uninstall"), 0, self.errors)
+            asked = cli.ui.confirm.call_args_list[0].args[0]
+        self.assertEqual(asked, "Remove all of NonSteamApps: its Steam shortcuts and YouTube (VacuumTube), "
+                                "keeping Element (Element Desktop) installed? Answer no to choose apps to remove instead")
+
+    def test_where_flatpak_cannot_list_its_apps_nonsteamapps_own_go_and_the_users_stay(self):
+        self.install("vlc")
+        for app_id in ("im.riot.Riot", "org.videolan.VLC"):
+            (self.home / ".local/share/flatpak/app" / app_id / "current" / "active").mkdir(parents=True)
+        with mock.patch.dict(os.environ, {"FAKE_FLATPAK_FAIL": "list"}):
+            self.install("element")
+            self.assertEqual(self.run_cli("remove", "vlc", "--yes"), 0, self.errors)
+        self.assertEqual(self.run_cli("remove", "element", "--yes"), 0, self.errors)
+        self.assertEqual(list(self.fake.apps()), ["im.riot.Riot"])
+
 
 class LaunchTests(CliTestCase):
     def test_an_app_steam_starts_hides_the_account_from_friends_as_the_setting_says(self):
         send = presence.Presence.send
-        record = self.paths.state / "presence.json"
+        record = self.paths.state / f"presence-{ALPHA}.json"
         self.launch("youtube", "--steam-account", str(ALPHA))
         self.assertEqual(send.call_args_list, [mock.call("invisible")])
         self.assertEqual({key: value for key, value in json.loads(record.read_text()).items() if key != "apps"}, {"previous": None, "changed": True})
@@ -1079,6 +1098,18 @@ class CollectionTests(CollectionCase):
         for account in (ALPHA, BETA):
             self.assertTrue(self.stored(account)["is_deleted"])
 
+    def test_the_artwork_goes_in_after_what_the_next_steam_reads_as_it_starts(self):
+        real, there = steam.ArtworkRecord.write, []
+
+        def write(record, path, data):
+            there.append([(len(self.entries(account)), len(collection.members(self.storage(account), cli._collection_id())))
+                          for account in (ALPHA, BETA)])
+            real(record, path, data)
+
+        with mock.patch.object(steam.ArtworkRecord, "write", write):
+            self.install("youtube", "vlc")
+        self.assertEqual(there[0], [(2, 2), (2, 2)])
+
     def test_the_setting_names_the_collection_or_turns_it_off(self):
         self.install("youtube")
         _fakes.set_setting(self.paths.settings, cli.COLLECTION, "Living room")
@@ -1089,10 +1120,18 @@ class CollectionTests(CollectionCase):
         self.assertEqual(collection.members(self.storage(ALPHA), cli._collection_id()), [])
 
     def test_an_account_steam_has_not_set_up_is_reported(self):
-        shutil.rmtree(steam.config_dir(self.root, BETA) / "cloudstorage")
+        damaged = self.storage(BETA)
+        damaged.write_text("{broken")
         self.install("youtube")
-        self.assertIn("Steam has not set up collections for P222 yet", self.errors)
-        self.assertEqual(len(collection.members(self.storage(ALPHA), cli._collection_id())), 1)
+        self.assertIn("Steam's collections for P222 are not there yet, or cannot be read; open Steam with that account once", self.errors)
+        self.assertEqual((damaged.read_text(), len(collection.members(self.storage(ALPHA), cli._collection_id()))), ("{broken", 1))
+        shutil.rmtree(damaged.parent)
+        self.install("youtube")
+        self.assertIn("Steam's collections for P222 are not there yet", self.errors)
+        shutil.rmtree(self.storage(ALPHA).parent)
+        self.install("youtube")
+        self.assertIn("Steam's collections for P111 and P222 are not there yet", self.errors)
+        self.assertNotIn(" collection\n", self.errors)
 
 
 class SharedAppIdTests(CollectionCase):
@@ -1219,8 +1258,12 @@ class FirewallTests(CliTestCase):
     def test_without_sudo_the_commands_to_run_are_shown(self):
         self.wall.set(running=True, active=("home", "public"))
         with mock.patch.dict(os.environ, {"FAKE_SUDO_FAIL": "1"}):
-            self.install("localsend")
+            self.assertEqual(self.run_cli("install", "localsend", "--no-auto-update"), 1, self.errors)
         self.assertIn("Could not open port 53317 (TCP and UDP) for LocalSend (sudo: a password is required)", self.errors)
+        self.assertIn("==> Installed, with something left to do\n", self.errors)
+        self.assertTrue(self.errors.endswith(
+            "\nwarning: Port 53317 (TCP and UDP) stays closed, so other devices cannot reach LocalSend. To try again, run: "
+            f"{self.paths.command} install localsend --no-auto-update\n"), self.errors)
         self.assertIn("sudo firewall-cmd --permanent --zone=home --add-port=53317/tcp --add-port=53317/udp", self.errors)
         self.assertIn("sudo firewall-cmd --zone=public --add-port=53317/tcp --add-port=53317/udp", self.errors)
         self.assertEqual(config.Record.load(self.paths.record).opened_ports("localsend"), {})
@@ -1231,17 +1274,29 @@ class FirewallTests(CliTestCase):
     def test_a_locked_password_keeps_the_port_closed_without_asking_sudo(self):
         self.wall.set(running=True)
         with mock.patch.dict(os.environ, {"FAKE_PASSWD_STATE": "L"}):
-            self.install("localsend")
+            self.assertEqual(self.run_cli("install", "localsend"), 1, self.errors)
             self.assertEqual(self.wall.changes(), [])
-            self.assertIn("Port 53317 (TCP and UDP) stays closed, so other devices cannot reach LocalSend: your account, deck, has a locked "
-                          "password, which sudo takes no answer for: set one with passwd in Konsole. After that, run: ~/.local/share/nonsteamapps/bin/nonsteamapps install localsend", self.errors)
+            closed = ("Port 53317 (TCP and UDP) stays closed, so other devices cannot reach LocalSend: your account, deck, has a locked "
+                      "password, which sudo takes no answer for: set one with passwd in Konsole. After that, run: "
+                      f"{self.paths.command} install localsend\n")
+            self.assertLess(self.errors.index(f"    {closed}"), self.errors.index("==> Installing LocalSend"))
+            self.assertTrue(self.errors.endswith(f"warning: {closed}"), self.errors)
             self.assertEqual(self.run_cli("doctor", "--all"), 0, self.errors)
             self.assertIn("deck has a locked password; for sudo, set one with passwd in Konsole", self.output)
+
+    def test_only_an_account_with_a_password_is_told_that_sudo_asks_for_it(self):
+        self.wall.set(running=True)
+        for state, asks in (("P", " sudo asks for the password of your account, deck"), ("NP", "")):
+            with self.subTest(state), mock.patch.dict(os.environ, {"FAKE_PASSWD_STATE": state}), \
+                    mock.patch("nonsteamapps.ui.confirm", return_value=False) as confirm:
+                self.assertEqual(self.run_cli("install", "localsend"), 0, self.errors)
+                confirm.assert_any_call(f"Open port 53317 (TCP and UDP) in the firewall, so other devices can reach LocalSend?{asks}",
+                                        default=True)
 
     def test_wrong_passwords_are_explained(self):
         self.wall.set(running=True)
         with mock.patch.dict(os.environ, {"FAKE_SUDO_FAIL": "wrong"}):
-            self.install("localsend")
+            self.assertEqual(self.run_cli("install", "localsend"), 1, self.errors)
         self.assertIn("Could not open port 53317 (TCP and UDP) for LocalSend (sudo: 3 incorrect password attempts). sudo asks for the password "
                       "of your account, deck, the one set with passwd in Konsole, not your Steam password; after 3 wrong ones, SteamOS refuses "
                       "even the right one for 10 minutes. To do it yourself, run:", self.errors)
@@ -1328,7 +1383,10 @@ class BitwardenLinkTests(CliTestCase):
         self.assertFalse(self.policy().exists())
         self.assertIn("Bitwarden unlocks with its master password or PIN. To change that, run: ~/.local/share/nonsteamapps/bin/nonsteamapps install bitwarden", self.errors)
         with mock.patch.dict(os.environ, {"FAKE_SUDO_FAIL": "1"}):
-            self.install("bitwarden")
+            self.assertEqual(self.run_cli("install", "bitwarden", "--no-auto-update"), 1, self.errors)
+        self.assertTrue(self.errors.endswith(
+            "\nwarning: Without its polkit action, Bitwarden unlocks with its master password or PIN. To try again, run: "
+            f"{self.paths.command} install bitwarden --no-auto-update\n"), self.errors)
         self.assertIn("Could not add Bitwarden's polkit action (sudo: a password is required)", self.errors)
         self.assertIn(f"sudo install -D -m 644 {self.paths.program / 'share' / 'bitwarden' / 'com.bitwarden.Bitwarden.policy'} {self.policy()}",
                       self.errors)
@@ -1341,7 +1399,7 @@ class BitwardenLinkTests(CliTestCase):
         record = self.tmp / "faillock"
         record.write_text("".join(f"{now - datetime.timedelta(minutes=ago):%Y-%m-%d %H:%M:%S} TTY   /dev/pts/0   V\n" for ago in (3, 2, 1)))
         with mock.patch.dict(os.environ, {"FAKE_FAILLOCK_RECORD": str(record)}):
-            self.install("bitwarden")
+            self.assertEqual(self.run_cli("install", "bitwarden"), 1, self.errors)
             self.assertFalse(self.policy().exists())
             self.assertIn("Bitwarden unlocks with its master password or PIN: after 3 wrong passwords, SteamOS "
                           "refuses your account's password, even the right one, for 9 more minutes. After that, run: ~/.local/share/nonsteamapps/bin/nonsteamapps install bitwarden", self.errors)
@@ -1387,12 +1445,12 @@ class ChooseToRemoveTests(CliTestCase):
         self.assertEqual(sorted(config.Record.load(self.paths.record).apps), ["element", "hbomax"])
         self.assertEqual(sorted(self.entries(ALPHA)), ["Element", "HBO Max"])
         self.assertTrue(self.paths.launcher.is_file())
-        self.assertIn("Removed YouTube (VacuumTube) and Netflix", self.errors)
+        self.assertIn("Removed YouTube (VacuumTube) and Netflix (Helium) from Steam\n", self.errors)
 
     def test_the_uninstaller_names_what_it_keeps_and_what_it_removes_all_the_same(self):
         self.install("youtube", "netflix", "files")
         for option, whole in ((["--keep-apps"], "Netflix (Helium), keeping YouTube (VacuumTube) and Files (Dolphin) installed"),
-                              ([], "YouTube (VacuumTube), Files (Dolphin) and Netflix (Helium)")):
+                              ([], "YouTube (VacuumTube) and Netflix (Helium), keeping Files (Dolphin) installed")):
             with self.answer():
                 self.assertEqual(self.run_cli("uninstall", *option), 0, self.errors)
             self.assertEqual(self.asked[0], f"Remove all of NonSteamApps: its Steam shortcuts and {whole}? "
@@ -1493,6 +1551,7 @@ class AroundTheAppsTests(CliTestCase):
         self.assertEqual(self.run_cli("install", "youtube", "--yes"), 1, self.errors)
         self.assertEqual(sorted(self.entries(ALPHA)), ["YouTube"])
         self.assertIn("==> Installed, with something left to do\n", self.errors)
+        self.assertIn(f"    Updates:   by hand only. To update, run: {self.paths.command} update\n", self.errors)
         weekly = f"warning: The weekly update could not be set up: {self.paths.systemd}: file exists\n"
         self.assertTrue(self.errors.endswith(self.command + weekly), self.errors)
 
@@ -1514,6 +1573,29 @@ class AroundTheAppsTests(CliTestCase):
             self.assertEqual(self.run_cli("uninstall", "--yes"), 0, self.errors)
         self.assertIn("warning: The nonsteamapps command could not be taken off your PATH: /store/bashrc: permission denied\n", self.errors)
         self.assertFalse(self.paths.program.exists())
+
+
+class NoServiceManagerTests(CliTestCase):
+    """What systemd runs for NonSteamApps, in a session from which its manager cannot be reached."""
+
+    def systemctl(self, *args):
+        return subprocess.CompletedProcess(args, 1, "", "Failed to connect to bus: No medium found\n")
+
+    def test_an_install_and_an_update_say_at_their_end_that_something_is_left(self):
+        self.units.mkdir()
+        (self.units / remote.CECD_UNIT).write_text("[Unit]\n")
+        keyboard = ("warning: The TV remote could not be set up: this session has no service manager to run nonsteamapps-remote.service, "
+                    "so cecd types its keys itself\n")
+        self.assertEqual(self.run_cli("install", "youtube", "--yes"), 1, self.errors)
+        self.assertIn(f"    Updates:   by hand only. To update, run: {self.paths.command} update\n", self.errors)
+        self.assertTrue(self.errors.endswith(
+            f"{keyboard}warning: The weekly update could not be set up: this session has no service manager\n"), self.errors)
+        self.assertEqual(self.run_cli("update", "--yes"), 1, self.errors)
+        self.assertIn(keyboard, self.errors)
+        self.assertTrue(self.errors.endswith(
+            f"\nwarning: Not everything was updated. To try again, run: {self.paths.command} update\n"), self.errors)
+        self.assertEqual(self.run_cli("doctor"), 0, self.errors)
+        self.assertRegex(self.output, r"\n  Updates    by hand only; last on .+, all up to date\n")
 
 
 class RemovalTests(CliTestCase):
@@ -1544,22 +1626,39 @@ class RemovalTests(CliTestCase):
         self.assertIn("Deleted chiaki-ng's data for each Steam account (2 files)", self.errors)
         self.assertEqual(sorted(path.name for path in config_dir.iterdir()), ["Chiaki.conf"])
 
+    def test_a_purge_says_where_the_data_stays_that_every_account_shares(self):
+        self.install("bottles")
+        bottles = self.home / ".var/app/com.usebottles.bottles"
+        bottles.mkdir(parents=True)
+        self.assertEqual(self.run_cli("remove", "bottles", "--purge", "--yes"), 0, self.errors)
+        self.assertTrue(bottles.is_dir())
+        self.assertIn(f"    The data of Bottles stays in {bottles}, as every Steam account shares it\n", self.errors)
+
     def test_purge_needs_a_clear_yes(self):
         self.install("youtube")
         with mock.patch("nonsteamapps.ui.confirm", return_value=False):
             self.assertEqual(self.run_cli("remove", "youtube", "--purge"), 1)
         self.assertEqual(sorted(self.entries(ALPHA)), ["YouTube"])
 
-    def test_a_removal_that_cannot_change_steams_list_leaves_the_artwork_too(self):
+    def test_a_removal_leaves_the_artwork_of_a_shortcut_that_stays_in_steams_list(self):
         self.install("youtube")
-        hero, _ = self.customise()
+        hero, _ = self.customise(BETA)
+        grids = {account: steam.config_dir(self.root, account) / "grid" for account in (ALPHA, BETA)}
         held = {path.name: path.read_bytes() for path in hero.parent.iterdir()}
-        with mock.patch("nonsteamapps.steam.ShortcutsFile.save", side_effect=OSError(errno.ENOSPC, "No space left on device")):
+        save = steam.ShortcutsFile.save
+
+        def full(shortcuts):
+            if shortcuts.path == steam.shortcuts_path(self.root, BETA):
+                raise OSError(errno.ENOSPC, "No space left on device")
+            save(shortcuts)
+
+        with mock.patch.object(steam.ShortcutsFile, "save", full):
             self.assertEqual(self.run_cli("remove", "youtube", "--yes"), 1)
         self.assertIn("the disk is full", self.errors)
-        self.assertEqual({path.name: path.read_bytes() for path in hero.parent.iterdir()}, held)
+        self.assertEqual((sorted(self.entries(ALPHA)), sorted(self.entries(BETA))), ([], ["My Tube"]))
+        self.assertEqual((list(grids[ALPHA].iterdir()), {path.name: path.read_bytes() for path in grids[BETA].iterdir()}), ([], held))
         self.assertEqual(self.run_cli("remove", "youtube", "--yes"), 0, self.errors)
-        self.assertEqual((self.entries(ALPHA), list(hero.parent.iterdir())), ({}, []))
+        self.assertEqual((self.entries(BETA), list(grids[BETA].iterdir())), ({}, []))
 
     def test_a_removal_cut_short_is_finished_by_the_next(self):
         folder = _fakes.add_controller_templates(self.root)
@@ -1634,7 +1733,7 @@ class RemovalTests(CliTestCase):
         self.assertEqual(self.fake.apps(), {})
         self.assertEqual(self.entries(ALPHA), {})
 
-    def test_uninstall_without_its_record_still_clears_the_menu_and_the_hosts(self):
+    def test_uninstall_without_its_record_still_clears_steam_the_menu_and_the_hosts(self):
         self.install("helium", "bitwarden")
         entry = self.paths.desktop_entry("helium")
         host = self.home / ".config/net.imput.helium/NativeMessagingHosts/com.8bit.bitwarden.json"
@@ -1642,6 +1741,7 @@ class RemovalTests(CliTestCase):
         self.paths.record.unlink()
         self.assertEqual(self.run_cli("uninstall", "--yes"), 0, self.errors)
         self.assertEqual((entry.exists(), host.exists(), self.paths.program.exists()), (False, False, False))
+        self.assertEqual((self.entries(ALPHA), self.entries(BETA)), ({}, {}))
 
     def test_uninstall_refuses_an_unexpected_folder(self):
         (self.paths.program / "lib" / "nonsteamapps" / "__init__.py").unlink()
@@ -1683,10 +1783,11 @@ class InformationTests(CliTestCase):
     def test_doctor_goes_on_past_a_library_that_cannot_be_read(self):
         self.install("youtube")
         path = steam.shortcuts_path(self.root, ALPHA)
-        path.write_bytes(path.read_bytes()[:-40])
-        self.assertEqual(self.run_cli("doctor"), 0, self.errors)
-        self.assertIn(f" 1. Steam's list of non-Steam games for P{ALPHA} cannot be read, so doctor cannot say which apps are in it: {path} is not a "
-                      "valid shortcuts file", self.output)
+        for rest in (bytes(4096), b""):
+            path.write_bytes(path.read_bytes()[:-40] + rest)
+            self.assertEqual(self.run_cli("doctor"), 0, self.errors)
+            self.assertIn(f" 1. Steam's list of non-Steam games for P{ALPHA} cannot be read, so doctor cannot say which apps are in it: "
+                          f"{path} is not a valid shortcuts file", self.output)
         self.assertEqual(self.run_cli("doctor", "youtube"), 0, self.errors)
         self.assertEqual(self.output.count('in the library as "YouTube"'), 1)
 
@@ -1709,7 +1810,7 @@ class InformationTests(CliTestCase):
         self.assertEqual(self.run_cli("steam", "add", "prism", "--yes"), 1)
         self.assertIn("error: Prism Launcher is not in use, so it was not added to Steam. To install it, run: ", self.errors)
         self.assertEqual(self.run_cli("steam", "status", "prism"), 0, self.errors)
-        self.assertEqual(self.output, f"Prism Launcher: not in the Steam library (add it with: {self.paths.command} install prism)\n")
+        self.assertEqual(self.output, f"Prism Launcher: not in the Steam library. To add it, run: {self.paths.command} install prism\n")
 
     def test_update_and_rollback_refuse_root(self):
         with mock.patch("nonsteamapps.cli.os.getuid", return_value=0), mock.patch.dict(os.environ, {"NONSTEAMAPPS_ALLOW_ROOT": "0"}):
@@ -2079,6 +2180,7 @@ echo "{line}"
             self.assertEqual(arguments.read_text().split(), ["--user", "--no-pager", "--output=short-precise", "--unit=cecd.service",
                                                              "--unit=nonsteamapps-remote.service", "--since=-10min"])
             self.assertIn("nonsteamapps-remote.service is not running, so only cecd's own lines are shown", self.errors)
+            self.assertIn("What the TV's remote sent in the last 10min: lines from ", self.errors)
             self.assertIn(f"Saved to {saved}", self.errors)
             self.assertEqual(self.run_cli("remote-log", "--since", "banana"), 1)
         self.assertEqual(saved.read_text(), f"{report}\n{line}\n")
@@ -2340,8 +2442,10 @@ class HeliumAppTests(CliTestCase):
             cli._ask_widevine(self.paths, [apps.by_id("youtube")], install=True)
             self.assertEqual(confirm.call_count, 1)
         self.assertEqual(json.loads(record.read_text()), {"accepted": False})
-        self.install("netflix")
-        record.write_text(json.dumps({"accepted": False}))
+        options = ("--no-auto-update", "--skip-verify", "--helium-archive", str(self.helium_archive))
+        self.assertEqual(self.run_cli("install", "netflix", *options), 0, self.errors)
+        self.assertIn("    Films:     none in Netflix until you accept Widevine's terms. To do so, run: "
+                      f"{self.paths.command} install netflix {' '.join(options)}\n", self.errors)
         with mock.patch("nonsteamapps.launch.os.execvp", side_effect=fake_exec), mock.patch("nonsteamapps.launch.os.execv", side_effect=fake_exec), \
                 mock.patch("nonsteamapps.launch._redirect"), contextlib.redirect_stdout(io.StringIO()) as output:
             with self.assertRaises(Exec):
@@ -2351,7 +2455,8 @@ class HeliumAppTests(CliTestCase):
         profile = self.paths.profiles / "netflix" / str(BETA)
         self.assertNotIn("helium-drm", (profile / "Default" / "Preferences").read_text())
         self.assertEqual(self.run_cli("doctor", "--all"), 0)
-        self.assertIn("Widevine   terms declined, so the streaming apps play no protected video", self.output)
+        self.assertIn("Widevine   terms declined, so the streaming apps play no protected video; to accept them, run: "
+                      f"{self.paths.command} install netflix\n", self.output)
 
     def test_proton_mail_and_calendar_share_one_sign_in_for_each_account(self):
         self.install("protonmail", "protoncalendar")
@@ -2817,10 +2922,12 @@ class KytyTests(CliTestCase):
         with mock.patch("nonsteamapps.builds.net.fetch_text", side_effect=OSError("offline")):
             self.assertEqual(self.run_cli("install", "localsend", "kytyps5", "--yes", "--no-auto-update"), 1, self.errors)
             self.assertIn("KytyPS5 was not installed, so it is left out", self.errors)
-            self.assertTrue(self.errors.endswith(f"warning: KytyPS5 was left out. To try again, run: {self.paths.command} install kytyps5\n"), self.errors)
+            again = f"To try again, run: {self.paths.command} install kytyps5 --yes --no-auto-update\n"
+            self.assertTrue(self.errors.endswith(f"warning: KytyPS5 was left out. {again}"), self.errors)
             self.assertEqual(list(config.Record.load(self.paths.record).apps), ["localsend"])
             self.assertNotEqual(self.run_cli("install", "kytyps5", "--yes", "--no-auto-update"), 0)
-        self.assertIn("could not read KytyPS5's releases from GitHub: offline", self.errors)
+        self.assertTrue(self.errors.endswith(
+            f"could not read KytyPS5's releases from GitHub: offline\nerror: No app was installed. {again}"), self.errors)
 
 
 class LichiiTests(CliTestCase):
@@ -3107,7 +3214,8 @@ class EdenNX2Tests(CliTestCase):
             self.assertEqual(list(config.Record.load(self.paths.record).apps), ["localsend"])
             self.assertEqual(sorted(self.entries(ALPHA)), ["LocalSend"])
             self.assertEqual(self.run_cli("install", "edennx2", "--yes", "--no-auto-update"), 1)
-        self.assertIn("error: Eden-NX2 was not installed", self.errors)
+        self.assertTrue(self.errors.endswith("\nerror: No app was installed. To try again, run: "
+                                             f"{self.paths.command} install edennx2 --yes --no-auto-update\n"), self.errors)
         self.assertNotIn(nx2.APP_ID, self.fake.apps())
         self.assertEqual(self.run_cli("doctor", "--all"), 0)
         self.assertIn(f"Eden-NX2   not installed; the last build's log is {self.paths.nx2 / 'build.log'}", self.output)
@@ -3322,6 +3430,16 @@ class UpdateTests(CliTestCase):
         self.install("localsend", "--steam-user", str(ALPHA))
         self.assertEqual(self.run_cli("update", "--yes"), 0, self.errors)
         self.assertFalse(steam.shortcuts_path(self.root, BETA).exists())
+
+    def test_apps_in_no_library_are_named_with_the_command_that_adds_them(self):
+        self.install("youtube", "vlc", "--no-steam")
+        for added, missing in (("youtube", "YouTube and VLC are installed, but in no Steam library. To add them, run: {} steam add\n"),
+                               ("vlc", "VLC is installed, but in no Steam library. To add it, run: {} steam add vlc\n")):
+            self.assertEqual(self.run_cli("update", "--yes"), 0, self.errors)
+            self.assertIn(f"warning: {missing.format(self.paths.command)}", self.errors)
+            self.assertEqual(self.run_cli("steam", "add", added, "--yes"), 0, self.errors)
+        self.assertEqual(self.run_cli("update", "--yes"), 0, self.errors)
+        self.assertNotIn("in no Steam library", self.errors)
 
     def test_a_steam_that_cannot_be_closed_leaves_the_library_as_it_was(self):
         self.install("localsend")
@@ -3617,7 +3735,7 @@ class BuiltLastTests(CliTestCase):
         self.assertEqual(sorted(self.entries(ALPHA)), ["Eden-NX2", "LocalSend", "YouTube"])
         said = " ".join(" ".join(_fakes.screen(text)).split())
         self.assertIn("YouTube and LocalSend are ready in Steam; Eden-NX2 is built last, which can take an hour", said)
-        self.assertIn(f"To build it later instead, press Ctrl+C, then run: {self.paths.command} install edennx2", said)
+        self.assertIn(f"To build it later instead, press Ctrl+C, then run: {self.paths.command} install edennx2 --yes", said)
         self.assertEqual(self.steps(text)[-2:], ["6 of 7 · Eden-NX2", "7 of 7 · Steam library"])
 
     def test_a_build_that_fails_leaves_the_others_in_steam(self):
@@ -3625,13 +3743,28 @@ class BuiltLastTests(CliTestCase):
             self.assertEqual(self.run_cli("install", "youtube", "edennx2", "--yes"), 1, self.errors)
         self.assertEqual(sorted(self.entries(ALPHA)), ["YouTube"])
         self.assertIn("==> Installed, with something left to do\n", self.errors)
-        self.assertIn(f"Eden-NX2 was left out. To try again, run: {self.paths.command} install edennx2\n", self.errors)
+        self.assertIn(f"Eden-NX2 was left out. To try again, run: {self.paths.command} install edennx2 --yes\n", self.errors)
 
-    def test_stopping_the_build_says_how_to_go_on_with_it_alone(self):
+    def test_stopping_the_build_says_how_to_go_on_with_it_and_with_what_was_left_out(self):
         with mock.patch.object(nx2.Builder, "build", side_effect=KeyboardInterrupt):
             self.assertEqual(self.run_cli("install", "youtube", "edennx2", "--yes"), 130, self.errors)
-        self.assertEqual(sorted(self.entries(ALPHA)), ["YouTube"])
-        self.assertTrue(self.errors.endswith(f"==> Stopped. To go on, run: {self.paths.command} install edennx2 --yes\n"), self.errors)
+            self.assertEqual(sorted(self.entries(ALPHA)), ["YouTube"])
+            self.assertTrue(self.errors.endswith(f"==> Stopped. To go on, run: {self.paths.command} install edennx2 --yes\n"), self.errors)
+            with mock.patch("nonsteamapps.builds.net.fetch_text", side_effect=OSError("offline")):
+                self.assertEqual(self.run_cli("install", "youtube", "kytyps5", "edennx2", "--yes"), 130, self.errors)
+        self.assertTrue(self.errors.endswith(f"To go on, run: {self.paths.command} install kytyps5 edennx2 --yes\n"), self.errors)
+
+    def test_stopping_the_build_names_the_apps_that_are_not_in_steam_yet(self):
+        with mock.patch.multiple("nonsteamapps.steamclient", may_close=lambda when: False, running=lambda: True), \
+                mock.patch.object(nx2.Builder, "build", side_effect=KeyboardInterrupt):
+            self.assertEqual(self.run_cli("install", "youtube", "edennx2", "--yes"), 130, self.errors)
+        self.assertEqual(self.errors.count(f"run: {self.paths.command} install youtube edennx2 --yes\n"), 2, self.errors)
+
+    def test_the_build_goes_on_where_every_other_app_was_left_out(self):
+        with mock.patch("nonsteamapps.builds.net.fetch_text", side_effect=OSError("offline")):
+            self.assertEqual(self.run_cli("install", "kytyps5", "edennx2", "--yes"), 1, self.errors)
+        self.assertEqual(sorted(self.entries(ALPHA)), ["Eden-NX2"])
+        self.assertIn("==> Eden-NX2 is built last, which can take an hour\n", self.errors)
 
     def test_nothing_is_split_where_the_build_is_all_there_is_or_is_there_already(self):
         self.install("edennx2")
@@ -3665,20 +3798,20 @@ class SteamStepTests(CliTestCase):
         self.assertEqual(self.run_cli("install", "youtube", "edennx2", "--yes"), 1, self.errors)
         self.assertIn(nx2.APP_ID, self.fake.apps())
         self.assertIn("==> Installed, with something left to do\n    Apps:      YouTube and Eden-NX2\n", self.errors)
-        self.assertTrue(self.errors.endswith(f"warning: The apps could not be added to Steam: {why}"), self.errors)
+        self.assertTrue(self.errors.endswith(f"warning: The apps could not be fully added to Steam: {why}"), self.errors)
         self.assertEqual(self.errors.count(why), 1)
 
     def test_a_disk_that_is_full_by_then_is_named(self):
         with mock.patch("nonsteamapps.steam.ShortcutsFile.save", side_effect=OSError(errno.ENOSPC, "No space left on device")):
             self.assertEqual(self.run_cli("install", "youtube", "--no-auto-update"), 1, self.errors)
-        self.assertTrue(self.errors.endswith("warning: The apps could not be added to Steam: the disk is full. "
+        self.assertTrue(self.errors.endswith("warning: The apps could not be fully added to Steam: the disk is full. "
                                              f"To see what is wrong, run: {self.paths.command} doctor\n"), self.errors)
 
     def test_an_update_says_so_too(self):
         self.install("youtube")
         why = self.damage()
         self.assertEqual(self.run_cli("update", "--yes"), 1, self.errors)
-        self.assertTrue(self.errors.endswith(f"warning: The Steam library was not updated: {why}"), self.errors)
+        self.assertTrue(self.errors.endswith(f"warning: The Steam library was not fully updated: {why}"), self.errors)
 
     def test_an_account_that_is_not_there_is_told_of_before_the_downloads(self):
         self.assertEqual(self.run_cli("install", "youtube", "--steam-user", "999"), 1)
@@ -3741,11 +3874,13 @@ class UpdateRecordTests(CliTestCase):
         self.install("youtube", "netflix")
         self.assertIn("by hand only; none noted yet", self.rows())
         timer = self.paths.systemd / "nonsteamapps-update.timer"
-        timer.parent.mkdir(parents=True, exist_ok=True)
-        timer.write_text("")
-        for state, how in (("enabled", "every week"), ("", "every week"), ("disabled", "by hand only")):
-            with mock.patch("nonsteamapps.systemd.systemctl", return_value=subprocess.CompletedProcess((), 0, state + "\n", "")):
-                self.assertIn(f"{how}; none noted yet", self.rows())
+        link = self.paths.systemd / "timers.target.wants" / timer.name
+        link.parent.mkdir(parents=True)
+        link.symlink_to(timer)
+        self.assertIn("by hand only; none noted yet", self.rows())
+        self.assertEqual(self.run_cli("install", "youtube", "--yes"), 0, self.errors)
+        self.assertIn(f"    Updates:   every week by themselves. To update at once, run: {self.paths.command} update\n", self.errors)
+        self.assertIn("every week; none noted yet", self.rows())
         timer.unlink()
         self.assertEqual(self.run_cli("update", "--quiet", "--apps-only"), 0, self.errors)
         self.assertRegex(self.rows(), r"; last on \w+ \d+ \w+ at \d\d:\d\d, all up to date$")
@@ -3798,9 +3933,9 @@ class NameTests(CliTestCase):
 
     def test_a_typo_gets_the_nearest_id(self):
         self.assertEqual(self.run_cli("install", "youtub"), 1)
-        self.assertIn("error: unknown app 'youtub'; did you mean youtube? To see every app, run: nonsteamapps list\n", self.errors)
+        self.assertIn(f"error: unknown app 'youtub'; did you mean youtube? To see every app, run: {self.paths.command} list\n", self.errors)
         self.assertEqual(self.run_cli("install", "qqqq"), 1)
-        self.assertIn("error: unknown app 'qqqq'. To see every app, run: nonsteamapps list\n", self.errors)
+        self.assertIn(f"error: unknown app 'qqqq'. To see every app, run: {self.paths.command} list\n", self.errors)
 
     def test_the_command_alone_says_what_it_can_do(self):
         self.install("youtube")

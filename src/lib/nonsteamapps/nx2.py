@@ -323,10 +323,10 @@ class Builder:
                 if not os.access(self.stage / "files" / "bin" / "eden", os.X_OK):
                     raise BuildError("the build installed no eden program")
                 self._call("build-finish", str(self.stage), *FINISH)
-                before, installed = self.versions(), self.current()
-                if installed in before[1:]:
+                before, installed, ref = self.versions(), self.current(), self._ref()
+                if installed in before and ref.is_file():
                     before = [installed]
-                    atomic_write_bytes(self._ref(), f"{installed.flatpak}\n".encode())
+                    atomic_write_bytes(ref, f"{installed.flatpak}\n".encode())
                 subject = f"{NAME} {build.commit[:8]}" + (f": {build.subject}" if build.subject else "")
                 self._call("build-export", f"--subject={subject}", str(self.repo), str(self.stage), FLATPAK_BRANCH)
                 self._call("build-update-repo", "--prune", f"--prune-depth={KEEP - 1}", str(self.repo))

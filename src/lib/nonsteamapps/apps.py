@@ -1510,7 +1510,7 @@ APPS: Tuple[App, ...] = (
         needs="its author asks for a graphics chip with 8 GB of its own memory and 16 GB of RAM, where a Steam Deck has 16 GB in all, "
               "and it is built here, which takes longer on a Steam Deck's low-power processor",
         notice="Eden-NX2 is early work, and few Switch 2 games start: copy each one you own, dumped as a folder holding its exefs and romfs, "
-               "into ~/Games/Switch2. It is built here, so nonsteamapps update builds its newest source, which can take an hour",
+               "into ~/Games/Switch2. The weekly update leaves it out; an update by hand builds its newest source, which can take an hour",
     ),
     App(
         id="lichii",
@@ -1534,7 +1534,8 @@ APPS: Tuple[App, ...] = (
         firmware_from="eden",
         notice="Lichii is early work and plays only games you own: Switch games in ~/Games/Switch, which Eden reads too, and Switch 2 games "
                "in ~/Games/Switch2, dumped as Eden-NX2 reads them or as .nup packages, which only Lichii reads. "
-               "It takes the keys and firmware installed in Eden, and updates with `nonsteamapps update`, not every week",
+               "It takes the keys and firmware installed in Eden. The weekly update leaves it out; an update by hand installs its newest "
+               "build",
     ),
     App(
         id="kytyps5",
@@ -1549,7 +1550,8 @@ APPS: Tuple[App, ...] = (
         tv_scale=TvScale(variable="QT_SCALE_FACTOR"),
         game_mode_env=(("QT_QPA_PLATFORM", "xcb"), ("SDL_VIDEO_DRIVER", "x11")),
         fullscreen_class="nonsteamapps-kytyps5",
-        notice="KytyPS5 plays only games you own, copied from your own console; it updates with `nonsteamapps update`, not every week",
+        notice="KytyPS5 plays only games you own, copied from your own console. The weekly update leaves it out; an update by hand "
+               "installs its newest build",
     ),
     App(
         id="chiaki",

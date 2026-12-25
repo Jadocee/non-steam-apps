@@ -182,6 +182,10 @@ def main(argv):
     elif command == "build-export":
         import hashlib
         repo, folder, branch = positional(argv[1:])[:3]
+        config = Path(repo) / "config"
+        if Path(repo).is_dir() and not config.exists():
+            print("error: opening repo", file=sys.stderr)
+            return 1
         app_id = (Path(folder) / "metadata").read_text().split("name=", 1)[1].splitlines()[0]
         state["exports"] = state.get("exports", 0) + 1
         state["repo_head"] = hashlib.sha256(str(state["exports"]).encode()).hexdigest()
@@ -189,6 +193,7 @@ def main(argv):
         ref.parent.mkdir(parents=True, exist_ok=True)
         state.setdefault("parents", {})[state["repo_head"]] = ref.read_text().strip() if ref.exists() else ""
         ref.write_text(state["repo_head"] + "\n")
+        config.touch()
     elif command == "build-update-repo":
         depth = next(int(argument.partition("=")[2]) for argument in argv if argument.startswith("--prune-depth="))
         kept, commit = {}, state["repo_head"]

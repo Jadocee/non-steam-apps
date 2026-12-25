@@ -105,17 +105,17 @@ class Desk:
 
     Steam closes ``closes`` seconds after it is told to; where it ran in one of SteamOS's services, that service starts the next
     client ``gap`` seconds later, unless systemd was told to stop it. What is left of it in its unit goes ``leftovers`` seconds
-    after it closed. Without ``stops``, systemd stops nothing.
+    after it closed. Without ``stops``, systemd stops nothing; with ``skips``, it takes a start on and runs nothing.
     """
 
     PROGRAM, SHELL = 900, 800
 
     def __init__(self, unit="", age=3600, closes=2.0, gap=0.0, leftovers=0.0, autostart=True, program_unit="session-3.scope", parents=None,
-                 stops=True):
+                 stops=True, skips=False):
         self.now, self.unit, self.leftovers = 1000.0, unit, leftovers
         self.born, self.closes, self.gap = {100: self.now - age}, closes, gap
         self.ends = {}
-        self.autostart, self.stops = autostart, stops
+        self.autostart, self.stops, self.skips = autostart, stops, skips
         self.program_unit = program_unit
         self.tree = {self.PROGRAM: self.SHELL, self.SHELL: 1, 100: 1, **(parents or {})}
         self.calls, self.started_programs, self.services = [], [], []
@@ -141,8 +141,9 @@ class Desk:
         if args[0] == "stop" and self.stops:
             self.now += self.closes
             self.ends.update({pid: self.now for pid in self.born if self.alive(pid)})
-        elif args[0] == "start" and self.autostart:
+        elif args[0] == "start" and self.autostart and not self.skips:
             self.born[max(self.born) + 1] = self.now
+            self.unit, self.leftovers = args[-1], float("inf")
         return self.stops if args[0] == "stop" else self.autostart
 
     def run_apart(self, unit, command, then=""):
@@ -189,7 +190,7 @@ class SteamClosedTests(unittest.TestCase):
                 with steamclient.closed("nonsteamapps update"):
                     self.assertFalse(steamclient.running())
                 self.assertEqual(desk.started_programs, [self.CLOSE])
-                self.assertEqual(desk.calls[-1], ["start", "--no-block", steamclient.AUTOSTART])
+                self.assertIn(["start", steamclient.AUTOSTART], desk.calls)
 
     def test_the_unit_starts_again_only_once_what_is_left_in_it_has_ended(self):
         with Desk(steamclient.AUTOSTART, leftovers=4.0)() as desk:
@@ -208,6 +209,13 @@ class SteamClosedTests(unittest.TestCase):
             with steamclient.closed("nonsteamapps update"):
                 pass
             self.assertEqual(desk.started_programs, [self.CLOSE, self.OPEN])
+
+    def test_on_a_desktop_that_the_autostart_leaves_out_steam_starts_in_a_unit_of_its_own_unless_game_mode_took_its_place(self):
+        for unit, opened in (("app-steam-0123.scope", [self.OPEN]), ("", [self.OPEN]), (steamclient.AUTOSTART, [])):
+            with self.subTest(unit), Desk(unit, skips=True)() as desk:
+                with steamclient.closed("nonsteamapps update"):
+                    pass
+                self.assertEqual(desk.started_programs, [self.CLOSE, *opened])
 
     def test_a_steam_that_systemd_starts_again_is_not_waited_for_nor_started_twice(self):
         for gap in (0.0, 0.05, 1.0, 3.0):

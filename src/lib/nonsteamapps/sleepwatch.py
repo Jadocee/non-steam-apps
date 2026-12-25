@@ -6,8 +6,8 @@ device wakes, and a video app goes on playing. So while an app runs, a helper ho
 and shutdown, which any user may take, and follows logind's ``PrepareForSleep`` and ``PrepareForShutdown`` on the
 system bus. When either says the device is about to sleep or shut down, the helper asks the app to quit with
 SIGTERM, as a desktop's logout does, waits up to :data:`GRACE` seconds for it to save and close, and then lets the
-lock go, so that logind goes on. logind waits for a delay lock for at most ``InhibitDelayMaxSec``, 5 seconds unless
-SteamOS sets another.
+lock go, so that logind goes on; for an app that closed, once Steam has the account's status back (see :mod:`beside`).
+logind waits for a delay lock for at most ``InhibitDelayMaxSec``, 5 seconds unless SteamOS sets another.
 
 SIGTERM goes to the app's own main process (see :func:`target`): bubblewrap, which runs each Flatpak, passes no
 signal on, and neither does the shell of a start script. Chromium and Electron, like most programs, quit gracefully
@@ -136,7 +136,8 @@ def close(app: int, quitting: Optional[int], client: str, grace: float = GRACE, 
 
 def follow(app: int, pid: int, app_id: str, client: str, launcher: List[str], environ: Mapping[str, str] = os.environ,
            grace: float = GRACE, flatpak: str = "flatpak", log: Callable[[str], None] = print) -> bool:
-    """While ``pid`` runs, hold the lock and close the app when logind announces sleep or shutdown; return whether it did.
+    """While ``pid`` runs, hold the lock and close the app when logind announces sleep or shutdown; return whether it did,
+    in which case the lock ends with this process.
 
     ``app_id`` is the app's Flatpak, or empty for one that is not.
     """
@@ -145,7 +146,7 @@ def follow(app: int, pid: int, app_id: str, client: str, launcher: List[str], en
     except (OSError, *appmenu.UNREADABLE) as exc:
         log(f"  cannot close {client} before sleep: {exc}")
         return False
-    lock = -1
+    lock, closed = -1, False
     try:
         connection.bus("AddMatch", "s", MATCH)
         lock = _lock(connection, client)
@@ -157,13 +158,14 @@ def follow(app: int, pid: int, app_id: str, client: str, launcher: List[str], en
                 about = announcement(message)
                 if about:
                     log(f"  closing {client}: the {device.current().name} {about}")
-                    return close(app, target(pid, app_id, launcher, flatpak), client, grace, log)
+                    closed = close(app, target(pid, app_id, launcher, flatpak), client, grace, log)
+                    return closed
         return False
     except OSError as exc:
         log(f"  cannot close {client} before sleep: {exc}")
         return False
     finally:
-        if lock >= 0:
+        if lock >= 0 and not closed:
             os.close(lock)
         connection.close()
 

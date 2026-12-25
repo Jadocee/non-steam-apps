@@ -8,10 +8,11 @@ replaced, Online or Away. Friends see the account offline meanwhile, and chat st
 chosen status, ``PersonaStateDesired`` in its ``localconfig.vdf``, is already Invisible or Offline is left
 as it is.
 
-The apps that run are kept in ``presence.json`` in NonSteamApps' state folder, with the status to set back,
+The apps that run are kept in a file of the account's in NonSteamApps' state folder, with the status to set back,
 so that the status returns only after the last of them, whichever closes first. An app that ended without a
-word, as when its processes were killed, no longer counts at the next start. The status set back stays there
-for a minute, for an app started in that time, before Steam may have saved it to ``localconfig.vdf``.
+word, as when its processes were killed, no longer counts at the next start. A status that could not be set back,
+as when Steam closed too, is set back by the next app to close, unless the account has chosen another since. One set
+back stays there for a minute, for an app started in that time, before Steam may have saved it to ``localconfig.vdf``.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ from __future__ import annotations
 import fcntl
 import subprocess
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Iterator, List, Optional, Tuple
 
@@ -31,7 +32,9 @@ SETTING = "INVISIBLE_WHILE_RUNNING"
 OFFLINE, ONLINE, AWAY, INVISIBLE = 0, 1, 3, 7
 HIDDEN = (OFFLINE, INVISIBLE)
 URL = "steam://friends/status/{}"
-STATE_FILE = "presence.json"
+STATE_FILE = "presence-{}.json"
+BEFORE_ACCOUNTS = "presence.json"
+"""The one file that every account shared up to 3.4.0."""
 TIMEOUT = 20
 RECENT = 60
 
@@ -62,14 +65,14 @@ def status_name(state: Optional[int]) -> str:
 
 
 class Presence:
-    """The account's status while NonSteamApps' apps run, recorded in ``state``'s ``presence.json``.
+    """The status of ``account`` while NonSteamApps' apps run, recorded in ``state``'s ``presence-<account>.json``.
 
     ``localconfig`` is the account's ``localconfig.vdf``, and ``steam`` the command that reaches the running
     client, by default :func:`steamclient.command`'s.
     """
 
-    def __init__(self, state: Path, localconfig: Optional[Path], steam: Optional[str] = None) -> None:
-        self.file = Path(state) / STATE_FILE
+    def __init__(self, state: Path, account: Optional[int], localconfig: Optional[Path], steam: Optional[str] = None) -> None:
+        self.file = Path(state) / STATE_FILE.format(account)
         self.localconfig = localconfig
         self.steam = steam
 
@@ -80,14 +83,16 @@ class Presence:
         others find it so.
         """
         with self._locked():
+            with suppress(FileNotFoundError):
+                self.file.with_name(BEFORE_ACCOUNTS).rename(self.file)
             record = self._load()
             running = self._running(record)
             invisible, message = False, None
-            if not record.get("changed"):
-                if time.time() - float(record.get("restored", 0)) < RECENT:
+            if not (running and record.get("changed")):
+                previous = desired_state(self.localconfig) if self.localconfig else None
+                ours = record.get("changed") or time.time() - float(record.get("restored", 0)) < RECENT
+                if ours and previous in (INVISIBLE, None):
                     previous = record.get("previous")
-                else:
-                    previous = desired_state(self.localconfig) if self.localconfig else None
                 if previous in HIDDEN:
                     message = "the Steam account is already invisible or offline, so friends cannot see the app"
                 elif not (self.steam or steamclient.command()):
@@ -116,13 +121,13 @@ class Presence:
                 return None
             name = status_name(record.get("previous"))
             sent = self.send(name)
-            self._save({"previous": record.get("previous"), "changed": False, "restored": time.time()})
+            self._save({"previous": record.get("previous"), "changed": not sent, "restored": time.time()})
             return f"set the Steam account back to {name}" if sent else f"could not set the Steam account back to {name}"
 
     def send(self, name: str) -> bool:
         """Set the account's status with ``steam://friends/status/<name>``, sent only to a Steam that runs."""
         steam = self.steam or steamclient.command()
-        if not steam:
+        if not steam or not steamclient.listens():
             return False
         try:
             return subprocess.run([steam, "-ifrunning", URL.format(name)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,

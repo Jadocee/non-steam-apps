@@ -167,6 +167,31 @@ class RecordTests(unittest.TestCase):
             loaded.save()
             self.assertEqual(json.loads(path.read_text()), {"version": 1, "apps": {}, "flatpaks": ["localsend"], "opened_ports": {}, "polkit_actions": {}})
 
+    def test_two_commands_at_once_keep_what_the_other_changed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "apps.json"
+            install = config.Record.load(path)
+            for app_id in ("vlc", "signal"):
+                install.add(app_id, installed_flatpak=True)
+            install.set_opened_ports("localsend", {"public": ["1/tcp"]})
+            install.save()
+            other = config.Record.load(path)
+            for app_id in ("vlc", "signal"):
+                other.discard(app_id)
+                other.forget_flatpak(app_id)
+            other.set_opened_ports("localsend", {})
+            other.add("youtube", installed_flatpak=True)
+            other.save()
+            install.add("element", installed_flatpak=True)
+            install.add("signal", installed_flatpak=True)
+            install.save()
+            self.assertEqual(sorted(install.apps), ["element", "signal", "youtube"])
+            install.discard("element")
+            install.save()
+            loaded = config.Record.load(path)
+            self.assertEqual((sorted(loaded.apps), sorted(loaded.flatpaks)), (["signal", "youtube"], ["element", "signal", "youtube"]))
+            self.assertEqual(loaded.opened_ports("localsend"), {})
+
     def test_a_record_from_before_3_5_0_keeps_what_nonsteamapps_installed_and_added(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "apps.json"

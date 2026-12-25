@@ -148,6 +148,12 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual(self.runtime.update(asked=False), "1.2.0.1")
             self.assertEqual(self.runtime.left(), "")
 
+    def test_a_signature_that_cannot_be_downloaded_is_named(self):
+        with mock.patch.object(net, "download", side_effect=OSError("HTTP Error 404: Not Found")), \
+                self.assertRaisesRegex(BuildError, "could not download helium-1.1.0.1-x86_64_linux.tar.xz.asc: HTTP Error 404: Not Found"):
+            self.runtime.install(build=Build("1.1.0.1"))
+        self.assertFalse(self.runtime.downloads.exists())
+
     def test_rejects_archives_that_are_not_helium(self):
         bad = self.dir / "helium-2.0.0.1-x86_64_linux.tar.xz"
         (self.dir / "junk").mkdir()

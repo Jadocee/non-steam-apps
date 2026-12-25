@@ -86,9 +86,10 @@ class BinaryVdfTests(unittest.TestCase):
         root = vdf.loads_binary(STEAM_WRITTEN[:-1])
         self.assertIn("shortcuts", root)
 
-    def test_truncated_data_raises(self):
-        with self.assertRaises(vdf.VdfError):
-            vdf.loads_binary(STEAM_WRITTEN[:40])
+    def test_data_cut_short_or_going_on_in_zeros_raises(self):
+        for rest in (b"", bytes(40), bytes(8192)):
+            with self.subTest(rest=len(rest)), self.assertRaises(vdf.VdfError):
+                vdf.loads_binary(STEAM_WRITTEN[:40] + rest)
 
     def test_unknown_type_raises(self):
         with self.assertRaises(vdf.VdfError):

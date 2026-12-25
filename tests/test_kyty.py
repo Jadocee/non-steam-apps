@@ -50,12 +50,13 @@ class ReleaseTests(unittest.TestCase):
     def test_an_archive_may_only_hold_files_folders_and_links_inside_it(self):
         for name, kind, target in (("lib/up", tarfile.SYMTYPE, "../../outside"), ("lib/abs", tarfile.SYMTYPE, "/etc/passwd"),
                                    ("pipe", tarfile.FIFOTYPE, ""), ("lib/none", tarfile.LNKTYPE, "lib/missing"),
-                                   ("lib/n\0ul", tarfile.REGTYPE, "")):
+                                   ("lib/n\0ul", tarfile.REGTYPE, ""), ("lib/late", tarfile.REGTYPE, "")):
             with self.subTest(name=name):
                 archive = self.tmp / f"{TAG}-Linux-x86_64.tar.gz"
                 with tarfile.open(archive, "w:gz") as tar:
                     member = tarfile.TarInfo("member")
-                    member.type, member.linkname, member.pax_headers = kind, target, {"path": name}
+                    member.type, member.linkname = kind, target
+                    member.pax_headers = {"path": name, "mtime": "1e300" if name == "lib/late" else "0"}
                     tar.addfile(member)
                 with self.assertRaisesRegex(builds.BuildError, "could not unpack"):
                     kyty.Runtime(self.tmp / "kytyps5").install(archive, verify=False)
@@ -171,6 +172,9 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual((self.downloads, left.is_dir()), ([], True))
             fcntl.flock(lock, fcntl.LOCK_UN)
             self.assertEqual(install.result(10), TAG)
+        self.runtime.downloads.mkdir()
+        (self.runtime.downloads / "half.part").write_bytes(b"downloaded")
+        self.runtime.install()
         self.assertEqual(sorted(path.name for path in self.runtime.root.iterdir()), [".lock", TAG, "current"])
 
     def test_an_archive_is_checked_against_github_unless_told_not_to(self):
@@ -270,12 +274,23 @@ class HomeTests(unittest.TestCase):
         self.assertIsNone(kyty.game_folders([empty, self.home / "missing.ini"]))
 
     def test_a_users_own_file_in_the_folder_is_never_replaced(self):
-        self.home.mkdir(parents=True)
-        (self.home / "lib").mkdir()
+        (self.home / "lib").mkdir(parents=True)
         (self.home / "lib" / "mine").write_text("")
-        self.runtime.prepare_home(self.home)
-        self.assertFalse((self.home / "lib").is_symlink())
+        (self.home / "qt.conf").write_text("mine")
+        for tag in (TAG, TAG, OLDER):
+            self.runtime.activate(tag)
+            self.runtime.prepare_home(self.home)
+        self.assertEqual(sorted(kyty.unlink_home(self.home)), ["kyty_emulator", "kyty_launcher", "plugins"])
         self.assertTrue((self.home / "lib" / "mine").is_file())
+        self.assertEqual((self.home / "qt.conf").read_text(), "mine")
+
+    def test_the_programs_follow_the_build_even_where_the_record_of_the_links_is_damaged(self):
+        self.runtime.prepare_home(self.home)
+        (self.home / kyty.LINK_RECORD).write_text("[")
+        self.runtime.activate(OLDER)
+        self.runtime.prepare_home(self.home)
+        for name in (kyty.LAUNCHER, kyty.EMULATOR):
+            self.assertTrue(os.path.samefile(self.home / name, self.root / OLDER / name))
 
     @_fakes.not_emulated
     def test_a_build_runs_on_through_its_links_and_is_then_kept(self):

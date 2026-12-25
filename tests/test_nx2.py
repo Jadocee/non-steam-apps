@@ -1,6 +1,7 @@
 import contextlib
 import io
 import os
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -243,6 +244,23 @@ class BuilderTests(unittest.TestCase):
         self.assertEqual(self.fake.calls("build-update-repo")[-1][1:3], ["--prune", "--prune-depth=1"])
         self.assertEqual(self.quietly(self.builder.rollback), first)
         self.assertEqual(self.builder.current(), first)
+
+    def test_the_build_installed_stays_for_a_rollback_whatever_came_before(self):
+        for self.branch in (COMMIT, NEWER):
+            self.quietly(self.builder.update)
+        self.quietly(self.builder.rollback)
+        self.branch = THIRD
+        with mock.patch.dict(os.environ, {"FAKE_FLATPAK_FAIL": "build-export"}), self.assertRaisesRegex(nx2.BuildError, "export failed"):
+            self.quietly(self.builder.update)
+        self.branch = NEWER
+        second = self.quietly(self.builder.update)
+        self.branch = THIRD
+        self.quietly(self.builder.update)
+        self.assertEqual(self.quietly(self.builder.rollback), second)
+        self.assertEqual(self.builder.current(), second)
+        shutil.rmtree(self.builder.repo)
+        third = self.quietly(self.builder.update)
+        self.assertEqual((third.commit, self.builder.current()), (THIRD, third))
 
     def test_a_damaged_record_of_the_builds_counts_as_none(self):
         build = self.quietly(self.builder.build, COMMIT)

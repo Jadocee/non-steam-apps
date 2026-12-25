@@ -87,7 +87,7 @@ def fetch(source: str, work: Path, etag: str = "") -> Tuple[Optional[Path], str]
         with tarfile.open(archive, "r:gz") as tar:
             tar.extractall(work, filter="data")
     except (tarfile.TarError, zlib.error, EOFError, OSError) as exc:
-        raise UpdateError(f"{source} could not be unpacked: {exc}") from exc
+        raise UpdateError(f"{source} could not be unpacked: {ui.reason(exc)}") from exc
     tree = next(Path(work).glob("*/install.sh"), None)
     if tree is None:
         raise UpdateError(f"{source} is not a NonSteamApps archive")
