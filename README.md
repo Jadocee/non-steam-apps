@@ -592,12 +592,12 @@ nonsteamapps launch APP [--steam-account ID] [--verbose] [-- ARGS]
 
 ```bash
 python3 -m unittest discover -s tests          # apps, Flatpak, Helium (with real signatures), Steam, layouts and command-line flows
-shellcheck -x -P SCRIPTDIR install.sh uninstall.sh src/bin/nonsteamapps tests/sandbox.sh tests/fakes/sudo tests/fakes/dolphin tests/fakes/passwd tests/fakes/faillock src/share/sandbox/xdg-open src/share/kytyps5/terminal src/share/bitwarden/desktop-proxy tests/containers/*.sh tests/containers/steamos/*.sh
+tests/containers/lint.sh                       # ShellCheck on every shell script, pyflakes on the Python
 tests/sandbox.sh                               # install.sh, launches through the links Steam runs, uninstall.sh
 tools/render-artwork.py [APP...]               # draw assets/artwork/<app> around assets/src/<app>/icon.svg, in a headless Chromium
 ```
 
-CI (`.github/workflows/ci.yml`) runs the unit tests, ShellCheck, a compile of the artwork tool and the sandbox for each pull request into `main`, and for nothing else: pushes to a branch run no checks until it has a pull request.
+CI (`.github/workflows/ci.yml`) runs the unit tests, ShellCheck, pyflakes and the sandbox for each pull request into `main`, and for nothing else: pushes to a branch run no checks until it has a pull request.
 
 | Path | Purpose |
 | --- | --- |
@@ -621,19 +621,20 @@ To add an app:
 
 | Service | What it checks |
 | --- | --- |
-| `unit` | The unit tests on Ubuntu 26.04's Python, 3.14, as CI runs them |
-| `lint` | ShellCheck, pyflakes and a compile of the artwork tool |
+| `unit` | The unit tests on Ubuntu 26.04's Python, 3.14, as CI runs them, but for those that need Chromium |
+| `lint` | ShellCheck and pyflakes |
 | `sandbox` | `tests/sandbox.sh` |
 | `steamos` | The unit tests and `tests/sandbox.sh` on SteamOS's own packages: its Python, GnuPG, D-Bus, Xvfb and Chromium |
-| `flathub` | Flathub still has every Flatpak NonSteamApps installs, under the ID and branch it installs |
+| `flathub` | Flathub still has every Flatpak NonSteamApps installs, under the ID and branch it installs, for just the processors it is offered on |
 | `artwork` | Every app's artwork draws, in a copy of the repository |
 | `keyring` | SteamOS's KDE Wallet still starts only in Desktop Mode, and its wallet still opens without a password, as [Protecting your data](#protecting-your-data) says |
 | `e2e` | A real install of LocalSend from Flathub with SteamOS's flatpak, a start in its sandbox, and its removal |
+| `frame` | The unit tests on the ARM64 packages the Steam Frame's SteamOS is built from, which take about half an hour through QEMU on another processor |
 
 ```bash
 docker compose run --rm steamos                # one service; the first run builds its image
 STEAMOS=3.10 docker compose run --rm steamos   # on another SteamOS release, here 3.10, in Beta
-docker compose up --abort-on-container-failure # every service but e2e, at once; a failure stops the rest
+docker compose up --abort-on-container-failure # every service but e2e and frame, at once; a failure stops the rest
 ```
 
 The SteamOS image is installed only from one SteamOS release's repositories, those Steam Machines and Steam Decks update from: 3.9, the current stable release, unless `STEAMOS` names another. It has no Steam, gamescope or Game Mode. `flathub` and `e2e` need the internet, and `e2e` needs about 2 GB for LocalSend and its runtime, which it downloads afresh each time.

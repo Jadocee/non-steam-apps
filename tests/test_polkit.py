@@ -27,13 +27,9 @@ class PolicyTests(unittest.TestCase):
 
 class LocalActionTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.folder = self.root / "etc" / "polkit-1" / "actions"
-        patcher = mock.patch.dict(os.environ, {polkit.VARIABLE: str(self.root)})
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.enterContext(mock.patch.dict(os.environ, {polkit.VARIABLE: str(self.root)}))
         self.action = _fakes.fake_polkit(POLICY)
 
     def test_the_action_goes_into_the_local_folder_through_sudo_and_comes_out_again(self):
@@ -82,7 +78,3 @@ class DesktopProxyTests(unittest.TestCase):
             self.assertEqual(result.stdout, b"\x05\x00\x00\x00hello")
             self.assertEqual(log.read_text().splitlines(), ["run", "--command=/app/Bitwarden/desktop_proxy", "com.bitwarden.desktop",
                                                             "chrome-extension://nngceckbapebfimnlniiiahkandclblb/"])
-
-
-if __name__ == "__main__":
-    unittest.main()

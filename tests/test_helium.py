@@ -23,8 +23,7 @@ def gpg(home, *args, **kwargs):
 @unittest.skipUnless(shutil.which("gpg") and shutil.which("gpgv"), "needs gpg and gpgv")
 class SignatureTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.dir = Path(self.tmp.name)
+        self.dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.keys = self.dir / "gnupg"
         self.keys.mkdir(mode=0o700)
         gpg(self.keys, "--quick-gen-key", "Test signer <signer@example.invalid>", "ed25519", "sign", "never")
@@ -37,7 +36,6 @@ class SignatureTests(unittest.TestCase):
 
     def tearDown(self):
         subprocess.run(["gpgconf", "--homedir", str(self.keys), "--kill", "all"], capture_output=True, check=False)
-        self.tmp.cleanup()
 
     def test_a_signed_archive_installs(self):
         self.assertEqual(self.runtime.flaw(self.archive, Build("0.0.0.1")), "")
@@ -69,15 +67,9 @@ class SignatureTests(unittest.TestCase):
 
 class RuntimeTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.dir = Path(self.tmp.name)
+        self.dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.runtime = Runtime(self.dir / "helium", self.dir / "missing.asc")
-        self.quiet = mock.patch("nonsteamapps.builds.ui")
-        self.quiet.start()
-
-    def tearDown(self):
-        self.quiet.stop()
-        self.tmp.cleanup()
+        self.enterContext(mock.patch("nonsteamapps.builds.ui"))
 
     def install(self, version):
         folder = self.dir / version
@@ -160,7 +152,3 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual(self.runtime.asset("0.23.2.1"), "helium-0.23.2.1-arm64_linux.tar.xz")
         self.assertTrue(self.runtime.valid("0.20.3.1"))
         self.assertFalse(self.runtime.valid("latest"))
-
-
-if __name__ == "__main__":
-    unittest.main()

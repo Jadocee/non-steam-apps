@@ -28,19 +28,14 @@ PLAIN = [
 
 class FlatpakTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         installed = {
             "rocks.shy.VacuumTube": {"version": "2.0.1", "installation": "user"},
             "im.riot.Riot": {"version": "", "installation": "system"},
         }
-        self.fake = _fakes.FakeFlatpak(Path(self.tmp.name), installed)
-        self.env = mock.patch.dict(os.environ, self.fake.env)
-        self.env.start()
+        self.fake = _fakes.FakeFlatpak(self.tmp, installed)
+        self.enterContext(mock.patch.dict(os.environ, self.fake.env))
         self.flatpak = Flatpak(self.fake.command)
-
-    def tearDown(self):
-        self.env.stop()
-        self.tmp.cleanup()
 
     def test_lists_installed_apps_with_their_installation(self):
         self.assertTrue(self.flatpak.available())
@@ -151,6 +146,7 @@ class FlatpakTests(unittest.TestCase):
                 self.flatpak.install("org.jellyfin.JellyfinDesktop")
         self.assertNotIn("install failed", "\n".join(_fakes.screen(terminal.getvalue())))
 
+    @_fakes.not_emulated
     def test_missing_command_is_reported(self):
         missing = Flatpak("/nonexistent/flatpak")
         self.assertFalse(missing.available())
@@ -160,7 +156,3 @@ class FlatpakTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"TERM": "xterm"}), contextlib.redirect_stderr(_fakes.Terminal()), ui.progress(1):
             with self.assertRaisesRegex(FlatpakError, "could not run /nonexistent/flatpak"):
                 missing.install("im.riot.Riot")
-
-
-if __name__ == "__main__":
-    unittest.main()

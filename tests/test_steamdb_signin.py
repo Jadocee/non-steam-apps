@@ -1,13 +1,13 @@
 import base64
+import time
 import unittest
 import urllib.parse
-from pathlib import Path
 
+import _fakes
 import _paths
 from nonsteamapps import artwork
-from test_artwork import chromium
 
-EXTENSION = Path(_paths.ROOT) / "src" / "share" / "extensions" / "steamdb"
+EXTENSION = _paths.ROOT / "src" / "share" / "extensions" / "steamdb"
 ACCOUNT = "76561197960265839"
 OTHER = "76561197960265840"
 STEAMDB = "https://steamdb.info/"
@@ -67,11 +67,14 @@ class Sites:
             return 200, "<!doctype html><title>Signed out</title>"
         return 200, self.steamdb
 
-    def _serve(self, quiet: float = 2.0) -> None:
-        while True:
-            event = self.browser.wait_for("Fetch.requestPaused", self.session, timeout=quiet)
+    def _serve(self, until) -> None:
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            event = self.browser.wait_for("Fetch.requestPaused", self.session, timeout=0.5)
             if event is None:
-                return
+                if until():
+                    return
+                continue
             params = event["params"]
             request = params["request"]
             reply = {"requestId": params["requestId"]}
@@ -86,11 +89,17 @@ class Sites:
                     reply.update(responseCode=200, responseHeaders=[{"name": "Content-Type", "value": "text/html; charset=utf-8"}],
                                  body=base64.b64encode(content.encode("utf-8")).decode("ascii"))
             self.browser.call("Fetch.fulfillRequest", reply, self.session)
+        raise AssertionError(f"the tab did not settle within 20 seconds, after {len(self.requests)} pages, the last ones {self.requests[-3:]}")
 
-    def visit(self, url: str) -> str:
-        """Open ``url``, serve every page the tab then asks for, and return the address it settles on."""
+    def visit(self, url: str, until=lambda: True) -> str:
+        """Open ``url``, serve it and every page the tab asks for after it until ``until()`` and half a second without another,
+        and return the address it settles on."""
+        served = len(self.requests)
         self.browser.evaluate(self.session, f"location.href = {url!r}; true")
-        self._serve()
+        self._serve(lambda: len(self.requests) > served and until())
+        return self.address()
+
+    def address(self) -> str:
         return self.browser.evaluate(self.session, "location.href")
 
     def asked(self, method: str, prefix: str) -> int:
@@ -104,21 +113,13 @@ class SteamDbSignInTests(unittest.TestCase):
     """SteamDB's sign-in extension in a real Chromium, against stand-ins for SteamDB and Steam; skipped where none starts."""
 
     def setUp(self):
-        program = chromium()
-        if program is None:
-            self.skipTest("no Chromium on this machine")
-        self.browser = artwork.Browser(program, timeout=30, extensions=[EXTENSION])
-        try:
-            self.browser.start()
-        except artwork.BrowserError as exc:
-            self.skipTest(f"Chromium did not start here: {exc}")
-        self.addCleanup(self.browser.close)
+        self.browser = self.enterContext(_fakes.Chromium(extensions=[EXTENSION]))
 
     def started(self, signed_in: bool) -> Sites:
         """A tab where Steam started SteamDB for ACCOUNT, as its link does, signed in or not."""
         sites = Sites(self.browser)
         sites.steamdb = SIGNED_IN if signed_in else SIGNED_OUT
-        self.assertEqual(sites.visit(f"{STEAMDB}#nonsteamapps={ACCOUNT}"), STEAMDB)
+        self.assertEqual(sites.visit(f"{STEAMDB}#nonsteamapps={ACCOUNT}", lambda: sites.address() == STEAMDB), STEAMDB)
         return sites
 
     def test_the_account_is_taken_from_the_address_which_is_then_cleaned_and_nothing_signs_in_before_the_first_time(self):
@@ -128,7 +129,7 @@ class SteamDbSignInTests(unittest.TestCase):
     def test_once_signed_in_it_signs_in_again_through_steam_for_its_own_account(self):
         self.started(signed_in=True)
         later = Sites(self.browser)
-        self.assertEqual(later.visit(STEAMDB), STEAMDB)
+        self.assertEqual(later.visit(STEAMDB, lambda: later.steamdb == SIGNED_IN), STEAMDB)
         self.assertEqual(later.made("GET", STEAMDB + "login/?page=faq"), 1)
         self.assertEqual(later.asked("POST", "https://steamcommunity.com/openid/login"), 1)
         self.assertEqual(later.asked("GET", STEAMDB + "login/?page=faq&openid.mode=id_res"), 1)
@@ -145,7 +146,7 @@ class SteamDbSignInTests(unittest.TestCase):
                 self.assertTrue(sites.visit(openid(realm, return_to)).startswith("https://steamcommunity.com/openid/login?"))
                 self.assertEqual(sites.asked("POST", "https://steamcommunity.com/"), 0)
         sites = Sites(self.browser)
-        self.assertEqual(sites.visit(openid()), STEAMDB)
+        self.assertEqual(sites.visit(openid(), lambda: sites.steamdb == SIGNED_IN), STEAMDB)
         self.assertEqual(sites.asked("POST", "https://steamcommunity.com/openid/login"), 1)
 
     def test_after_signing_out_on_steamdb_it_stays_signed_out(self):
@@ -159,10 +160,6 @@ class SteamDbSignInTests(unittest.TestCase):
         self.started(signed_in=True)
         later = Sites(self.browser)
         later.sign_in = STEAMDB
-        self.assertEqual(later.visit(STEAMDB), STEAMDB)
+        self.assertEqual(later.visit(STEAMDB, lambda: later.asked("GET", STEAMDB + "login/")), STEAMDB)
         self.assertEqual(later.asked("GET", STEAMDB + "login/"), 1)
         self.assertEqual(later.asked("POST", "https://steamcommunity.com/"), 0)
-
-
-if __name__ == "__main__":
-    unittest.main()

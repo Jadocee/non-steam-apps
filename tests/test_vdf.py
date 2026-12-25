@@ -1,7 +1,7 @@
 import struct
 import unittest
 
-import _paths  # noqa: F401
+import _paths
 from nonsteamapps import vdf
 
 
@@ -171,7 +171,3 @@ class PairsVdfTests(unittest.TestCase):
         for broken in ('"a" {', '"a" }', '"a"', '"a" { "b" }'):
             with self.subTest(broken=broken), self.assertRaises(vdf.VdfError):
                 vdf.loads_pairs(broken)
-
-
-if __name__ == "__main__":
-    unittest.main()

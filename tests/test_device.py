@@ -19,9 +19,7 @@ def tables(folder, vendor="Valve", board="", product=""):
 
 class DetectTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.folder = Path(self.tmp.name)
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
     def test_valves_boards_name_the_steam_machine_and_both_steam_decks(self):
         for board, name, deck, hdr in (("Fremont", "Steam Machine", False, True), ("Jupiter", "Steam Deck", True, False),
@@ -84,9 +82,8 @@ class DetectTests(unittest.TestCase):
 
 class TagTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.machine_id = Path(self.tmp.name) / "machine-id"
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.machine_id = self.tmp / "machine-id"
 
     def tag(self, content=None):
         if content is None:
@@ -110,7 +107,3 @@ class TagTests(unittest.TestCase):
             self.assertEqual(self.tag(""), device.device_tag("host:steamdeck"))
         with mock.patch("socket.gethostname", return_value="steammachine"):
             self.assertNotEqual(self.tag(), device.device_tag("host:steamdeck"))
-
-
-if __name__ == "__main__":
-    unittest.main()

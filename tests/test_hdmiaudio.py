@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import _paths  # noqa: F401
+import _paths
 from nonsteamapps import hdmiaudio
 
 TV = "monitor_present\t\t1\neld_valid\t\t1\nmonitor_name\t\tLG TV\nsad_count\t\t2\nsad0_coding_type\t[0x1] LPCM\nsad0_channels\t\t2\n" \
@@ -89,11 +89,10 @@ class PlanTests(unittest.TestCase):
 
 class SinkTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name) / "asound"
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = self.tmp / "asound"
         (self.root / "card1").mkdir(parents=True)
-        self.record = Path(self.tmp.name) / "state" / hdmiaudio.RECORD
+        self.record = self.tmp / "state" / hdmiaudio.RECORD
 
     def test_pactls_json_is_read(self):
         pactl = FakePactl(sink(), sink(channels=8, name="alsa_output.usb.analog-surround-71", card="2", index=60, formats=["pcm", "ac3-iec61937"]))
@@ -138,7 +137,3 @@ class SinkTests(unittest.TestCase):
         self.assertEqual((plan, line.endswith("so stereo")), (hdmiaudio.STEREO_PLAN, True))
         self.assertFalse(any(call[0] == "set-sink-formats" for call in pactl.calls + speakers.calls))
         self.assertFalse(self.record.exists())
-
-
-if __name__ == "__main__":
-    unittest.main()

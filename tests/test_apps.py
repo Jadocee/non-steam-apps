@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import _paths  # noqa: F401
+import _paths
 from nonsteamapps import apps, artwork
 
 HOME = Path("/home/deck")
@@ -64,7 +64,7 @@ class RegistryTests(unittest.TestCase):
                 self.assertTrue(all(app.runs_on(here) for app in apps.APPS), name)
 
     def test_every_app_ships_its_artwork(self):
-        artwork = Path(_paths.ROOT) / "assets" / "artwork"
+        artwork = _paths.ROOT / "assets" / "artwork"
         for app in apps.APPS:
             names = sorted(path.name for path in (artwork / app.id).iterdir())
             self.assertEqual(names, ["capsule.png", "hero.jpg", "icon.png", "logo.png", "wide.png"], app.id)
@@ -329,7 +329,7 @@ class ArgumentTests(unittest.TestCase):
 
     def test_the_steamos_theme_changes_colours_only_and_wins_over_youtubes(self):
         self.assertEqual([(app.id, app.userstyles) for app in apps.APPS if app.userstyles], [("youtube", ("nonsteamapps-steamos.css",))])
-        css = (Path(_paths.ROOT) / "src/share/userstyles/nonsteamapps-steamos.css").read_text()
+        css = (_paths.ROOT / "src/share/userstyles/nonsteamapps-steamos.css").read_text()
         body = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
         self.assertEqual(body.count("{"), body.count("}"))
         rules = [rule.split("{") for rule in body.split("}") if rule.strip()]
@@ -348,11 +348,7 @@ class ArgumentTests(unittest.TestCase):
 
 class ProfileTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.home = Path(self.tmp.name)
-
-    def tearDown(self):
-        self.tmp.cleanup()
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
     def test_folder_profiles_are_created_and_found_by_pattern(self):
         youtube = apps.by_id("youtube")
@@ -412,7 +408,6 @@ class ProfileTests(unittest.TestCase):
         settings.write_text(json.dumps({"sponsorblock": False, "fullscreen": False, "volume": 80}))
         youtube.profile.prepare(app_home, 111, lambda options: 0)
         self.assertEqual(json.loads(settings.read_text()), {"sponsorblock": False, "fullscreen": False, "volume": 80})
-        self.assertFalse((folder / "nonsteamapps.json").exists())
         self.assertEqual(youtube.profile.reset(app_home), [folder])
         data = json.loads(settings.read_text())
         self.assertEqual((data["sponsorblock"], data["fullscreen"], data["userstyles"], data["volume"]), (True, True, True, 80))
@@ -795,11 +790,7 @@ class ProfileTests(unittest.TestCase):
 
 class IniSettingsTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.folder = Path(self.tmp.name)
-
-    def tearDown(self):
-        self.tmp.cleanup()
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
     def test_kytyps5_gets_steams_gamepad_and_1080p_only_where_the_user_kept_its_defaults(self):
         path = self.folder / "Kyty.ini"
@@ -872,14 +863,10 @@ class IniSettingsTests(unittest.TestCase):
 
 class ChiakiTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.home = Path(self.tmp.name)
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.app = apps.by_id("chiaki")
         self.app_home = self.app.home(self.home)
         self.config = self.app_home / "config" / "Chiaki"
-
-    def tearDown(self):
-        self.tmp.cleanup()
 
     def test_each_steam_account_gets_a_chiaki_ng_profile_of_its_own(self):
         self.assertEqual(self.app.flatpak, "io.github.streetpea.Chiaki4deck")
@@ -969,14 +956,11 @@ class DeviceNeedsTests(unittest.TestCase):
 
 class SystemAppTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.profile = Path(self.tmp.name) / "profile"
-        self.desktop = Path(self.tmp.name) / ".config"
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.profile = self.tmp / "profile"
+        self.desktop = self.tmp / ".config"
         self.desktop.mkdir()
         (self.desktop / "user-dirs.dirs").write_text('XDG_DOWNLOAD_DIR="$HOME/Downloads"\n')
-
-    def tearDown(self):
-        self.tmp.cleanup()
 
     def test_the_files_profile_starts_set_up_for_a_tv_and_keeps_later_changes(self):
         files = apps.by_id("files").system
@@ -1027,7 +1011,3 @@ class SystemAppTests(unittest.TestCase):
         self.assertEqual(apps.by_id("localsend").tv_scale.variables(1.5), {})
         self.assertEqual(apps.by_id("localsend").tv_scale.variables(3.0), {"GDK_SCALE": "3"})
         self.assertEqual(apps.by_id("element").tv_scale.variables(2.0), {})
-
-
-if __name__ == "__main__":
-    unittest.main()

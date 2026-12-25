@@ -3,7 +3,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-import _paths  # noqa: F401
+import _paths
 from nonsteamapps import display
 
 
@@ -47,7 +47,3 @@ class ScaleTests(unittest.TestCase):
                     mock.patch("nonsteamapps.display.subprocess.run", side_effect=failure):
                 self.assertIsNone(display.window_size(1.5))
                 self.assertIsNone(display.screen_height())
-
-
-if __name__ == "__main__":
-    unittest.main()

@@ -8,7 +8,6 @@ from pathlib import Path
 from unittest import mock
 
 import _fakes
-import _paths  # noqa: F401
 from nonsteamapps import builds, kyty
 
 TAG = _fakes.KYTY_TAG
@@ -17,9 +16,8 @@ OLDER = "KytyPS5-2026-10-30-0123abc"
 
 class ReleaseTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.archive = _fakes.make_kyty_archive(Path(self.tmp.name))
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.archive = _fakes.make_kyty_archive(self.tmp)
 
     def test_the_newest_release_with_a_linux_build_is_chosen(self):
         windows_only = {"tag_name": "KytyPS5-2026-11-03-1111111", "assets": [{"name": "KytyPS5-2026-11-03-1111111-Windows-x64.zip"}]}
@@ -47,27 +45,25 @@ class ReleaseTests(unittest.TestCase):
     def test_an_archive_may_only_hold_files_folders_and_links_inside_it(self):
         for name, kind, target in (("lib/up", tarfile.SYMTYPE, "../../outside"), ("lib/abs", tarfile.SYMTYPE, "/etc/passwd"), ("pipe", tarfile.FIFOTYPE, "")):
             with self.subTest(name=name):
-                archive = Path(self.tmp.name) / f"{TAG}-Linux-x86_64.tar.gz"
+                archive = self.tmp / f"{TAG}-Linux-x86_64.tar.gz"
                 with tarfile.open(archive, "w:gz") as tar:
                     member = tarfile.TarInfo(name)
                     member.type, member.linkname = kind, target
                     tar.addfile(member)
                 with self.assertRaisesRegex(builds.BuildError, "could not unpack"):
-                    kyty.Runtime(Path(self.tmp.name) / "kytyps5").install(archive, verify=False)
+                    kyty.Runtime(self.tmp / "kytyps5").install(archive, verify=False)
 
     def test_a_damaged_archive_is_refused_even_unchecked(self):
         data = bytearray(self.archive.read_bytes())
         data[len(data) // 2] ^= 1
         self.archive.write_bytes(data)
         with self.assertRaises((builds.BuildError, OSError)):
-            kyty.Runtime(Path(self.tmp.name) / "kytyps5").install(self.archive, verify=False)
+            kyty.Runtime(self.tmp / "kytyps5").install(self.archive, verify=False)
 
 
 class RuntimeTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.dir = Path(self.tmp.name)
+        self.dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.runtime = kyty.Runtime(self.dir / "kytyps5")
         self.archives = {tag: _fakes.make_kyty_archive(self.dir / tag, tag) for tag in (TAG, OLDER)}
         self.releases = [_fakes.kyty_release(self.archives[TAG])]
@@ -76,8 +72,7 @@ class RuntimeTests(unittest.TestCase):
             mock.patch("nonsteamapps.builds.net.download", side_effect=self.download),
         ]
         for patch in patches:
-            patch.start()
-            self.addCleanup(patch.stop)
+            self.enterContext(patch)
         self.downloads = []
 
     def download(self, url, target, progress=None):
@@ -158,14 +153,13 @@ class RuntimeTests(unittest.TestCase):
 
 class HomeTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name) / "kytyps5"
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = self.tmp / "kytyps5"
         self.runtime = kyty.Runtime(self.root)
         for tag in (TAG, OLDER):
             _fakes.make_kyty_build(self.root / tag)
         self.runtime.activate(TAG)
-        self.home = Path(self.tmp.name) / "profiles" / "kytyps5" / "111"
+        self.home = self.tmp / "profiles" / "kytyps5" / "111"
 
     def test_an_accounts_folder_runs_the_current_build_and_keeps_its_own_data(self):
         launcher = self.runtime.prepare_home(self.home)
@@ -237,6 +231,7 @@ class HomeTests(unittest.TestCase):
         self.assertFalse((self.home / "lib").is_symlink())
         self.assertTrue((self.home / "lib" / "mine").is_file())
 
+    @_fakes.not_emulated
     def test_a_build_runs_on_through_its_links_and_is_then_kept(self):
         (self.root / OLDER / kyty.EMULATOR).unlink()
         _fakes.sleeper(self.root / OLDER / kyty.EMULATOR)
@@ -247,7 +242,3 @@ class HomeTests(unittest.TestCase):
         self.addCleanup(game.kill)
         self.assertTrue(self.runtime.in_use(OLDER))
         self.assertFalse(self.runtime.in_use(TAG))
-
-
-if __name__ == "__main__":
-    unittest.main()

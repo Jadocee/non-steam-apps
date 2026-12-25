@@ -7,7 +7,6 @@ from pathlib import Path
 from unittest import mock
 
 import _fakes
-import _paths  # noqa: F401
 from nonsteamapps import nx2, ui
 
 COMMIT = _fakes.NX2_COMMIT
@@ -57,11 +56,10 @@ class RefsTests(unittest.TestCase):
 
 class HostTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
     def write(self, name, text):
-        path = Path(self.tmp.name) / name
+        path = self.tmp / name
         path.write_text(text)
         return path
 
@@ -70,13 +68,13 @@ class HostTests(unittest.TestCase):
             with self.subTest(available=available, cpus=cpus):
                 meminfo = self.write("meminfo", f"MemTotal:       16000000 kB\nMemAvailable:   {available} kB\n")
                 self.assertEqual(nx2.jobs(cpus, meminfo), wanted)
-        self.assertEqual(nx2.jobs(12, Path(self.tmp.name) / "missing"), 4)
+        self.assertEqual(nx2.jobs(12, self.tmp / "missing"), 4)
 
     def test_x86_64_v3_only_on_a_processor_that_has_it(self):
         flags = "fpu sse4_2 avx avx2 bmi1 bmi2 f16c fma abm movbe xsave popcnt"
         self.assertEqual(nx2.compiler_flags(self.write("cpuinfo", f"processor\t: 0\nflags\t\t: {flags}\n")), "-march=x86-64-v3 -mtune=generic -pipe")
         self.assertEqual(nx2.compiler_flags(self.write("cpuinfo", f"flags\t\t: {flags.replace(' avx2', '')}\n")), "-pipe")
-        self.assertEqual(nx2.compiler_flags(Path(self.tmp.name) / "missing"), "-pipe")
+        self.assertEqual(nx2.compiler_flags(self.tmp / "missing"), "-pipe")
 
     def test_a_build_reads_as_its_commit_and_date(self):
         self.assertEqual(nx2.describe(nx2.Build(COMMIT, "2026-10-29T19:23:21-04:00")), "50fa86bb (2026-10-29)")
@@ -85,7 +83,7 @@ class HostTests(unittest.TestCase):
         self.assertEqual(nx2.describe(None), "not built")
 
     def test_edens_menu_entry_and_icons_take_the_flatpaks_name_and_its_file_types_go(self):
-        files = Path(self.tmp.name) / "files"
+        files = self.tmp / "files"
         for name, text in _fakes_eden_files().items():
             path = files / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -118,18 +116,16 @@ def _fakes_eden_files():
 
 class BuilderTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.fake = _fakes.FakeFlatpak(Path(self.tmp.name))
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.fake = _fakes.FakeFlatpak(self.tmp)
         self.branch = COMMIT
         for patch in (
             mock.patch.dict(os.environ, self.fake.env),
             mock.patch("nonsteamapps.nx2.remote_refs", side_effect=lambda repository, fetch=None: {"refs/heads/eden-nx2": self.branch}),
             mock.patch.multiple("nonsteamapps.nx2", BUILD_SPACE=0, SDK_SPACE=0),
         ):
-            patch.start()
-            self.addCleanup(patch.stop)
-        self.root = Path(self.tmp.name) / "eden-nx2"
+            self.enterContext(patch)
+        self.root = self.tmp / "eden-nx2"
         self.builder = nx2.Builder(self.root, self.fake.command)
 
     def quietly(self, action, *args):
@@ -268,7 +264,3 @@ class BuilderTests(unittest.TestCase):
         self.builder.remove()
         self.assertFalse(self.root.exists())
         self.assertEqual(self.fake.calls("remote-delete"), [["remote-delete", "--user", "--force", "nonsteamapps"]])
-
-
-if __name__ == "__main__":
-    unittest.main()

@@ -14,9 +14,7 @@ class InstallScriptTests(unittest.TestCase):
     """``install.sh`` as ``curl | bash`` runs it, alone in a folder, with stand-ins for the programs it asks about the system."""
 
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.dir = Path(tmp.name)
+        self.dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.program, self.downloads, self.stand_ins = (self.dir / name for name in ("program", "downloads", "stand-ins"))
         for folder in (self.downloads, self.stand_ins):
             folder.mkdir()
@@ -73,7 +71,3 @@ class InstallScriptTests(unittest.TestCase):
         missing = (self.dir / "missing.tar.gz").as_uri()
         status, lines = self.install(missing)
         self.assertEqual((status, lines[-1]), (1, f"error: could not download NonSteamApps from {missing}"), lines)
-
-
-if __name__ == "__main__":
-    unittest.main()

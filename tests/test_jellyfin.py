@@ -3,15 +3,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import _paths  # noqa: F401
+import _paths
 from nonsteamapps import hdmiaudio, jellyfin
 
 
 class SettingsTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.folder = Path(self.tmp.name)
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.conf = self.folder / jellyfin.SETTINGS
 
     def sections(self):
@@ -77,7 +75,3 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual((found["name"], found["idmatcher"]), ("NonSteamApps TV remote", "Keyboard.*"))
         self.assertEqual(found["mapping"], {"Red": "cycle_subtitles", "Green": "cycle_audio", "Yellow": "step_backward",
                                             "Blue": "step_forward", "Channel Up": "step_forward", "Channel Down": "step_backward"})
-
-
-if __name__ == "__main__":
-    unittest.main()

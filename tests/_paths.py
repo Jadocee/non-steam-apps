@@ -16,8 +16,7 @@ LIB = ROOT / "src" / "lib"
 FAKES = ROOT / "tests" / "fakes"
 ARM64 = ("steam-frame", "arm64-pc")
 
-if str(LIB) not in sys.path:
-    sys.path.insert(0, str(LIB))
+sys.path.insert(0, str(LIB))
 
 
 def as_device(name):
@@ -32,7 +31,7 @@ def as_device(name):
 
 os.environ.update(as_device("steam-machine"))
 
-from nonsteamapps import device  # noqa: E402
+from nonsteamapps import device
 
 device.current.cache_clear()
 device.current()

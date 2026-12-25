@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import _paths  # noqa: F401
+import _paths
 from nonsteamapps import steam, vdf
 
 ACCOUNT = 22202
@@ -82,12 +82,8 @@ class IdTests(unittest.TestCase):
 
 class DiscoveryTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.home = Path(self.tmp.name)
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.root = make_steam(self.home)
-
-    def tearDown(self):
-        self.tmp.cleanup()
 
     def test_finds_root_through_symlinks(self):
         self.assertEqual(steam.find_steam_root(home=self.home), self.root.resolve())
@@ -114,11 +110,8 @@ class DiscoveryTests(unittest.TestCase):
 
 class AccountTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.root = make_steam(Path(self.tmp.name))
-
-    def tearDown(self):
-        self.tmp.cleanup()
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = make_steam(self.tmp)
 
     def test_launch_account_prefers_the_shortcut_hint(self):
         self.assertEqual(steam.launch_account(self.root, str(OTHER)), OTHER)
@@ -163,14 +156,10 @@ class AccountTests(unittest.TestCase):
 
 class ShortcutTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.home = Path(self.tmp.name)
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.root = make_steam(self.home)
         self.artwork = make_artwork(self.home / "art")
         self.config = steam.config_dir(self.root, ACCOUNT)
-
-    def tearDown(self):
-        self.tmp.cleanup()
 
     def load_entries(self, account=ACCOUNT):
         data = (steam.config_dir(self.root, account) / "shortcuts.vdf").read_bytes()
@@ -419,7 +408,3 @@ class ShortcutTests(unittest.TestCase):
         (self.config / "shortcuts.vdf").write_bytes(b"\x00shortcuts\x00\x01broken")
         with self.assertRaises(steam.SteamError):
             self.add()
-
-
-if __name__ == "__main__":
-    unittest.main()

@@ -5,11 +5,10 @@ import unittest
 import zlib
 from pathlib import Path
 
+import _fakes
 import _paths
-from nonsteamapps import artwork
-from test_artwork import chromium
 
-THEME = Path(_paths.ROOT) / "src" / "share" / "userstyles" / "nonsteamapps-steamos.css"
+THEME = _paths.ROOT / "src" / "share" / "userstyles" / "nonsteamapps-steamos.css"
 YOUTUBE = """
 .AF89N, .fLo1Nd { background-color: #f1f1f1; }
 .LXFmc .AF89N, .LXFmc .fLo1Nd { background-color: #f03; }
@@ -81,25 +80,16 @@ def pixel(png: bytes) -> tuple:
 class SteamOsThemeTests(unittest.TestCase):
     """NonSteamApps' SteamOS theme on the player bar of YouTube's TV interface, in a real Chromium; skipped where none starts."""
 
-    def setUp(self):
-        program = chromium()
-        if program is None:
-            self.skipTest("no Chromium on this machine")
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.browser = artwork.Browser(program, timeout=30)
-        try:
-            self.browser.start()
-        except artwork.BrowserError as exc:
-            self.skipTest(f"Chromium did not start here: {exc}")
-        self.addCleanup(self.browser.close)
-        self.session = self.browser.page()
+    @classmethod
+    def setUpClass(cls):
+        cls.browser = cls.enterClassContext(_fakes.Chromium())
+        cls.session = cls.browser.page()
+        cls.page = Path(cls.enterClassContext(tempfile.TemporaryDirectory())) / "player.html"
 
     def draw(self, body: str, styles: str = "") -> None:
         """Load ``body`` with YouTube's styles, VacuumTube's ``styles`` and the theme, in that order."""
-        page = Path(self.tmp.name) / "player.html"
-        page.write_text(f"<!doctype html><style>{YOUTUBE}</style><style>{styles}</style><style>{THEME.read_text()}</style>{body}")
-        self.assertTrue(self.browser.load(self.session, page.as_uri(), 600, 200, transparent=False))
+        self.page.write_text(f"<!doctype html><style>{YOUTUBE}</style><style>{styles}</style><style>{THEME.read_text()}</style>{body}")
+        self.assertTrue(self.browser.load(self.session, self.page.as_uri(), 600, 200, transparent=False))
 
     def show(self, bars: str, seeking: bool = False, styles: str = "") -> None:
         """Draw ``bars`` in YouTube's player bar, in its style while seeking if ``seeking``, with VacuumTube's ``styles``."""
@@ -192,7 +182,3 @@ class SteamOsThemeTests(unittest.TestCase):
         self.show('<div idomkey="progress-bar" class="afTAdb v25Ekb"><div style="width: 100%; height: 10px">'
                   '<div class="fLo1Nd STXq3b" idomkey="current-chapter" style="width: 50%"></div></div></div>')
         self.assertBlue(self.colour(100, 5))
-
-
-if __name__ == "__main__":
-    unittest.main()

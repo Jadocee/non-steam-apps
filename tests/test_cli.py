@@ -58,23 +58,26 @@ sad2_channels		6
 """
 
 
+def setUpModule():
+    global RELEASES
+    folder = Path(unittest.enterModuleContext(tempfile.TemporaryDirectory()))
+    RELEASES = _fakes.make_helium_archive(folder), _fakes.make_kyty_archive(folder), _fakes.make_lichii_appimage(folder)
+
+
 class CliTestCase(unittest.TestCase):
     self_update = False
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.home = Path(self.tmp.name) / "home"
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.home = self.tmp / "home"
         self.home.mkdir()
         self.root = _fakes.make_steam(self.home)
         self.paths = _fakes.make_paths(self.home)
-        self.fake = _fakes.FakeFlatpak(Path(self.tmp.name), self.preinstalled())
+        self.fake = _fakes.FakeFlatpak(self.tmp, self.preinstalled())
         self.flatpak = cli.Flatpak(self.fake.command)
-        self.wall = _fakes.FakeFirewall(Path(self.tmp.name))
-        (Path(self.tmp.name) / "release").mkdir()
-        self.helium_archive = _fakes.make_helium_archive(Path(self.tmp.name) / "release")
-        self.kyty_archive = _fakes.make_kyty_archive(Path(self.tmp.name) / "release")
-        self.lichii_appimage = _fakes.make_lichii_appimage(Path(self.tmp.name) / "release")
-        self.steam_command = _fakes.FakeSteam(Path(self.tmp.name))
+        self.wall = _fakes.FakeFirewall(self.tmp)
+        self.helium_archive, self.kyty_archive, self.lichii_appimage = RELEASES
+        self.steam_command = _fakes.FakeSteam(self.tmp)
         patches = [
             mock.patch.dict(os.environ, {**_fakes.environment(self.home, self.fake, wall=self.wall), **self.steam_command.env}, clear=True),
             mock.patch("nonsteamapps.steamclient.command", return_value=self.steam_command.command),
@@ -98,9 +101,9 @@ class CliTestCase(unittest.TestCase):
         patches.append(mock.patch("nonsteamapps.nx2.remote_refs", side_effect=lambda repository, fetch=None: {"refs/heads/eden-nx2": self.branch}))
         patches.append(mock.patch.multiple("nonsteamapps.nx2", BUILD_SPACE=0, SDK_SPACE=0))
         patches.append(mock.patch("nonsteamapps.presence.Presence.send", return_value=True))
-        self.units = Path(self.tmp.name) / "units"
+        self.units = self.tmp / "units"
         patches.append(mock.patch("nonsteamapps.remote.UNIT_DIRS", (self.units,)))
-        self.system = Path(self.tmp.name) / "system"
+        self.system = self.tmp / "system"
         patches.append(mock.patch.multiple("nonsteamapps.cli", SYSTEM_FLATPAK=self.system / "flatpak", APPLICATION_DIRS=(self.system / "applications",),
                                            ICON_THEMES=(self.system / "icons" / "breeze", self.system / "icons" / "hicolor")))
         self.downloads = {}
@@ -114,11 +117,7 @@ class CliTestCase(unittest.TestCase):
         patches.append(mock.patch("nonsteamapps.hdmiaudio._pactl", self.pactl))
         patches.append(mock.patch("nonsteamapps.systemd.systemctl", side_effect=self.systemctl))
         for patch in patches:
-            patch.start()
-            self.addCleanup(patch.stop)
-
-    def tearDown(self):
-        self.tmp.cleanup()
+            self.enterContext(patch)
 
     def start_beside(self, jobs, first, last):
         """Run the helper's jobs here, where the tests see what each is asked."""
@@ -176,6 +175,13 @@ class CliTestCase(unittest.TestCase):
         options = ("--yes", "--no-auto-update", "--helium-archive", str(self.helium_archive), "--kytyps5-archive", str(self.kyty_archive),
                    "--lichii-archive", str(self.lichii_appimage), "--skip-verify")
         self.assertEqual(self.run_cli("install", *names, *options), 0, self.errors)
+
+    @contextlib.contextmanager
+    def game_mode(self, height=None, size=None):
+        """Game Mode on a screen of ``size``, or on one of which only the ``height`` can be read."""
+        screen = {"screen_size": lambda: size} if size else {"screen_height": lambda: height}
+        with mock.patch("nonsteamapps.steamclient.in_game_mode", return_value=True), mock.patch.multiple("nonsteamapps.display", **screen):
+            yield
 
     def entries(self, account):
         data = (steam.config_dir(self.root, account) / "shortcuts.vdf").read_bytes()
@@ -237,6 +243,8 @@ class InstallTests(CliTestCase):
         for account in (ALPHA, BETA):
             entries = self.entries(account)
             self.assertEqual(sorted(entries), sorted(app.name for app in apps.APPS))
+            self.assertEqual(sorted(collection.members(collection.storage_file(self.root, account), cli._collection_id())),
+                             sorted(steam.to_unsigned32(entry.get("appid")) for entry in entries.values()))
             for app in apps.APPS:
                 entry = entries[app.name]
                 self.assertEqual(entry.get("Exe"), f'"{self.paths.app_link(app.id)}"')
@@ -557,7 +565,7 @@ class LaunchTests(CliTestCase):
         self.assertEqual(len(self.fake.calls("run")), 1)
 
     def test_jellyfin_gets_tv_playback_the_sound_hdmi_offers_and_the_remotes_buttons_in_each_profile(self):
-        asound = Path(self.tmp.name) / "asound"
+        asound = self.tmp / "asound"
         (asound / "card1").mkdir(parents=True)
         (asound / "card1" / "eld#0.0").write_text(ELD_SOUNDBAR)
         sink = {"index": 52, "name": "alsa_output.pci-0000_03_00.1.hdmi-stereo", "sample_specification": "s32le 2ch 48000Hz",
@@ -628,8 +636,7 @@ class LaunchTests(CliTestCase):
 
     def test_in_game_mode_bitwarden_fills_the_screen_without_its_menu_bar(self):
         folder = self.home / f".var/app/com.bitwarden.desktop/config/Bitwarden-steam-{ALPHA}"
-        with mock.patch("nonsteamapps.steamclient.in_game_mode", return_value=True), \
-                mock.patch("nonsteamapps.display.screen_height", return_value=1080), \
+        with self.game_mode(1080), \
                 mock.patch("nonsteamapps.x11.watch") as watch, \
                 mock.patch("nonsteamapps.appmenu.stand_in", side_effect=lambda app, ready: os.write(ready, b"1")) as menu:
             argv, _ = self.launch("bitwarden", "--steam-account", str(ALPHA))
@@ -671,8 +678,7 @@ class LaunchTests(CliTestCase):
         self.assertEqual(argv[3:], ["--fullscreen", f"--portable={folder}"])
         self.assertNotIn("unlock_resolution", json.loads(settings.read_text()))
         for height, scale in ((1080, []), (1440, ["--force-device-scale-factor=1.25"]), (2160, ["--force-device-scale-factor=2"])):
-            with mock.patch("nonsteamapps.steamclient.in_game_mode", return_value=True), \
-                    mock.patch("nonsteamapps.display.screen_height", return_value=height):
+            with self.game_mode(height):
                 argv, _ = self.launch("youtube", "--steam-account", str(ALPHA))
             self.assertEqual(argv[3:], ["--fullscreen", f"--portable={folder}", *scale])
             self.assertEqual(json.loads(settings.read_text()).get("unlock_resolution"), True if scale else None)
@@ -681,8 +687,7 @@ class LaunchTests(CliTestCase):
         self.assertFalse(json.loads(settings.read_text())["unlock_resolution"])
 
     def test_signal_starts_through_env_with_the_accounts_folder(self):
-        with mock.patch("nonsteamapps.steamclient.in_game_mode", return_value=True), \
-                mock.patch("nonsteamapps.display.screen_height", return_value=1080):
+        with self.game_mode(1080):
             argv, redirect = self.launch("signal", "--steam-account", str(BETA))
         folder = self.home / f".var/app/org.signal.Signal/config/Signal-steam-{BETA}"
         self.assertEqual(
@@ -700,8 +705,7 @@ class LaunchTests(CliTestCase):
         self.assertEqual(argv, [self.fake.command, "run", "org.signal.Signal", "--enable-spatial-navigation"])
 
     def test_discord_starts_its_script_with_the_accounts_folder_and_quits_when_its_window_closes(self):
-        with mock.patch("nonsteamapps.steamclient.in_game_mode", return_value=True), \
-                mock.patch("nonsteamapps.display.screen_height", return_value=2160):
+        with self.game_mode(2160):
             argv, _ = self.launch("discord", "--steam-account", str(ALPHA))
         folder = self.home / f".var/app/com.discordapp.Discord/config/Discord-steam-{ALPHA}"
         self.assertEqual(argv, [
@@ -719,8 +723,7 @@ class LaunchTests(CliTestCase):
         self.assertEqual(argv, [self.fake.command, "run", "--command=env", "org.videolan.VLC", f"XDG_CONFIG_HOME={folder}", "vlc", *tv])
         self.assertTrue(folder.is_dir())
         x11.watch.assert_not_called()
-        with mock.patch("nonsteamapps.steamclient.in_game_mode", return_value=True), \
-                mock.patch("nonsteamapps.display.screen_height", return_value=1080):
+        with self.game_mode(1080):
             argv, _ = self.launch("vlc", "--steam-account", str(ALPHA))
         self.assertEqual(argv[2:5], ["--command=env", "--env=QT_SCALE_FACTOR=1.5", "org.videolan.VLC"])
         x11.watch.assert_called_once_with(("vlc", "org.videolan.VLC"), mock.ANY)
@@ -728,8 +731,7 @@ class LaunchTests(CliTestCase):
     def test_bottles_starts_dark_full_screen_and_on_x11_in_game_mode(self):
         argv, _ = self.launch("bottles", "--steam-account", str(ALPHA))
         self.assertEqual(argv, [self.fake.command, "run", "com.usebottles.bottles"])
-        with mock.patch("nonsteamapps.steamclient.in_game_mode", return_value=True), \
-                mock.patch("nonsteamapps.display.screen_height", return_value=2160):
+        with self.game_mode(2160):
             argv, _ = self.launch("bottles", "--steam-account", str(ALPHA))
         self.assertEqual(argv, [
             self.fake.command, "run", "--env=GDK_SCALE=3", "--env=GDK_BACKEND=x11", "--env=ADW_DEBUG_COLOR_SCHEME=prefer-dark", "com.usebottles.bottles",
@@ -740,16 +742,14 @@ class LaunchTests(CliTestCase):
     def test_jellyfin_and_localsend_are_scaled_for_a_tv_in_game_mode(self):
         self.launch("jellyfin", "--steam-account", str(ALPHA))
         for height, jellyfin, localsend in ((2160, "--scale-factor=3", ["--env=GDK_SCALE=3"]), (1080, "--scale-factor=1.5", [])):
-            with mock.patch("nonsteamapps.steamclient.in_game_mode", return_value=True), \
-                    mock.patch("nonsteamapps.display.screen_height", return_value=height):
+            with self.game_mode(height):
                 argv, _ = self.launch("jellyfin", "--steam-account", str(ALPHA))
                 self.assertEqual(argv[3:], ["--tv", "--fullscreen", f"--profile=steam-{ALPHA}", jellyfin])
                 argv, _ = self.launch("localsend", "--steam-account", str(ALPHA))
                 self.assertEqual(argv, [self.fake.command, "run", *localsend, "org.localsend.localsend_app"])
 
     def test_in_game_mode_the_tv_remotes_keys_are_followed_while_an_app_runs_where_cecd_reads_them(self):
-        with mock.patch("nonsteamapps.steamclient.in_game_mode", return_value=True), \
-                mock.patch("nonsteamapps.display.screen_height", return_value=1080):
+        with self.game_mode(1080):
             self.launch("localsend", "--steam-account", str(ALPHA))
             cecwatch.follow.assert_not_called()
             self.units.mkdir()
@@ -767,8 +767,7 @@ class LaunchTests(CliTestCase):
             self.paths.settings.write_text("")
         self.units.mkdir()
         (self.units / remote.CECD_UNIT).write_text("[Unit]\n")
-        with mock.patch("nonsteamapps.steamclient.in_game_mode", return_value=True), \
-                mock.patch("nonsteamapps.display.screen_height", return_value=1080):
+        with self.game_mode(1080):
             for app_id in ("youtube", "localsend"):
                 self.launch(app_id, "--steam-account", str(ALPHA))
             _fakes.set_setting(self.paths.settings, cecwatch.SETTING, "localsend")
@@ -783,8 +782,7 @@ class LaunchTests(CliTestCase):
         self.paths.settings.parent.mkdir(parents=True, exist_ok=True)
         if not self.paths.settings.exists():
             self.paths.settings.write_text("")
-        with mock.patch("nonsteamapps.steamclient.in_game_mode", return_value=True), \
-                mock.patch("nonsteamapps.display.screen_height", return_value=1080):
+        with self.game_mode(1080):
             self.launch("youtube", "--steam-account", str(ALPHA))
             sleepwatch.follow.assert_called_once()
             self.assertEqual(sleepwatch.follow.call_args.args[:4], (None, os.getpid(), "rocks.shy.VacuumTube", "VacuumTube"))
@@ -808,8 +806,7 @@ class LaunchTests(CliTestCase):
         self.assertEqual(argv, [self.fake.command, "run", "org.prismlauncher.PrismLauncher", f"--dir={folder}"])
         self.assertTrue((folder / "prismlauncher.cfg").is_file())
         self.assertTrue((folder / "assets").is_symlink())
-        with mock.patch("nonsteamapps.steamclient.in_game_mode", return_value=True), \
-                mock.patch("nonsteamapps.display.screen_size", return_value=(3840, 2160)):
+        with self.game_mode(size=(3840, 2160)):
             argv, _ = self.launch("prism", "--steam-account", str(ALPHA))
         self.assertEqual(argv, [
             self.fake.command, "run", "--env=QT_SCALE_FACTOR=3", "--env=QT_QPA_PLATFORM=xcb", "org.prismlauncher.PrismLauncher", f"--dir={folder}",
@@ -826,8 +823,7 @@ class LaunchTests(CliTestCase):
         self.assertIn(f"Paths\\gamedirs\\4\\path={games}\nPaths\\gamedirs\\4\\deep_scan=true\nPaths\\gamedirs\\size=4\n", settings)
         self.assertTrue(games.is_dir())
         self.assertEqual((folder / "user/keys").resolve(), (self.home / ".var/app/dev.eden_emu.eden/data/eden/keys").resolve())
-        with mock.patch("nonsteamapps.steamclient.in_game_mode", return_value=True), \
-                mock.patch("nonsteamapps.display.screen_size", return_value=(3840, 2160)):
+        with self.game_mode(size=(3840, 2160)):
             argv, _ = self.launch("eden", "--steam-account", str(ALPHA))
         self.assertEqual(argv, [
             self.fake.command, "run", f"--cwd={folder}", f"--filesystem={games}:ro", "--env=QT_SCALE_FACTOR=3", *x11,
@@ -893,7 +889,7 @@ class LaunchTests(CliTestCase):
         self.assertEqual(sorted(path.name for path in eden.iterdir()), ["prod.keys"])
 
     def test_the_proton_tools_start_with_a_tv_set_up_and_reach_every_steam_library(self):
-        library = Path(self.tmp.name) / "SD Card"
+        library = self.tmp / "SD Card"
         library.mkdir()
         (self.root / "steamapps").mkdir()
         (self.root / "steamapps/libraryfolders.vdf").write_text(
@@ -906,8 +902,7 @@ class LaunchTests(CliTestCase):
         config_ini = self.home / ".var/app/net.davidotek.pupgui2/config/pupgui/config.ini"
         self.assertEqual(config_ini.read_text(), "[pupgui2]\ntheme=steam\n")
         config_ini.write_text("[pupgui2]\ntheme = light\n\n[pupgui]\ninstalldir = /home/deck/.steam/root/compatibilitytools.d/\n")
-        with mock.patch("nonsteamapps.steamclient.in_game_mode", return_value=True), \
-                mock.patch("nonsteamapps.display.screen_height", return_value=1080), \
+        with self.game_mode(1080), \
                 mock.patch.dict(os.environ, {"STEAM_COMPAT_DATA_PATH": "/somewhere/compatdata/1245620"}):
             argv, _ = self.launch("protonup", "--steam-account", str(ALPHA))
             self.assertEqual(argv[2:5], ["--env=QT_SCALE_FACTOR=1.5", "--env=PUPGUI2_DISABLE_GAMEPAD=1", "--env=QT_QPA_PLATFORM=xcb"])
@@ -929,8 +924,7 @@ class LaunchTests(CliTestCase):
         self.assertIn("Installing Winetricks from Flathub (org.winehq.Wine//stable)", self.errors)
         argv, _ = self.launch("winetricks", "--steam-account", str(ALPHA))
         self.assertEqual(argv, [self.fake.command, "run", "--command=winetricks", "org.winehq.Wine"])
-        with mock.patch("nonsteamapps.steamclient.in_game_mode", return_value=True), \
-                mock.patch("nonsteamapps.display.screen_height", return_value=2160):
+        with self.game_mode(2160):
             argv, _ = self.launch("winetricks", "--steam-account", str(ALPHA))
         self.assertEqual(argv, [self.fake.command, "run", "--command=winetricks", "--env=GDK_SCALE=3", "--env=GDK_BACKEND=x11", "org.winehq.Wine"])
         self.assertEqual(self.run_cli("remove", "winetricks", "--yes"), 0, self.errors)
@@ -987,7 +981,7 @@ class CollectionCase(CliTestCase):
 class CollectionTests(CollectionCase):
 
     def test_every_app_goes_in_this_devices_own_collection_in_every_account(self):
-        self.install()
+        self.install("youtube", "jellyfin", "localsend")
         label = f"NonSteamApps ({device.current().name})"
         self.assertEqual(cli._collection_id(), f"nonsteamapps-{device.device_tag('5ca1ab1e0ddba11d0e5f00d5ca1ab1e0')}")
         for account in (ALPHA, BETA):
@@ -1010,10 +1004,10 @@ class CollectionTests(CollectionCase):
     def test_the_setting_names_the_collection_or_turns_it_off(self):
         self.install("youtube")
         _fakes.set_setting(self.paths.settings, cli.COLLECTION, "Living room")
-        self.install()
+        self.install("youtube")
         self.assertEqual(json.loads(self.stored(ALPHA)["value"])["name"], f"Living room ({device.current().name})")
         _fakes.set_setting(self.paths.settings, cli.COLLECTION, "")
-        self.install()
+        self.install("youtube")
         self.assertEqual(collection.members(self.storage(ALPHA), cli._collection_id()), [])
 
     def test_an_account_steam_has_not_set_up_is_reported(self):
@@ -1100,7 +1094,7 @@ class FirewallTests(CliTestCase):
         self.assertIn("Opened port 53317 (TCP and UDP) in the firewall for LocalSend", self.errors)
         self.assertEqual(config.Record.load(self.paths.record).opened_ports("localsend"), {"public": ["53317/tcp", "53317/udp"]})
         changes = len(self.wall.changes())
-        self.install()
+        self.install("localsend")
         self.assertEqual(len(self.wall.changes()), changes)
         self.assertEqual(self.run_cli("doctor"), 0, self.errors)
         self.assertIn("firewalld running; LocalSend's port 53317 (TCP and UDP) open", self.output)
@@ -1238,7 +1232,7 @@ class BitwardenLinkTests(CliTestCase):
 
     def test_a_lockout_after_wrong_passwords_leaves_the_action_out_until_it_ends(self):
         now = datetime.datetime.now().replace(microsecond=0)
-        record = Path(self.tmp.name) / "faillock"
+        record = self.tmp / "faillock"
         record.write_text("".join(f"{now - datetime.timedelta(minutes=ago):%Y-%m-%d %H:%M:%S} TTY   /dev/pts/0   V\n" for ago in (3, 2, 1)))
         with mock.patch.dict(os.environ, {"FAKE_FAILLOCK_RECORD": str(record)}):
             self.install("bitwarden")
@@ -1603,9 +1597,9 @@ class SteamPlayTests(CliTestCase):
         self.assertIn("cecd types the TV remote's keys itself again, as REMOTE_KEYBOARD=off asks", self.errors)
 
     def test_the_remote_log_shows_and_keeps_cecds_lines_and_the_keyboards(self):
-        bin_dir = Path(self.tmp.name) / "bin"
+        bin_dir = self.tmp / "bin"
         bin_dir.mkdir()
-        arguments = Path(self.tmp.name) / "journalctl.args"
+        arguments = self.tmp / "journalctl.args"
         line = "Nov 30 21:30:00.000123 steamdeck nonsteamapps[42]: TV pressed up (44 01), 3 ms on the way: typed key 103"
         (bin_dir / "journalctl").write_text(f'''#!/bin/sh
 printf "%s\\n" "$@" > "{arguments}"
@@ -1647,12 +1641,10 @@ echo "{line}"
 class FilesTests(CliTestCase):
     def setUp(self):
         super().setUp()
-        self.bin = Path(self.tmp.name) / "bin"
+        self.bin = self.tmp / "bin"
         self.bin.mkdir()
         (self.bin / "dolphin").symlink_to(_fakes.FAKES / "dolphin")
-        patch = mock.patch.dict(os.environ, {"PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}"})
-        patch.start()
-        self.addCleanup(patch.stop)
+        self.enterContext(mock.patch.dict(os.environ, {"PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}"}))
         self.profile = self.paths.profile("files", None)
 
     def launch_files(self, game_mode=False, height=2160):
@@ -1690,8 +1682,7 @@ class FilesTests(CliTestCase):
 
     def test_in_game_mode_files_opens_as_large_as_the_screen(self):
         self.install("files")
-        with mock.patch("nonsteamapps.steamclient.in_game_mode", return_value=True), \
-                mock.patch("nonsteamapps.display.screen_size", return_value=(1920, 1080)), mock.patch.dict(os.environ):
+        with self.game_mode(size=(1920, 1080)), mock.patch.dict(os.environ):
             argv, _ = self.launch("files", "--steam-account", str(ALPHA))
         self.assertEqual(argv[1:], ["--new-window", "-qwindowgeometry", "1280x720+0+0"])
         argv, _ = self.launch_files()
@@ -1832,10 +1823,16 @@ class HeliumAppTests(CliTestCase):
         self.assertEqual(self.run_cli("remove", "protoncalendar", "--purge", "--yes"), 0, self.errors)
         self.assertFalse(shared.exists())
 
-    def test_helium_joins_desktop_modes_menu_and_taskbar_and_leaves_them_when_removed(self):
+    def taskbar(self, pinned=None):
+        """The layout of a Plasma panel with a taskbar, to which ``pinned`` is pinned, if given."""
         layout = self.paths.plasma_layout
         layout.parent.mkdir(parents=True, exist_ok=True)
-        layout.write_text("[Containments][1]\nplugin=org.kde.panel\n\n[Containments][1][Applets][2]\nplugin=org.kde.plasma.icontasks\n")
+        launchers = f"\n[Containments][1][Applets][2][Configuration][General]\nlaunchers={pinned}\n" if pinned else ""
+        layout.write_text(f"[Containments][1]\nplugin=org.kde.panel\n\n[Containments][1][Applets][2]\nplugin=org.kde.plasma.icontasks\n{launchers}")
+        return layout
+
+    def test_helium_joins_desktop_modes_menu_and_taskbar_and_leaves_them_when_removed(self):
+        layout = self.taskbar()
         self.install("helium")
         entry = self.paths.desktop_entry("helium")
         self.assertEqual(entry, self.home / ".local/share/applications/nonsteamapps-helium.desktop")
@@ -1866,9 +1863,7 @@ class HeliumAppTests(CliTestCase):
         self.assertFalse(entry.exists())
 
     def test_konsole_is_pinned_to_the_taskbar_once_and_an_uninstall_takes_it_off(self):
-        layout, konsole = self.paths.plasma_layout, "applications:org.kde.konsole.desktop"
-        layout.parent.mkdir(parents=True, exist_ok=True)
-        layout.write_text("[Containments][1]\nplugin=org.kde.panel\n\n[Containments][1][Applets][2]\nplugin=org.kde.plasma.icontasks\n")
+        layout, konsole = self.taskbar(), "applications:org.kde.konsole.desktop"
         self.install("localsend")
         self.assertNotIn(konsole, layout.read_text())
         self.konsole_installed()
@@ -1887,10 +1882,8 @@ class HeliumAppTests(CliTestCase):
         (self.system / "applications" / "org.kde.konsole.desktop").write_text("[Desktop Entry]\nName=Konsole\n")
 
     def test_a_konsole_already_on_the_taskbar_stays_there_at_uninstall(self):
-        layout, konsole = self.paths.plasma_layout, "applications:org.kde.konsole.desktop"
-        layout.parent.mkdir(parents=True, exist_ok=True)
-        layout.write_text("[Containments][1]\nplugin=org.kde.panel\n\n[Containments][1][Applets][2]\nplugin=org.kde.plasma.icontasks\n"
-                          f"\n[Containments][1][Applets][2][Configuration][General]\nlaunchers={konsole}\n")
+        konsole = "applications:org.kde.konsole.desktop"
+        layout = self.taskbar(konsole)
         self.konsole_installed()
         self.install("localsend")
         self.assertNotIn("Pinned Konsole", self.errors)
@@ -1899,9 +1892,7 @@ class HeliumAppTests(CliTestCase):
         self.assertIn(f"launchers={konsole}\n", layout.read_text())
 
     def test_konsole_taken_off_the_taskbar_stays_off(self):
-        layout, konsole = self.paths.plasma_layout, "applications:org.kde.konsole.desktop"
-        layout.parent.mkdir(parents=True, exist_ok=True)
-        layout.write_text("[Containments][1]\nplugin=org.kde.panel\n\n[Containments][1][Applets][2]\nplugin=org.kde.plasma.icontasks\n")
+        layout, konsole = self.taskbar(), "applications:org.kde.konsole.desktop"
         self.konsole_installed()
         self.install("localsend")
         self.assertIn("Pinned Konsole to Desktop Mode's taskbar", self.errors)
@@ -1916,16 +1907,14 @@ class HeliumAppTests(CliTestCase):
         self.konsole_installed()
         self.install("localsend")
         self.assertIn("Konsole could not be pinned to Desktop Mode's taskbar yet; the next install or update tries again", self.errors)
-        layout = self.paths.plasma_layout
-        layout.parent.mkdir(parents=True, exist_ok=True)
-        layout.write_text("[Containments][1]\nplugin=org.kde.panel\n\n[Containments][1][Applets][2]\nplugin=org.kde.plasma.icontasks\n")
+        layout = self.taskbar()
         with mock.patch.object(helium.Runtime, "update", return_value=None):
             self.assertEqual(self.run_cli("update"), 0, self.errors)
         self.assertIn("Pinned Konsole to Desktop Mode's taskbar", self.errors)
         self.assertIn("applications:org.kde.konsole.desktop", layout.read_text())
 
     def test_without_heliums_own_entry_desktop_mode_still_starts_helium_itself(self):
-        bare = Path(self.tmp.name) / "bare"
+        bare = self.tmp / "bare"
         bare.mkdir()
         self.helium_archive = _fakes.make_helium_archive(bare, own_entry=False)
         self.install("helium")
@@ -1935,9 +1924,7 @@ class HeliumAppTests(CliTestCase):
             self.assertIn(line + "\n", text)
 
     def test_update_rewrites_an_earlier_entry_but_brings_back_none_the_user_removed(self):
-        layout = self.paths.plasma_layout
-        layout.parent.mkdir(parents=True, exist_ok=True)
-        layout.write_text("[Containments][1]\nplugin=org.kde.panel\n\n[Containments][1][Applets][2]\nplugin=org.kde.plasma.icontasks\n")
+        layout = self.taskbar()
         self.install("helium")
         entry = self.paths.desktop_entry("helium")
         current = entry.read_text()
@@ -2027,8 +2014,7 @@ class HeliumAppTests(CliTestCase):
 
     def test_in_game_mode_the_browser_window_fills_the_screen_and_keeps_its_tabs(self):
         self.install("helium", "netflix")
-        with mock.patch("nonsteamapps.steamclient.in_game_mode", return_value=True), \
-                mock.patch("nonsteamapps.display.screen_size", return_value=(1920, 1080)), \
+        with self.game_mode(size=(1920, 1080)), \
                 mock.patch("nonsteamapps.x11.watch") as watch:
             argv, _ = self.launch("helium", "--steam-account", str(ALPHA))
             watch.assert_called_once_with(("nonsteamapps-helium",), os.getpid())
@@ -2073,8 +2059,7 @@ class HeliumAppTests(CliTestCase):
         self.install("element", "vlc", "youtube", "jellyfin", "protontricks", "localsend")
 
         def started(name, size, app_id):
-            with _paths.on_device(name), mock.patch("nonsteamapps.steamclient.in_game_mode", return_value=True), \
-                    mock.patch("nonsteamapps.display.screen_size", return_value=size):
+            with _paths.on_device(name), self.game_mode(size=size):
                 argv, _ = self.launch(app_id, "--steam-account", str(ALPHA))
             return argv
 
@@ -2124,8 +2109,7 @@ class HeliumAppTests(CliTestCase):
 
     def test_game_mode_scales_the_pages_for_the_tv(self):
         self.install("hbomax")
-        with mock.patch("nonsteamapps.steamclient.in_game_mode", return_value=True), \
-                mock.patch("nonsteamapps.display.screen_height", return_value=2160):
+        with self.game_mode(2160):
             argv, _ = self.launch("hbomax", "--steam-account", str(ALPHA))
         self.assertIn("--force-device-scale-factor=3", argv)
         self.assertIn("--ozone-platform=x11", argv)
@@ -2154,7 +2138,7 @@ class HeliumAppTests(CliTestCase):
             self.assertEqual(self.run_cli("update"), 0, self.errors)
         self.assertIn("Updated Helium to 0.0.0.2", self.errors)
         self.assertEqual(self.run_cli("rollback"), 1)
-        newer = Path(self.tmp.name) / "newer"
+        newer = self.tmp / "newer"
         newer.mkdir()
         self.assertEqual(self.run_cli("install", "helium", "--yes", "--no-auto-update",
                                       "--helium-archive", str(_fakes.make_helium_archive(newer, "0.0.0.2")), "--skip-verify"), 0, self.errors)
@@ -2255,7 +2239,7 @@ class KytyTests(CliTestCase):
     def test_kytyps5_updates_only_when_asked_and_rolls_back(self):
         self.install("kytyps5")
         newer = "KytyPS5-2026-11-05-5555555"
-        archive = _fakes.make_kyty_archive(Path(self.tmp.name) / "newer", newer)
+        archive = _fakes.make_kyty_archive(self.tmp / "newer", newer)
         releases = json.dumps([_fakes.kyty_release(archive, newer, "2026-11-05T08:00:00Z")])
         with mock.patch("nonsteamapps.builds.net.fetch_text", return_value=releases), \
                 mock.patch("nonsteamapps.builds.net.download", side_effect=lambda url, target, progress=None: shutil.copyfile(archive, target)):
@@ -2369,7 +2353,7 @@ class LichiiTests(CliTestCase):
     def test_lichii_updates_only_when_asked_and_rolls_back(self):
         self.install("lichii")
         installed = launch._lichii(self.paths).current()
-        newer = _fakes.make_lichii_appimage(Path(self.tmp.name) / "newer")
+        newer = _fakes.make_lichii_appimage(self.tmp / "newer")
         releases = json.dumps([_fakes.lichii_release(newer, "build-84")])
         with mock.patch("nonsteamapps.builds.net.fetch_text", return_value=releases), \
                 mock.patch("nonsteamapps.builds.net.download", side_effect=lambda url, target, progress=None: shutil.copyfile(newer, target)):
@@ -2457,7 +2441,7 @@ class ArtworkTests(CliTestCase):
     def test_an_update_draws_again_only_once_an_icon_changes(self):
         icon = self.flatpak_icon("rocks.shy.VacuumTube", self.PNG + b"one")
         self.install("youtube", "helium")
-        log = Path(self.tmp.name) / "devtools.log"
+        log = self.tmp / "devtools.log"
         with mock.patch.dict(os.environ, {"FAKE_DEVTOOLS_LOG": str(log)}):
             self.assertEqual(self.run_cli("update"), 0, self.errors)
             self.assertNotIn("captureScreenshot", log.read_text() if log.exists() else "")
@@ -2483,7 +2467,7 @@ class ArtworkTests(CliTestCase):
     def test_lichii_gets_its_projects_own_library_artwork_for_the_release_installed(self):
         self.install("lichii", "helium")
         self.assertEqual(self.grid("lichii").read_bytes(), (self.paths.artwork("lichii") / "capsule.png").read_bytes())
-        newer = _fakes.make_lichii_appimage(Path(self.tmp.name) / "newer")
+        newer = _fakes.make_lichii_appimage(self.tmp / "newer")
         releases = json.dumps([_fakes.lichii_release(newer, "build-84")])
         base = "https://raw.githubusercontent.com/zortos293/Lichii/build-84/dist/branding"
         art = {"icon": self.PNG + b"icon", "capsule": self.PNG + b"capsule", "wide": self.PNG + b"square", "logo": self.PNG + b"wordmark"}
@@ -2805,7 +2789,7 @@ class SelfUpdateTests(CliTestCase):
     self_update = True
 
     def make_source(self, script):
-        source = Path(self.tmp.name) / "source"
+        source = self.tmp / "source"
         source.mkdir()
         (source / "install.sh").write_text(script)
         selfupdate.remember(self.paths, {selfupdate.SOURCE_VARIABLE: str(source)})
@@ -2813,7 +2797,7 @@ class SelfUpdateTests(CliTestCase):
 
     def test_update_copies_nonsteamapps_from_its_source_and_hands_over_to_the_new_version(self):
         self.install("localsend")
-        marker = Path(self.tmp.name) / "copied"
+        marker = self.tmp / "copied"
         self.make_source(f'#!/bin/bash\necho "$NONSTEAMAPPS_COPY_ONLY $NONSTEAMAPPS_HOME" > "{marker}"\n')
         with mock.patch("nonsteamapps.launch.os.execv", side_effect=fake_exec), mock.patch.dict(os.environ):
             with self.assertRaises(Exec) as raised:
@@ -2890,16 +2874,16 @@ class SelfUpdateTests(CliTestCase):
 
 class SignInTests(CliTestCase):
     def sign_in(self, app_id, authorize, callback):
-        runtime = Path(self.tmp.name) / "run"
+        runtime = self.tmp / "run"
         runtime.mkdir(exist_ok=True)
         variables = {
             "XDG_CURRENT_DESKTOP": "gamescope",
             "XDG_RUNTIME_DIR": str(runtime),
             "FAKE_FLATPAK_OPEN": authorize,
-            "FAKE_FLATPAK_DONE": str(Path(self.tmp.name) / "signed-in"),
+            "FAKE_FLATPAK_DONE": str(self.tmp / "signed-in"),
             "FAKE_HELIUM_OPEN": callback,
-            "FAKE_HELIUM_LOG": str(Path(self.tmp.name) / "helium.log"),
-            "FAKE_HELIUM_INPUT_LOG": str(Path(self.tmp.name) / "helium-input.log"),
+            "FAKE_HELIUM_LOG": str(self.tmp / "helium.log"),
+            "FAKE_HELIUM_INPUT_LOG": str(self.tmp / "helium-input.log"),
             "GTK_IM_MODULE": "Steam",
         }
         started = []
@@ -2928,10 +2912,10 @@ class SignInTests(CliTestCase):
             self.assertIn(option, app)
         self.assertEqual(relay, [*app, callback])
         profile = self.paths.profile("element", ALPHA)
-        [helium] = [json.loads(line) for line in (Path(self.tmp.name) / "helium.log").read_text().splitlines()]
+        [helium] = [json.loads(line) for line in (self.tmp / "helium.log").read_text().splitlines()]
         self.assertEqual((helium[0], helium[-1]), (f"--user-data-dir={profile}", authorize))
         self.assertIn("--ozone-platform=x11", helium)
-        self.assertEqual((Path(self.tmp.name) / "helium-input.log").read_text(), "simple\n")
+        self.assertEqual((self.tmp / "helium-input.log").read_text(), "simple\n")
         preferences = json.loads((profile / "Default" / "Preferences").read_text())
         self.assertTrue(preferences["protocol_handler"]["allowed_origin_protocol_pairs"]["https://account.example.org"]["io.element.desktop"])
         self.assertIn("opening the sign-in page at account.example.org in Helium", output)
@@ -2957,7 +2941,7 @@ class SignInTests(CliTestCase):
         DevTools commands it was sent and what went on the clipboard."""
         self.install(*installed)
         copied = []
-        done = Path(self.tmp.name) / "signed-in"
+        done = self.tmp / "signed-in"
 
         class Clipboard:
             def __init__(self, text, name=None):
@@ -2976,7 +2960,7 @@ class SignInTests(CliTestCase):
                 os.close(self.writer)
                 copied.append("let go")
 
-        logs = {name: Path(self.tmp.name) / f"{name}.log" for name in ("argv", "commands")}
+        logs = {name: self.tmp / f"{name}.log" for name in ("argv", "commands")}
         for path in (done, *logs.values()):
             path.unlink(missing_ok=True)
         variables = {"FAKE_DEVTOOLS_SIGNED_IN": f"{apps.PSN_SIGN_IN_ENDS}?code=v3.secret&cid=1", "FAKE_DEVTOOLS_ARGV_LOG": str(logs["argv"]),
@@ -3024,7 +3008,3 @@ class SignInTests(CliTestCase):
                 argv, _ = self.launch(app_id, "--steam-account", str(ALPHA))
             self.assertFalse(any("NONSTEAMAPPS" in argument for argument in argv))
             self.assertFalse({"--no-session-bus", "--env=QTWEBENGINE_DISABLE_SANDBOX=1"} & set(argv))
-
-
-if __name__ == "__main__":
-    unittest.main()

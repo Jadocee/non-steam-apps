@@ -1,15 +1,11 @@
 import os
-import shutil
 import struct
-import subprocess
 import tempfile
 import threading
-import time
 import unittest
 from pathlib import Path
 
 import _fakes
-import _paths  # noqa: F401
 from nonsteamapps import appmenu
 
 MENU_PATH = "/com/canonical/menu/4200001"
@@ -63,29 +59,22 @@ class WireTests(unittest.TestCase):
             os.close(reader)
 
 
-@unittest.skipUnless(shutil.which("dbus-daemon"), "needs dbus-daemon")
 class BusTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        path = Path(self.tmp.name) / "bus"
-        self.daemon = subprocess.Popen(["dbus-daemon", "--session", "--nofork", "--nopidfile", f"--address=unix:path={path}"],
-                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self.addCleanup(self.stop_daemon)
-        deadline = time.monotonic() + 10
-        while not path.exists() and time.monotonic() < deadline:
-            time.sleep(0.02)
-        self.environ = {"DBUS_SESSION_BUS_ADDRESS": f"unix:path={path}"}
-        self.client = appmenu.Connection(str(path))
+        address = _fakes.bus(self, Path(self.enterContext(tempfile.TemporaryDirectory())))
+        self.environ = {"DBUS_SESSION_BUS_ADDRESS": f"unix:path={address}"}
+        self.client = appmenu.Connection(address)
         self.addCleanup(self.client.close)
         self.client.bus("Hello")
 
-    def stop_daemon(self):
-        self.daemon.terminate()
-        self.daemon.wait(timeout=10)
-
     def owner(self):
         return self.client.bus("GetNameOwner", "s", bytes(appmenu.Writer().string(appmenu.REGISTRAR).data))
+
+    def let_go(self):
+        try:
+            return not self.owner()
+        except OSError:
+            return True
 
     def registrar(self, member, signature, body):
         return self.client.call(appmenu.REGISTRAR, "/com/canonical/AppMenu/Registrar", appmenu.REGISTRAR, member, signature, body)
@@ -112,7 +101,3 @@ class BusTests(unittest.TestCase):
         self.assertEqual(result, [True])
         with self.assertRaises(OSError):
             self.owner()
-
-
-if __name__ == "__main__":
-    unittest.main()

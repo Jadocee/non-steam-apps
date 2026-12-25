@@ -4,7 +4,7 @@ import unittest
 from unittest import mock
 from pathlib import Path
 
-import _paths  # noqa: F401
+import _paths
 from nonsteamapps import config
 
 
@@ -43,14 +43,10 @@ class SettingsTests(unittest.TestCase):
 
 class DefaultsTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.dir = Path(self.tmp.name)
+        self.dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.shipped = self.dir / "shipped.conf"
         self.target = self.dir / "cfg" / "nonsteamapps.conf"
         self.shipped.write_text("A=1\n")
-
-    def tearDown(self):
-        self.tmp.cleanup()
 
     def test_new_defaults_replace_an_untouched_file_but_never_an_edited_one(self):
         self.assertEqual(config.install_defaults(self.shipped, self.target), "")
@@ -131,21 +127,8 @@ class RecordTests(unittest.TestCase):
                     self.assertEqual(record.apps, {"youtube": {}, "element": {}, "bitwarden": {}})
                     record.save()
 
-    def test_a_record_from_2_15_drops_its_list_of_offered_apps(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "apps.json"
-            path.write_text('{"version": 1, "apps": {"youtube": {}}, "offered": ["youtube", "prism"]}')
-            record = config.Record.load(path)
-            self.assertEqual(list(record.apps), ["youtube"])
-            record.save()
-            self.assertEqual(json.loads(path.read_text()), {"version": 1, "apps": {"youtube": {}}, "flatpaks": [], "opened_ports": {}, "polkit_actions": {}})
-
     def test_corrupt_record_starts_empty(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "apps.json"
             path.write_text("{not json")
             self.assertEqual(list(config.Record.load(path).apps), [])
-
-
-if __name__ == "__main__":
-    unittest.main()

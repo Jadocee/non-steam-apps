@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import _paths  # noqa: F401
+import _paths
 from nonsteamapps import controllers, vdf
 
 ACCOUNT = 111
@@ -15,17 +15,13 @@ def template(kind, title, english=True):
 
 class ControllerTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         templates = controllers.templates_dir(self.root)
         templates.mkdir(parents=True)
         (templates / "controller_neptune_webbrowser.vdf").write_text(template("controller_neptune", "Web Browser"))
         (templates / "controller_xboxone_webbrowser.vdf").write_text(template("controller_xboxone", "Web Browser", english=False))
         (templates / "controller_neptune_gamepad.vdf").write_text(template("controller_neptune", "Gamepad"))
         (templates / "broken.vdf").write_text('"controller_mappings" {')
-
-    def tearDown(self):
-        self.tmp.cleanup()
 
     def configset(self, kind):
         path = controllers.config_dir(self.root, ACCOUNT) / f"configset_{kind}.vdf"
@@ -85,7 +81,3 @@ class ControllerTests(unittest.TestCase):
         entry = self.configset("controller_neptune").get("helium")
         self.assertEqual((entry.get("template"), entry.get("workshop")), ("controller_neptune_webbrowser.vdf", None))
         self.assertTrue(controllers.assign(self.root, ACCOUNT, {"Helium": controllers.find_templates(self.root, "Gamepad")}, dry_run=True))
-
-
-if __name__ == "__main__":
-    unittest.main()

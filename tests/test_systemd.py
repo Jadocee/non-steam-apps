@@ -21,9 +21,8 @@ sys.exit(int(os.environ.get("ENDS", "0")))
 
 class SystemdTests(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.folder = Path(tmp.name)
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.folder = tmp
         self.runtime = self.folder / "run" / str(os.getuid())
         (self.runtime / "systemd").mkdir(parents=True)
         for name in ("systemctl", "systemd-run"):
@@ -32,8 +31,7 @@ class SystemdTests(unittest.TestCase):
         environ = {"PATH": str(self.folder), "CALLS": str(self.folder / "calls"), "XDG_RUNTIME_DIR": str(self.runtime / "nested_plasma"),
                    "DBUS_SESSION_BUS_ADDRESS": "unix:path=/tmp/dbus-nested"}
         for patch in (mock.patch.dict(os.environ, environ, clear=True), mock.patch.object(systemd, "RUNTIME", self.folder / "run")):
-            patch.start()
-            self.addCleanup(patch.stop)
+            self.enterContext(patch)
 
     def listen(self):
         manager = socket.socket(socket.AF_UNIX)
@@ -74,7 +72,3 @@ class SystemdTests(unittest.TestCase):
             self.assertEqual(systemd.run_apart("a.service", ["true"]), "exit status 3")
         with mock.patch.dict(os.environ, {"PATH": str(self.folder / "nothing")}):
             self.assertIn("No such file", systemd.run_apart("a.service", ["true"]))
-
-
-if __name__ == "__main__":
-    unittest.main()

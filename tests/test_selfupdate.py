@@ -17,14 +17,10 @@ from nonsteamapps.config import Paths
 
 class SelfUpdateTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.dir = Path(self.tmp.name)
+        self.dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.paths = Paths.detect(self.dir / "program", {"HOME": str(self.dir / "home")})
         self.work = self.dir / "work"
         self.work.mkdir()
-
-    def tearDown(self):
-        self.tmp.cleanup()
 
     def archive(self, members):
         path = self.dir / "archive.tar.gz"
@@ -138,7 +134,3 @@ class SelfUpdateTests(unittest.TestCase):
         with self.assertRaises(selfupdate.UpdateError) as raised:
             selfupdate.copy(tree, self.dir / "program", {"PATH": os.environ["PATH"]})
         self.assertEqual(str(raised.exception), "python3 is required")
-
-
-if __name__ == "__main__":
-    unittest.main()

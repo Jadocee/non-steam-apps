@@ -12,15 +12,10 @@ from nonsteamapps import account, firewall
 
 class FirewallTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.fake = _fakes.FakeFirewall(Path(self.tmp.name), running=True)
-        patch = mock.patch.dict(os.environ, self.fake.env)
-        patch.start()
-        self.addCleanup(patch.stop)
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.fake = _fakes.FakeFirewall(self.tmp, running=True)
+        self.enterContext(mock.patch.dict(os.environ, self.fake.env))
         self.wall = self.fake.firewall()
-
-    def tearDown(self):
-        self.tmp.cleanup()
 
     def test_a_missing_or_stopped_firewall_is_not_running(self):
         self.assertTrue(self.wall.running())
@@ -62,7 +57,3 @@ class FirewallTests(unittest.TestCase):
             ["sudo firewall-cmd --permanent --zone=public --add-port=53317/tcp", "sudo firewall-cmd --zone=public --add-port=53317/tcp"],
         )
         self.assertEqual(json.loads(self.fake.state.read_text())["permanent"], {})
-
-
-if __name__ == "__main__":
-    unittest.main()

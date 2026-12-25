@@ -21,9 +21,8 @@ def report(*minutes_ago, valid="V"):
 
 class SettingsTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.conf = Path(self.tmp.name) / "faillock.conf"
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.conf = self.tmp / "faillock.conf"
 
     def test_pams_defaults_hold_without_the_file_or_with_its_settings_commented_out(self):
         self.assertEqual(account.faillock_settings(self.conf), {"deny": 3, "fail_interval": 900, "unlock_time": 600})
@@ -69,14 +68,10 @@ class SudoTests(unittest.TestCase):
 
 class AccountTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.home = Path(self.tmp.name)
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.record = self.home / "faillock"
         self.account = _fakes.fake_account(self.home)
-        patcher = mock.patch.dict(os.environ, {"FAKE_FAILLOCK_RECORD": str(self.record)})
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.enterContext(mock.patch.dict(os.environ, {"FAKE_FAILLOCK_RECORD": str(self.record)}))
 
     def state(self, state):
         return mock.patch.dict(os.environ, {"FAKE_PASSWD_STATE": state})
@@ -132,7 +127,3 @@ class AccountTests(unittest.TestCase):
     def test_the_advice_names_the_account_and_its_password(self):
         self.assertEqual(self.account.advice(), "sudo asks for the password of your account, deck, the one set with passwd in Konsole, not "
                                                 "your Steam password; after 3 wrong ones, SteamOS refuses even the right one for 10 minutes.")
-
-
-if __name__ == "__main__":
-    unittest.main()

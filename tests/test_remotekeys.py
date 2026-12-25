@@ -1,6 +1,4 @@
 import os
-import queue
-import select
 import shutil
 import signal
 import socket
@@ -16,6 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 import _fakes
+from _fakes import cec_mappings, cec_message, wait_for
 from nonsteamapps import appmenu, cecwatch, inputs, remote, remotekeys, remotelog
 
 DEVICE_PATH = "/com/steampowered/CecDaemon1/Devices/cec0"
@@ -48,46 +47,11 @@ class FakeKeyboard:
         self.closed = True
 
 
-def received(initiator, destination, nanoseconds, data):
-    return bytes((initiator, destination)) + bytes(6) + struct.pack("<QI", nanoseconds, len(data)) + data
-
-
-def mappings(entries):
-    data = bytearray(b"\x06a(ayq)\x00")
-    at = len(data)
-    data += bytes(8)
-    for pressed, key in entries.items():
-        data += bytes(-len(data) % 8) + struct.pack("<I", len(pressed)) + pressed
-        data += bytes(-len(data) % 2) + struct.pack("<H", key)
-    struct.pack_into("<I", data, at, len(data) - at - 8)
-    return bytes(data)
-
-
-def strings(body, count):
-    found, offset = [], 0
-    for _ in range(count):
-        offset += -offset % 4
-        (length,) = struct.unpack_from("<I", body, offset)
-        found.append(body[offset + 4:offset + 4 + length].decode())
-        offset += length + 5
-    return found
-
-
-def wait_for(condition, seconds=10.0):
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        if condition():
-            return True
-        time.sleep(0.01)
-    return condition()
-
-
 class FragmentTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.home = Path(self.tmp.name) / "config"
-        self.runtime = Path(self.tmp.name) / "run"
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.home = self.tmp / "config"
+        self.runtime = self.tmp / "run"
         self.link = self.home / remotekeys.FRAGMENT
 
     def test_every_name_cecd_knows_maps_to_key_0_after_every_other_file(self):
@@ -120,7 +84,7 @@ class FragmentTests(unittest.TestCase):
         self.assertFalse(remotekeys.unsilence(self.home))
         self.assertEqual(self.link.read_text(), '[mappings]\n"up" = 103\n')
         self.link.unlink()
-        self.link.symlink_to(Path(self.tmp.name) / "elsewhere.toml")
+        self.link.symlink_to(self.tmp / "elsewhere.toml")
         self.assertFalse(remotekeys.silence(self.home, self.runtime))
         self.assertFalse(remotekeys.unsilence(self.home))
         self.assertTrue(self.link.is_symlink())
@@ -338,102 +302,66 @@ class KeyboardTests(unittest.TestCase):
             self.assertEqual(inputs.held(Path(folder) / "missing", events), "no key held down")
 
     def test_a_button_mapped_to_key_0_presses_no_key(self):
-        reply = appmenu.Message(appmenu.METHOD_RETURN, 0, 1, {}, mappings({b"\x00": 0, b"\x01": 103}), "<")
+        reply = appmenu.Message(appmenu.METHOD_RETURN, 0, 1, {}, cec_mappings([(b"\x00", 0), (b"\x01", 103)]), "<")
         self.assertEqual(cecwatch.mappings(reply), {b"\x00": 0, b"\x01": 103})
         self.assertEqual(cecwatch.mapped_buttons(reply), {b"\x01"})
 
 
-class FakeCecd(threading.Thread):
+class FakeCecd(_fakes.BusService):
     """Owns cecd's and SteamOS Manager's names on a test bus, maps keys as cecd does with the fragment in place or not,
     and sends the signals a test asks for."""
 
     def __init__(self, address, home, mapped=MAPPED, keyboard=True, takes_fragment=True):
-        super().__init__(daemon=True)
-        self.connection = appmenu.Connection(address)
-        self.connection.bus("Hello")
-        for name in (cecwatch.SERVICE, MANAGER):
-            self.connection.bus("RequestName", "su", bytes(appmenu.Writer().string(name).uint32(appmenu.DO_NOT_QUEUE).data))
+        super().__init__(address, cecwatch.SERVICE, MANAGER)
         self.home, self.mapped, self.keyboard, self.takes_fragment = home, mapped, keyboard, takes_fragment
-        self.calls, self.outbox, self.stopping = [], queue.Queue(), threading.Event()
+        self.calls = []
 
     @property
     def reloads(self):
         return sum(1 for member in self.calls if member == "Reload")
-
-    def stop(self):
-        self.stopping.set()
-        self.join(10)
-        self.connection.close()
 
     def current(self):
         if self.takes_fragment and (self.home / remotekeys.FRAGMENT).exists():
             return {pressed: 0 for pressed in self.mapped}
         return self.mapped
 
-    def send(self, path, interface, member, signature, body):
-        self.outbox.put((path, interface, member, signature, body))
-
     def receive(self, data, sent):
-        self.send(DEVICE_PATH, cecwatch.DEVICE, "ReceivedMessage", "yytay", received(0, 4, sent, data))
+        self.signal(DEVICE_PATH, cecwatch.DEVICE, "ReceivedMessage", "yytay", cec_message(0, 4, sent, data))
 
     def changed(self):
         body = appmenu.Writer().string(cecwatch.CONFIG).uint32(0)
         body.pad(8)
         body.uint32(0)
-        self.send(cecwatch.DAEMON_PATH, cecwatch.PROPERTIES, "PropertiesChanged", "sa{sv}as", bytes(body.data))
-
-    def run(self):
-        while not self.stopping.is_set():
-            while not self.outbox.empty():
-                path, interface, member, signature, body = self.outbox.get()
-                self.connection.send(appmenu.SIGNAL, {appmenu.PATH: path, appmenu.INTERFACE: interface, appmenu.MEMBER: member,
-                                                      appmenu.SIGNATURE: signature}, body)
-            if self.connection.pending or select.select([self.connection.socket], [], [], 0.01)[0]:
-                for message in self.connection.messages():
-                    self.answer(message)
+        self.signal(cecwatch.DAEMON_PATH, cecwatch.PROPERTIES, "PropertiesChanged", "sa{sv}as", bytes(body.data))
 
     def answer(self, call):
-        if call.kind != appmenu.METHOD_CALL:
-            return
         member = call.fields.get(appmenu.MEMBER)
         self.calls.append(member)
-        fields = {appmenu.REPLY_SERIAL: call.serial, appmenu.DESTINATION: call.fields[appmenu.SENDER]}
+        asked = appmenu.Reader(call.body)
+        wanted = (asked.string(), asked.string()) if member == "Get" else None
         if member in ("Reload", "Wake", "MakeActive"):
-            self.connection.send(appmenu.METHOD_RETURN, fields)
+            self.reply(call)
             if member == "Reload":
                 self.changed()
-            return
-        if member == "Get" and strings(call.body, 2) == [cecwatch.CONFIG, "Mappings"]:
-            self.connection.send(appmenu.METHOD_RETURN, {**fields, appmenu.SIGNATURE: "v"}, mappings(self.current()))
-            return
-        if member == "Get" and strings(call.body, 2) == [cecwatch.CONFIG, "Uinput"]:
-            self.connection.send(appmenu.METHOD_RETURN, {**fields, appmenu.SIGNATURE: "v"}, b"\x01b\x00\x00" + struct.pack("<I", self.keyboard))
-            return
-        self.connection.send(appmenu.ERROR, {**fields, appmenu.ERROR_NAME: "org.freedesktop.DBus.Error.UnknownMethod"})
+        elif wanted == (cecwatch.CONFIG, "Mappings"):
+            self.reply(call, "v", cec_mappings(self.current().items()))
+        elif wanted == (cecwatch.CONFIG, "Uinput"):
+            self.reply(call, "v", b"\x01b\x00\x00" + struct.pack("<I", self.keyboard))
+        else:
+            self.refuse(call)
 
 
-@unittest.skipUnless(shutil.which("dbus-daemon"), "needs dbus-daemon")
 class ServiceTests(unittest.TestCase):
     def setUp(self):
         FakeKeyboard.made = []
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.folder = Path(self.tmp.name)
-        self.address = str(self.folder / "bus")
-        self.daemon = subprocess.Popen(["dbus-daemon", "--session", "--nofork", "--nopidfile", f"--address=unix:path={self.address}"],
-                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self.addCleanup(self.stop_daemon)
-        self.assertTrue(wait_for(lambda: Path(self.address).exists()))
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.address = _fakes.bus(self, self.folder)
         self.home = self.folder / "config"
         self.devices = self.folder / "devices"
         self.devices.write_text(DEVICES)
         self.environ = {"DBUS_SESSION_BUS_ADDRESS": f"unix:path={self.address}", "HOME": str(self.folder),
                         "XDG_CONFIG_HOME": str(self.home), "XDG_RUNTIME_DIR": str(self.folder / "run")}
         self.link = self.home / remotekeys.FRAGMENT
-
-    def stop_daemon(self):
-        self.daemon.terminate()
-        self.daemon.wait(timeout=10)
 
     def cecd(self, **options):
         fake = FakeCecd(self.address, self.home, **options)
@@ -601,9 +529,8 @@ class ServiceTests(unittest.TestCase):
 
 class UnitTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.paths = _fakes.make_paths(Path(self.tmp.name) / "home")
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.paths = _fakes.make_paths(self.tmp / "home")
         program = self.paths.program / "share" / "systemd"
         program.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(Path(__file__).resolve().parents[1] / "src" / "share" / "systemd" / f"{remotekeys.UNIT}.service",
@@ -611,13 +538,12 @@ class UnitTests(unittest.TestCase):
         self.calls, self.cecd_running = [], False
         patches = [mock.patch("nonsteamapps.systemd.systemctl", side_effect=self.systemctl)]
         for patch in patches:
-            patch.start()
-            self.addCleanup(patch.stop)
+            self.enterContext(patch)
 
     def systemctl(self, *args):
         self.calls.append(list(args))
         if args[0] == "is-active":
-            active = self.cecd_running if remotekeys.CECD_UNIT in args else (Path(self.tmp.name) / "active").exists()
+            active = self.cecd_running if remotekeys.CECD_UNIT in args else (self.tmp / "active").exists()
             return subprocess.CompletedProcess(args, 0 if active else 3, "active\n" if active else "inactive\n", "")
         return subprocess.CompletedProcess(args, 0, "ActiveEnterTimestamp=Fri 2026-12-25 21:00:00 AEDT\nNRestarts=2\n" if args[0] == "show" else "", "")
 
@@ -634,7 +560,7 @@ class UnitTests(unittest.TestCase):
         self.assertFalse(remotekeys.install(self.paths))
         self.assertEqual(self.calls[-1], ["restart", "nonsteamapps-remote.service"])
         self.assertEqual(remotekeys.status(self.paths), "cecd's keyboard (nonsteamapps-remote.service inactive)")
-        (Path(self.tmp.name) / "active").touch()
+        (self.tmp / "active").touch()
         self.assertTrue(remotekeys.running(self.paths))
         self.assertIn("NonSteamApps' keyboard", remotekeys.status(self.paths))
         self.calls.clear()
@@ -649,7 +575,7 @@ class UnitTests(unittest.TestCase):
             self.assertIsNone(remotekeys.install(self.paths))
 
     def test_the_log_starts_with_what_this_device_runs_and_what_is_in_front(self):
-        runtime = Path(self.tmp.name) / "run"
+        runtime = self.tmp / "run"
         runtime.mkdir()
         (runtime / "gamescope-environment").write_text("DISPLAY=:0\nHOME=/home/deck\n")
         said = {"pacman": "gamescope 3.16.30.2-2\ncecd 0.3.0-2\n",
@@ -681,7 +607,3 @@ class UnitTests(unittest.TestCase):
         for value, wanted in (("1h", "-1h"), ("10min", "-10min"), ("2 days", "-2 days"), ("today", "today"), ("-5min", "-5min"),
                               ("2026-11-30 21:30", "2026-11-30 21:30")):
             self.assertEqual(remotelog.since(value), wanted)
-
-
-if __name__ == "__main__":
-    unittest.main()

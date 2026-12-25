@@ -15,9 +15,7 @@ class Response:
 
 class DownloadTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.folder = Path(self.tmp.name)
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
     def test_progress_hears_each_part_and_the_size(self):
         size = net.CHUNK * 2 + 10
@@ -43,7 +41,3 @@ class DownloadTests(unittest.TestCase):
         for headers in ({}, {"Content-Length": "lots"}, {"Content-Length": "-4"}):
             self.assertEqual(net._size(Response(headers)), 0)
         self.assertEqual(net._size(object()), 0)
-
-
-if __name__ == "__main__":
-    unittest.main()

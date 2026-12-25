@@ -16,9 +16,8 @@ TAG = _fakes.LICHII_TAG
 
 class ReleaseTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.appimage = _fakes.make_lichii_appimage(Path(self.tmp.name))
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.appimage = _fakes.make_lichii_appimage(self.tmp)
 
     def test_the_newest_prerelease_with_the_pgo_appimage_is_chosen(self):
         windows_only = {"tag_name": "build-90", "prerelease": True, "assets": [{"name": "lichii-windows-x86_64-pgo.zip"}]}
@@ -57,20 +56,18 @@ class ReleaseTests(unittest.TestCase):
 
     def test_only_a_file_carrying_the_appimage_mark_counts_as_one(self):
         self.assertTrue(lichii.is_appimage(self.appimage))
-        page = Path(self.tmp.name) / "error.html"
+        page = self.tmp / "error.html"
         page.write_text("<!doctype html><title>Not Found</title>")
         self.assertFalse(lichii.is_appimage(page))
-        self.assertFalse(lichii.is_appimage(Path(self.tmp.name) / "missing"))
-        elf = Path(self.tmp.name) / "program"
+        self.assertFalse(lichii.is_appimage(self.tmp / "missing"))
+        elf = self.tmp / "program"
         elf.write_bytes(self.appimage.read_bytes()[:8] + bytes(3) + self.appimage.read_bytes()[11:])
         self.assertFalse(lichii.is_appimage(elf))
 
 
 class RuntimeTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.dir = Path(self.tmp.name)
+        self.dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.runtime = lichii.Runtime(self.dir / "lichii")
         self.appimages = {tag: _fakes.make_lichii_appimage(self.dir / tag) for tag in (TAG, "build-9", "build-10")}
         self.releases = [_fakes.lichii_release(self.appimages[TAG])]
@@ -79,8 +76,7 @@ class RuntimeTests(unittest.TestCase):
             mock.patch("nonsteamapps.builds.net.download", side_effect=self.download),
         ]
         for patch in patches:
-            patch.start()
-            self.addCleanup(patch.stop)
+            self.enterContext(patch)
         self.downloads = []
 
     def download(self, url, target, progress=None):
@@ -138,7 +134,3 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(offline.current(), tag)
         self.assertEqual(offline.urls(), {})
         self.assertEqual(self.runtime.urls()["icon"], f"https://raw.githubusercontent.com/zortos293/Lichii/{TAG}/dist/branding/lichii_icon.png")
-
-
-if __name__ == "__main__":
-    unittest.main()

@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import _paths  # noqa: F401
+import _paths
 from nonsteamapps import apps, devtools, signin
 
 ENDS = apps.PSN_SIGN_IN_ENDS
@@ -124,7 +124,3 @@ class DevToolsTests(unittest.TestCase):
             finally:
                 os.close(reader)
                 os.close(writer)
-
-
-if __name__ == "__main__":
-    unittest.main()

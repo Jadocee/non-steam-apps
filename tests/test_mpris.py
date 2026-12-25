@@ -1,8 +1,6 @@
-import shutil
 import struct
 import subprocess
 import tempfile
-import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -13,15 +11,6 @@ from nonsteamapps import appmenu, mpris
 YOUTUBE = "org.mpris.MediaPlayer2.chromium.instance2"
 QUIET = "org.mpris.MediaPlayer2.chromium.instance9"
 VLC = "org.mpris.MediaPlayer2.vlc"
-
-
-def wait_for(condition, seconds=10.0):
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        if condition():
-            return True
-        time.sleep(0.01)
-    return condition()
 
 
 class WireTests(unittest.TestCase):
@@ -39,27 +28,17 @@ class WireTests(unittest.TestCase):
             appmenu.Reader(status[:-1]).variant("s").string()
 
 
-@unittest.skipUnless(shutil.which("dbus-daemon"), "needs dbus-daemon")
 class PlayersTests(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.folder = Path(tmp.name)
-        self.address = str(self.folder / "bus")
-        daemon = subprocess.Popen(["dbus-daemon", "--session", "--nofork", "--nopidfile", f"--address=unix:path={self.address}"],
-                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self.addCleanup(daemon.wait, 10)
-        self.addCleanup(daemon.terminate)
-        self.assertTrue(wait_for(lambda: Path(self.address).exists()))
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.address = _fakes.bus(self, self.folder)
         self.connection = appmenu.Connection(self.address)
         self.addCleanup(self.connection.close)
         self.connection.bus("Hello")
         self.lines = []
 
     def media(self, *players, wrapped=False):
-        process = _fakes.media_players(self.folder, self.address, *players, wrapped=wrapped)
-        self.addCleanup(_fakes.stop_media, process)
-        return process
+        return _fakes.media_players(self, self.folder, self.address, *players, wrapped=wrapped)
 
     def test_only_the_apps_own_players_are_paused_and_only_while_they_play(self):
         app = self.media(f"{YOUTUBE}=Playing", f"{QUIET}=Paused", wrapped=True)
@@ -93,7 +72,3 @@ class PlayersTests(unittest.TestCase):
         with mock.patch.object(mpris, "status", return_value=None):
             self.assertEqual(players.pause(self.connection, "the TV switched to 3.0.0.0", self.lines.append), 1)
         self.assertEqual(_fakes.paused(self.folder), [YOUTUBE])
-
-
-if __name__ == "__main__":
-    unittest.main()

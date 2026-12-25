@@ -17,9 +17,7 @@ CUT = "Pokémon Légendé".encode("utf-8")[:-1]
 
 class ProcTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.proc = Path(self.tmp.name)
+        self.proc = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
     def process(self, pid, name, parent=1, state="S", argv=b""):
         folder = self.proc / str(pid)
@@ -119,7 +117,3 @@ class RealProcTests(unittest.TestCase):
         finally:
             os.close(writer)
             os.waitpid(pid, 0)
-
-
-if __name__ == "__main__":
-    unittest.main()

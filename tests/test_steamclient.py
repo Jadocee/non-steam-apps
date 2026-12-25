@@ -436,7 +436,3 @@ class SteamStopTests(unittest.TestCase):
                 mock.patch.object(steamclient.ui, "assume_yes", True):
             self.assertEqual(steamclient.stop("nonsteamapps update"), "")
         detach.assert_called_once_with(["/usr/bin/steam", "-shutdown"])
-
-
-if __name__ == "__main__":
-    unittest.main()

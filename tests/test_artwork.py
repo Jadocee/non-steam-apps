@@ -3,7 +3,7 @@ import hashlib
 import http.server
 import json
 import os
-import shutil
+import re
 import struct
 import tempfile
 import threading
@@ -12,12 +12,12 @@ import zlib
 from pathlib import Path
 from unittest import mock
 
+import _fakes
 import _paths
 from nonsteamapps import artwork
 
-ROOT = Path(_paths.ROOT)
-SHARE = ROOT / "src" / "share" / "artwork"
-DEVTOOLS = ROOT / "tests" / "fakes" / "devtools"
+SHARE = _paths.ROOT / "src" / "share" / "artwork"
+DEVTOOLS = _fakes.FAKES / "devtools"
 
 
 def png(width: int, height: int, colour=(229, 9, 20, 255)) -> bytes:
@@ -29,20 +29,9 @@ def png(width: int, height: int, colour=(229, 9, 20, 255)) -> bytes:
             + chunk(b"IDAT", zlib.compress(row * height)) + chunk(b"IEND", b""))
 
 
-def chromium():
-    """A Chromium to draw with, as NonSteamApps' Helium does, if this machine has one."""
-    for candidate in (os.environ.get("NONSTEAMAPPS_TEST_CHROMIUM"), shutil.which("chromium"), shutil.which("chromium-browser"),
-                      shutil.which("google-chrome"), "/opt/pw-browsers/chromium"):
-        if candidate and os.access(candidate, os.X_OK):
-            return Path(candidate)
-    return None
-
-
 class FinderTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.dir = Path(self.tmp.name)
+        self.dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
     def icon(self, path: str, data: bytes = b"icon") -> Path:
         target = self.dir / path
@@ -122,9 +111,7 @@ class FinderTests(unittest.TestCase):
 
 class StudioTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.dir = Path(self.tmp.name)
+        self.dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.log = self.dir / "devtools.log"
         environment = {**os.environ, "FAKE_DEVTOOLS_LOG": str(self.log)}
         self.environment = environment
@@ -287,36 +274,31 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(files["capsule"].read_bytes(), drawn("capsule"))
         self.assertNotIn("wide", json.loads((self.dir / "made/lichii" / artwork.RECORD).read_text())["official"])
 
-    def test_a_program_that_does_not_speak_devtools_is_reported_at_once(self):
+    def test_a_browser_that_ends_at_once_is_reported_with_the_reason_its_log_gives(self):
+        fatal = "[7:7:1225/080000.000000:FATAL:content/browser/zygote_host/zygote_host_impl_linux.cc:144] No usable sandbox!"
+        trace = ["[8:8:1225/080000.000000:ERROR:third_party/crashpad/crashpad/util/file/file_io_posix.cc:145] open scaling_max_freq", "Received signal 6",
+                 "#0 0x5581 <unknown>", "[end of stack trace]"]
         program = self.dir / "not-a-browser"
-        program.write_text("#!/bin/sh\necho 'unknown option --headless' >&2\nexit 1\n")
-        program.chmod(0o755)
-        studio = artwork.Studio(self.dir / "made", SHARE, lambda: artwork.Browser(program, timeout=10))
-        with self.assertRaisesRegex(artwork.BrowserError, "closed its DevTools pipe.*unknown option --headless"):
-            studio.make("eden", "Eden", artwork.Source("file", str(self.icon)))
-        studio.close()
+        for log, reason in ((["unknown option --headless"], "unknown option --headless"), ([fatal, *trace], fatal), (trace, "Received signal 6")):
+            with self.subTest(reason=reason):
+                program.write_text("#!/bin/sh\ncat >&2 <<'EOF'\n" + "\n".join(log) + "\nEOF\nexit 1\n")
+                program.chmod(0o755)
+                studio = artwork.Studio(self.dir / "made", SHARE, lambda: artwork.Browser(program, timeout=10))
+                with self.assertRaisesRegex(artwork.BrowserError, r"(closed its DevTools pipe|could not reach the browser).*\(" + re.escape(reason) + r"\)$"):
+                    studio.make("eden", "Eden", artwork.Source("file", str(self.icon)))
 
 
 class ChromiumTests(unittest.TestCase):
     """Draws real artwork, as Helium does on a device, with a Chromium on this machine; skipped where none starts."""
 
     def setUp(self):
-        program = chromium()
-        if program is None:
-            self.skipTest("no Chromium on this machine")
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.dir = Path(self.tmp.name)
-        self.studio = artwork.Studio(self.dir / "made", SHARE, lambda: artwork.Browser(program, timeout=60))
-        self.addCleanup(self.studio.close)
+        self.dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.studio = self.enterContext(artwork.Studio(self.dir / "made", SHARE, lambda: _fakes.Chromium(timeout=60)))
 
     def test_each_slot_is_drawn_at_steams_size_around_a_square_icon_with_rounded_corners(self):
         icon = self.dir / "icon.png"
         icon.write_bytes(png(256, 256))
-        try:
-            self.assertEqual(self.studio.make("netflix", "Netflix", artwork.Source("file", str(icon))), "made")
-        except artwork.BrowserError as exc:
-            self.skipTest(f"Chromium did not start here: {exc}")
+        self.assertEqual(self.studio.make("netflix", "Netflix", artwork.Source("file", str(icon))), "made")
         files = self.studio.files("netflix")
         for slot, name, width, height in artwork.SLOTS:
             data = files[slot].read_bytes()
@@ -332,10 +314,6 @@ class ChromiumTests(unittest.TestCase):
             self.studio.make("signal", "Signal", artwork.Source("file", str(small)))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class QuietSite(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -345,12 +323,7 @@ class SiteIconTests(unittest.TestCase):
     """The script that lists a site's icons, in a real Chromium, on a small site served here; skipped where none starts."""
 
     def setUp(self):
-        program = chromium()
-        if program is None:
-            self.skipTest("no Chromium on this machine")
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        site = Path(self.tmp.name)
+        site = Path(self.enterContext(tempfile.TemporaryDirectory()))
         mark = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E"
         (site / "index.html").write_text(f'<!doctype html><title>Site</title><link rel="icon" href="{mark}">')
         (site / "named.html").write_text('<!doctype html><title>Named</title><link rel="manifest" href="/app.webmanifest">')
@@ -367,12 +340,7 @@ class SiteIconTests(unittest.TestCase):
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
         self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
-        self.browser = artwork.Browser(program, timeout=30)
-        try:
-            self.browser.start()
-        except artwork.BrowserError as exc:
-            self.skipTest(f"Chromium did not start here: {exc}")
-        self.addCleanup(self.browser.close)
+        self.browser = self.enterContext(_fakes.Chromium())
         self.session = self.browser.page()
 
     def icons(self, page, manifests=()):

@@ -8,7 +8,7 @@ import time
 import unittest
 from pathlib import Path
 
-import _paths  # noqa: F401
+import _paths
 from nonsteamapps import x11
 
 LIB = x11.library()
@@ -255,7 +255,3 @@ class XServerTests(unittest.TestCase):
         LIB.XDeleteProperty(self.display, player, state)
         self.assertEqual(self.requests(1), [request])
         self.assertEqual((end(), self.requests()), ([1], []))
-
-
-if __name__ == "__main__":
-    unittest.main()

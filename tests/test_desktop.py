@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-import _paths  # noqa: F401
+import _paths
 from nonsteamapps import appmenu, desktop
 
 ENTRY = "applications:nonsteamapps-helium.desktop"
@@ -68,15 +68,9 @@ class EntryTests(unittest.TestCase):
 
 class TaskbarTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.layout = Path(self.tmp.name) / "plasma-org.kde.plasma.desktop-appletsrc"
-        patches = [mock.patch("nonsteamapps.desktop.plasma_running", return_value=False)]
-        for patch in patches:
-            patch.start()
-            self.addCleanup(patch.stop)
-
-    def tearDown(self):
-        self.tmp.cleanup()
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.layout = self.tmp / "plasma-org.kde.plasma.desktop-appletsrc"
+        self.enterContext(mock.patch("nonsteamapps.desktop.plasma_running", return_value=False))
 
     def test_without_plasma_the_layout_file_gets_the_launcher_after_the_others(self):
         self.layout.write_text(LAYOUT)
@@ -100,7 +94,7 @@ class TaskbarTests(unittest.TestCase):
         self.assertEqual(self.layout.read_text(), "[Containments][1][Applets][2]\nplugin=org.kde.plasma.kickoff\n")
 
     def test_konsole_is_pinned_once_and_an_uninstall_takes_off_only_what_was_pinned(self):
-        konsole, record = "applications:org.kde.konsole.desktop", Path(self.tmp.name) / "taskbar.json"
+        konsole, record = "applications:org.kde.konsole.desktop", self.tmp / "taskbar.json"
         self.assertIsNone(desktop.pin_once(konsole, self.layout, record, {}))
         self.assertFalse(record.exists())
         self.layout.write_text(LAYOUT)
@@ -174,7 +168,3 @@ class TaskbarTests(unittest.TestCase):
         self.assertEqual(calls[3][5], bytes(appmenu.Writer().string(desktop.script(ENTRY, True)).data))
         self.assertEqual(calls[-1], ("close",))
         self.assertEqual(desktop._through_plasma(ENTRY, True, {}), (False, None))
-
-
-if __name__ == "__main__":
-    unittest.main()

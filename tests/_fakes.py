@@ -1,24 +1,143 @@
 """Test doubles: fake flatpak, steam, firewall-cmd and sudo commands, a terminal, and a throwaway home with Steam and a NonSteamApps program folder."""
 
+import hashlib
 import io
 import json
 import os
+import platform
+import queue
 import re
+import select
 import shutil
 import signal
+import struct
 import subprocess
 import sys
+import threading
 import time
+import unittest
 from typing import List, Optional
 from pathlib import Path
 
 import _paths
 from nonsteamapps import account as accounts
-from nonsteamapps import controllers, device, firewall, polkit, steam, vdf
+from nonsteamapps import appmenu, artwork, controllers, device, firewall, polkit, steam, vdf
 from nonsteamapps.config import Paths
 
 FAKES = Path(__file__).resolve().parent / "fakes"
 ALPHA, BETA = 111, 222
+
+
+def _emulated() -> bool:
+    """Whether QEMU runs the programs the tests start, as in the Steam Frame's image on another processor."""
+    if platform.machine() == device.X86_64:
+        return False
+    with subprocess.Popen(["sleep", "10"]) as child:
+        program = os.readlink(f"/proc/{child.pid}/exe")
+        child.kill()
+    return "qemu" in program
+
+
+not_emulated = unittest.skipIf(_emulated(), "QEMU stands in the process table where the program should be")
+
+
+def wait_for(condition, seconds: float = 10.0):
+    """Wait until ``condition()`` holds, for ``seconds`` at most, and return what it last gave."""
+    deadline = time.monotonic() + seconds
+    while not (result := condition()) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return result
+
+
+class Chromium(artwork.Browser):
+    """A Chromium to draw with, as NonSteamApps' Helium does. The test is skipped where there is none, or it does not start,
+    but the one ``NONSTEAMAPPS_TEST_CHROMIUM`` names has to start."""
+
+    def __init__(self, timeout: float = 30, **options) -> None:
+        self.named = os.environ.get("NONSTEAMAPPS_TEST_CHROMIUM")
+        found = map(shutil.which, ("chromium", "chromium-browser", "/opt/pw-browsers/chromium"))
+        program = self.named or next(filter(None, found), None)
+        if not program:
+            raise unittest.SkipTest("no Chromium on this machine")
+        super().__init__(program, timeout, **options)
+
+    def start(self) -> None:
+        try:
+            super().start()
+        except artwork.BrowserError as exc:
+            if self.named:
+                raise
+            raise unittest.SkipTest(f"Chromium did not start here: {exc}") from exc
+
+
+def bus(test: unittest.TestCase, folder: Path) -> str:
+    """Start a D-Bus daemon of ``test``'s own, ended with it; return its socket, in ``folder``. Skipped without ``dbus-daemon``."""
+    if not shutil.which("dbus-daemon"):
+        raise unittest.SkipTest("needs dbus-daemon")
+    address = folder / "bus"
+    daemon = test.enterContext(subprocess.Popen(["dbus-daemon", "--session", "--nofork", "--nopidfile", "--print-address", f"--address=unix:path={address}"],
+                                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL))
+    test.addCleanup(daemon.terminate)
+    test.assertTrue(daemon.stdout.readline())
+    return str(address)
+
+
+class BusService(threading.Thread):
+    """Owns ``names`` on a test bus: sends the signals a test asks for, and has :meth:`answer` answer each call."""
+
+    def __init__(self, address: str, *names: str, unix_fds: bool = False) -> None:
+        super().__init__(daemon=True)
+        self.connection = appmenu.Connection(address, unix_fds=unix_fds)
+        self.connection.bus("Hello")
+        for name in names:
+            reply = self.connection.bus("RequestName", "su", bytes(appmenu.Writer().string(name).uint32(appmenu.DO_NOT_QUEUE).data))
+            assert appmenu.uint32(reply) == appmenu.PRIMARY_OWNER
+        self.outbox, self.stopping = queue.Queue(), threading.Event()
+
+    def stop(self) -> None:
+        self.stopping.set()
+        self.join(10)
+        self.connection.close()
+
+    def signal(self, path: str, interface: str, member: str, signature: str, body: bytes) -> None:
+        self.outbox.put(({appmenu.PATH: path, appmenu.INTERFACE: interface, appmenu.MEMBER: member, appmenu.SIGNATURE: signature}, body))
+
+    def run(self) -> None:
+        while not self.stopping.is_set():
+            while not self.outbox.empty():
+                self.connection.send(appmenu.SIGNAL, *self.outbox.get())
+            if self.connection.pending or select.select([self.connection.socket], [], [], 0.01)[0]:
+                for call in self.connection.messages():
+                    if call.kind == appmenu.METHOD_CALL:
+                        self.answer(call)
+
+    def answer(self, call: appmenu.Message) -> None:
+        raise NotImplementedError
+
+    def reply(self, call: appmenu.Message, signature: str = "", body: bytes = b"") -> None:
+        fields = {appmenu.REPLY_SERIAL: call.serial, appmenu.DESTINATION: call.fields[appmenu.SENDER]}
+        self.connection.send(appmenu.METHOD_RETURN, {**fields, appmenu.SIGNATURE: signature} if signature else fields, body)
+
+    def refuse(self, call: appmenu.Message) -> None:
+        fields = {appmenu.REPLY_SERIAL: call.serial, appmenu.DESTINATION: call.fields[appmenu.SENDER]}
+        self.connection.send(appmenu.ERROR, {**fields, appmenu.ERROR_NAME: "org.freedesktop.DBus.Error.UnknownMethod"})
+
+
+def cec_message(initiator: int, destination: int, nanoseconds: int, data: bytes, order: str = "<") -> bytes:
+    """The body of cecd's ``ReceivedMessage`` signal."""
+    return bytes((initiator, destination)) + bytes(6) + struct.pack(order + "QI", nanoseconds, len(data)) + data
+
+
+def cec_mappings(entries) -> bytes:
+    """The variant of cecd's ``Mappings`` for ``entries``, each a button and the key it presses."""
+    data = bytearray(b"\x06a(ayq)\x00")
+    at = len(data)
+    data += bytes(8)
+    for button, key in entries:
+        data += bytes(-len(data) % 8) + struct.pack("<I", len(button)) + button
+        data += bytes(-len(data) % 2) + struct.pack("<H", key)
+    struct.pack_into("<I", data, at, len(data) - at - 8)
+    return bytes(data)
 
 
 class Terminal(io.StringIO):
@@ -100,8 +219,8 @@ class Pipe:
             self.writer = None
 
 
-def media_players(folder: Path, address: str, *players: str, wrapped: bool = False) -> subprocess.Popen:
-    """Start a process that owns MPRIS players on the bus at ``address``, each ``name=status``, in a session of its own.
+def media_players(test: unittest.TestCase, folder: Path, address: str, *players: str, wrapped: bool = False) -> subprocess.Popen:
+    """Start a process that owns MPRIS players on the bus at ``address``, each ``name=status``, in a session of its own, until ``test`` ends.
 
     Each player tells its status, and one that is paused is written to ``folder/paused``, unless its name ends in
     ``.broken``, which answers ``Pause`` with an error. With ``wrapped``, the process runs under a shell, as an app
@@ -113,10 +232,8 @@ def media_players(folder: Path, address: str, *players: str, wrapped: bool = Fal
     if wrapped:
         argv = ["sh", "-c", '"$@"; exit', "sh", *argv]
     process = subprocess.Popen(argv, start_new_session=True)
-    ready = folder / (players[0].split("=", 1)[0] + ".ready")
-    deadline = time.monotonic() + 10
-    while not ready.exists() and time.monotonic() < deadline:
-        time.sleep(0.01)
+    test.addCleanup(stop_media, process)
+    wait_for((folder / (players[0].split("=", 1)[0] + ".ready")).exists)
     return process
 
 
@@ -169,12 +286,11 @@ class FakeSteam:
 
     def statuses(self, timeout: float = 5.0, count: int = 0):
         """The ``steam://friends/status`` commands sent so far, waiting up to ``timeout`` for ``count`` of them."""
-        deadline = time.monotonic() + timeout
-        while True:
-            found = [call[-1].rsplit("/", 1)[-1] for call in self.calls() if call and call[-1].startswith("steam://friends/status/")]
-            if len(found) >= count or time.monotonic() > deadline:
-                return found
-            time.sleep(0.05)
+        def sent():
+            return [call[-1].rsplit("/", 1)[-1] for call in self.calls() if call and call[-1].startswith("steam://friends/status/")]
+
+        wait_for(lambda: len(sent()) >= count, timeout)
+        return sent()
 
 
 class FakeFirewall:
@@ -402,7 +518,7 @@ def set_setting(path: Path, key: str, value: str) -> None:
 
 def make_program(directory: Path) -> Path:
     shutil.copytree(_paths.ROOT / "src" / "share", directory / "share")
-    shutil.copytree(_paths.ROOT / "assets" / "artwork", directory / "artwork")
+    shutil.copytree(_paths.ROOT / "assets" / "artwork", directory / "artwork", copy_function=lambda source, target: Path(target).write_text(source))
     (directory / "lib" / "nonsteamapps").mkdir(parents=True)
     (directory / "lib" / "nonsteamapps" / "__init__.py").write_text("")
     (directory / "bin").mkdir()
@@ -493,7 +609,6 @@ def appimage_stub(script: Path) -> bytes:
 
     It stands in for an AppImage: ``lea`` the script's path, then ``execve(path, argv, envp)`` and, if that fails, ``exit(127)``.
     """
-    import struct
     path = str(script).encode() + b"\0"
     code = (bytes.fromhex("488d3d") + struct.pack("<i", 33)
             + bytes.fromhex("488d742408" "488b0424" "488d54c410" "b83b000000" "0f05" "bf7f000000" "b83c000000" "0f05"))
@@ -525,7 +640,6 @@ def make_lichii_appimage(directory: Path, name: str = "lichii-linux-x86_64-pgo.A
 
 def lichii_release(appimage: Path, tag: str = LICHII_TAG, published: str = "2026-11-05T08:00:00Z", digest: Optional[str] = None) -> dict:
     """GitHub's description of a Lichii prerelease whose PGO AppImage is ``appimage``."""
-    import hashlib
     base = f"https://github.com/zortos293/Lichii/releases/download/{tag}"
     name = "lichii-linux-x86_64-pgo.AppImage"
     return {
@@ -543,7 +657,6 @@ def lichii_release(appimage: Path, tag: str = LICHII_TAG, published: str = "2026
 
 def kyty_release(archive: Path, tag: str = KYTY_TAG, published: str = "2026-11-02T08:00:00Z", digest: Optional[str] = None) -> dict:
     """GitHub's description of a KytyPS5 release whose Linux build is ``archive``."""
-    import hashlib
     name = f"{tag}-Linux-x86_64.tar.gz"
     return {
         "tag_name": tag,
@@ -598,11 +711,10 @@ def make_helium_archive(directory: Path, version: str = "0.0.0.1", own_entry: bo
     inner = staging / f"helium-{version}-x86_64_linux"
     inner.mkdir(parents=True)
     (inner / "helium").write_text("#!/bin/sh\n")
-    devtools = Path(__file__).resolve().parent / "fakes" / "devtools"
     (inner / "helium-wrapper").write_text(
         '#!/usr/bin/env python3\nimport json, os, sys\n'
         'if "--remote-debugging-pipe" in sys.argv:\n'
-        f'    os.execv({str(devtools)!r}, [{str(devtools)!r}, *sys.argv[1:]])\n'
+        f'    os.execv({str(FAKES / "devtools")!r}, [{str(FAKES / "devtools")!r}, *sys.argv[1:]])\n'
         'log = os.environ.get("FAKE_HELIUM_LOG")\n'
         'if log:\n    open(log, "a").write(json.dumps(sys.argv[1:]) + "\\n")\n'
         'env_log = os.environ.get("FAKE_HELIUM_ENV_LOG")\n'

@@ -13,12 +13,8 @@ KEY = f"user-collections.{OURS}"
 
 class CollectionTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.path = _fakes.make_cloud_storage(self.root, ACCOUNT)
-
-    def tearDown(self):
-        self.tmp.cleanup()
 
     def entries(self):
         return {key: value for key, value in json.loads(self.path.read_text())}
@@ -69,7 +65,3 @@ class CollectionTests(unittest.TestCase):
         self.path.write_text("{broken")
         self.assertFalse(collection.update(self.path, OURS, "NonSteamApps", add=[3000000001]))
         self.assertEqual(self.path.read_text(), "{broken")
-
-
-if __name__ == "__main__":
-    unittest.main()

@@ -7,7 +7,6 @@ from pathlib import Path
 from unittest import mock
 
 import _fakes
-import _paths  # noqa: F401
 from nonsteamapps import presence
 
 LOCALCONFIG = '"UserLocalConfigStore"\n{\n\t"friends"\n\t{\n\t\t"VoiceReceiveVolume"\t\t"0"\n\t\t"PersonaStateDesired"\t\t"%s"\n\t}\n}\n'
@@ -40,14 +39,11 @@ class SettingTests(unittest.TestCase):
 
 class PresenceTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.state = Path(self.tmp.name) / "state"
-        self.localconfig = Path(self.tmp.name) / "localconfig.vdf"
-        self.steam = _fakes.FakeSteam(Path(self.tmp.name))
-        patch = mock.patch.dict(os.environ, self.steam.env)
-        patch.start()
-        self.addCleanup(patch.stop)
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.state = self.tmp / "state"
+        self.localconfig = self.tmp / "localconfig.vdf"
+        self.steam = _fakes.FakeSteam(self.tmp)
+        self.enterContext(mock.patch.dict(os.environ, self.steam.env))
         self.keeper = presence.Presence(self.state, self.localconfig, self.steam.command)
         self.apps = []
 
@@ -128,7 +124,3 @@ class PresenceTests(unittest.TestCase):
             self.assertEqual(keeper.hide(app.pid), (False, "the steam command was not found, so friends see the app"))
             self.assertIsNone(keeper.release(app.pid))
             self.assertFalse(keeper.send("online"))
-
-
-if __name__ == "__main__":
-    unittest.main()

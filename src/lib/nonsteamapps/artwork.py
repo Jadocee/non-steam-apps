@@ -228,8 +228,7 @@ class Browser:
     """A headless Chromium, such as NonSteamApps' Helium, driven through the DevTools protocol on the pipe ``--remote-debugging-pipe`` opens.
 
     Chromium reads the protocol's messages on its file descriptor 3 and writes its own on 4, each ending in a NUL.
-    It loads no extension, unless ``extensions`` names unpacked ones, as the tests of NonSteamApps' own do; Google's
-    branded Chrome then needs ``DisableLoadExtensionCommandLineSwitch`` turned off to honour ``--load-extension``.
+    It loads no extension, unless ``extensions`` names unpacked ones, as the tests of NonSteamApps' own do.
     """
 
     def __init__(self, program: Path, timeout: float = 45.0, environment: Optional[Dict[str, str]] = None,
@@ -249,8 +248,8 @@ class Browser:
         self.profile = tempfile.mkdtemp(prefix="nonsteamapps-artwork.")
         arguments = [
             "--headless", devtools.SWITCH, f"--user-data-dir={self.profile}", "--no-first-run", "--no-default-browser-check",
-            *([f"--load-extension={','.join(self.extensions)}", "--disable-features=DisableLoadExtensionCommandLineSwitch"]
-              if self.extensions else ["--disable-extensions"]), "--disable-sync", "--disable-background-networking", "--hide-scrollbars", "--mute-audio",
+            f"--load-extension={','.join(self.extensions)}" if self.extensions else "--disable-extensions",
+            "--disable-sync", "--disable-background-networking", "--hide-scrollbars", "--mute-audio",
             "--force-device-scale-factor=1", "--allow-file-access-from-files", *(["--no-sandbox"] if os.geteuid() == 0 else []), "about:blank",
         ]
         self._log = Path(self.profile) / "browser.log"
@@ -268,12 +267,12 @@ class Browser:
             raise BrowserError(f"{exc}" + (f" ({said})" if said else "")) from exc
 
     def _said(self) -> str:
-        """The last thing the browser wrote to its log."""
+        """Why the browser ended, as its log has it: its fatal message, or else the signal that ended it, or else the last line."""
         try:
             lines = [line.strip() for line in self._log.read_text(encoding="utf-8", errors="replace").splitlines() if line.strip()]
         except (OSError, AttributeError):
             return ""
-        return lines[-1][:200] if lines else ""
+        return next((line for sign in (":FATAL:", "Received signal", "") for line in reversed(lines) if sign in line), "")[:200]
 
     def close(self) -> None:
         if self.process and self.process.poll() is None:

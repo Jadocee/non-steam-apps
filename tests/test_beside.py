@@ -50,7 +50,3 @@ class HelperTests(unittest.TestCase):
         app.kill()
         output = app.communicate(timeout=10)[0]
         self.assertEqual((output.count("before\n"), output.count("after\n")), (1, 1), output)
-
-
-if __name__ == "__main__":
-    unittest.main()

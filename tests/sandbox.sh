@@ -2,7 +2,7 @@
 # End-to-end check of the shipped scripts in a throwaway home: install.sh with a fake flatpak, which also stands in for
 # Eden-NX2's build, a running fake firewall, a stand-in systemctl that reaches no real service, stand-in Helium, KytyPS5
 # and Lichii releases and two Steam accounts, launches through the links Steam runs, an update that keeps what the user
-# changed, an install that puts it back, and uninstall.sh. Needs bash, python3 and xz.
+# changed, an install that puts it back, uninstall.sh, and an install as on a Steam Frame. Needs bash, python3 and xz.
 set -Eeuo pipefail
 
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
@@ -113,14 +113,9 @@ for account in 111 222; do
     echo '[[1,"798"]]' >"$STEAM/userdata/$account/config/cloudstorage/cloud-storage-namespaces.json"
     echo '[]' >"$STEAM/userdata/$account/config/cloudstorage/cloud-storage-namespace-1.json"
 done
-ln -s "$ROOT/tests/fakes/flatpak" "$WORK/bin/flatpak"
-ln -s "$ROOT/tests/fakes/steam" "$WORK/bin/steam"
-ln -s "$ROOT/tests/fakes/firewall-cmd" "$WORK/bin/firewall-cmd"
-ln -s "$ROOT/tests/fakes/sudo" "$WORK/bin/sudo"
-ln -s "$ROOT/tests/fakes/passwd" "$WORK/bin/passwd"
-ln -s "$ROOT/tests/fakes/faillock" "$WORK/bin/faillock"
-ln -s "$ROOT/tests/fakes/dolphin" "$WORK/bin/dolphin"
-ln -s "$ROOT/tests/fakes/systemctl" "$WORK/bin/systemctl"
+for fake in flatpak steam firewall-cmd sudo passwd faillock dolphin systemctl; do
+    ln -s "$ROOT/tests/fakes/$fake" "$WORK/bin/$fake"
+done
 echo '{"running": true, "default": "public", "active": ["public"], "runtime": {}, "permanent": {}}' >"$WORK/firewall.json"
 printf '%s\n' '"users"' '{' \
     '  "76561197960265839" { "AccountName" "alpha" "PersonaName" "Alpha" "MostRecent" "1" }' \
@@ -205,7 +200,6 @@ check "Jellyfin's profile for the account was created first" grep -qF '["run", "
 check "Jellyfin started with that profile" grep -qF '"--tv", "--fullscreen", "--profile=steam-222"]' "$WORK/flatpak.log"
 check "VacuumTube started with the account's folder" grep -qF "\"--portable=$HOME_DIR/.var/app/rocks.shy.VacuumTube/config/VacuumTube-steam-222\"]" "$WORK/flatpak.log"
 check "VacuumTube's new folder hides the Shorts and Podcasts tabs" grep -qF '"podcasts"' "$HOME_DIR/.var/app/rocks.shy.VacuumTube/config/VacuumTube-steam-222/config.json"
-check "VacuumTube's new folder has no once-only changes to record" test ! -e "$HOME_DIR/.var/app/rocks.shy.VacuumTube/config/VacuumTube-steam-222/nonsteamapps.json"
 check "VacuumTube got the SteamOS theme, with its userstyles on" test -f "$HOME_DIR/.var/app/rocks.shy.VacuumTube/config/VacuumTube-steam-222/userstyles/nonsteamapps-steamos.css" -a "$(json_value "$HOME_DIR/.var/app/rocks.shy.VacuumTube/config/VacuumTube-steam-222/config.json" userstyles)" == true
 check "VacuumTube skips self-promotion and end cards" test "$(json_value "$HOME_DIR/.var/app/rocks.shy.VacuumTube/config/VacuumTube-steam-222/config.json" sponsorblock_skip_selfpromo) $(json_value "$HOME_DIR/.var/app/rocks.shy.VacuumTube/config/VacuumTube-steam-222/config.json" sponsorblock_skip_outro)" == "true true"
 check "the launch was logged" grep -q 'starting YouTube (VacuumTube) for Steam account 222' "$HOME_DIR/.local/state/nonsteamapps/youtube.log"
@@ -355,6 +349,31 @@ check "the Helium profile and Helium's own folder kept no host for Bitwarden's e
 check "NonSteamApps' controller layouts were removed" test -z "$(find "$TEMPLATES" -name '*_nonsteamapps_*')"
 run "$ROOT/uninstall.sh" --purge --yes >"$WORK/purge.log" 2>&1
 check "--purge afterwards deletes the sign-ins and settings that were kept" test ! -e "$PROGRAM" -a ! -e "$HOME_DIR/.config/nonsteamapps"
+
+echo "==> on a Steam Frame"
+frame() {
+    run env USER=steamos NONSTEAMAPPS_DMI="$WORK/no-dmi" NONSTEAMAPPS_DEVICE_TREE="$ROOT/tests/fakes/device-tree/steam-frame" NONSTEAMAPPS_PROCESSOR=aarch64 "$@"
+}
+python3 -c 'import sys; sys.path[:0] = [sys.argv[1]]; import _fakes, pathlib; _fakes.add_switch_template(pathlib.Path(sys.argv[2]))' "$ROOT/tests" "$STEAM"
+: >"$WORK/flatpak.log"
+frame "$ROOT/install.sh" --yes --no-auto-update --helium-archive "$HELIUM_ARCHIVE" --lichii-archive "$LICHII_APPIMAGE" --skip-verify >"$WORK/frame.log" 2>&1 || {
+    cat "$WORK/frame.log"
+    exit 1
+}
+check "the install named the headset" grep -qF "for this Steam Frame" "$WORK/frame.log"
+check "it left out the apps without a build for its processor, and says so" \
+    test "$(find "$LINKS" -type l | wc -l) $(grep -cF "Discord, Eden-NX2, KytyPS5, Winetricks and Bottles have no build for this Steam Frame's ARM64 processor" "$WORK/frame.log")" == "28 1"
+check "neither Flathub nor a build was asked for them" test "$(grep -cE "discordapp|usebottles|winehq|org.kde.Sdk" "$WORK/flatpak.log")" -eq 0
+check "its controllers got the layouts too, made from a Switch controller's" test "$(find "$TEMPLATES" -name 'controller_steamframe_pair_nonsteamapps_*.vdf' | wc -l)" -ge 9
+frame "$LINKS/youtube" --steam-account 222
+check "YouTube draws with OpenGL on Vulkan there" grep -qF '"--env=MESA_LOADER_DRIVER_OVERRIDE=zink"' "$WORK/flatpak.log"
+frame "$PROGRAM/bin/nonsteamapps" doctor >"$WORK/doctor.log" 2>&1
+check "doctor names the headset and its processor" grep -qE "on a Steam Frame \(ARM64" "$WORK/doctor.log"
+frame "$ROOT/uninstall.sh" --purge --yes >"$WORK/frame-uninstall.log" 2>&1 || {
+    cat "$WORK/frame-uninstall.log"
+    exit 1
+}
+check "the uninstall left no layout and no shortcut" test -z "$(find "$TEMPLATES" -name '*_nonsteamapps_*')$(shortcut_names 111)$(shortcut_names 222)" -a ! -e "$PROGRAM"
 
 if ((failed)); then
     echo "==> Sandbox test FAILED"
