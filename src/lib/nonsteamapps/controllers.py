@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Dict, List, Mapping
+from typing import Dict, Iterable, List, Mapping
 
 from . import vdf
 from .fsutil import atomic_write_bytes
@@ -116,22 +116,20 @@ def assign(root: Path, account: int, wanted: Mapping[str, Mapping[str, str]], fo
     return changed
 
 
-def release(root: Path, account: int, title: str) -> List[str]:
-    """Remove the layouts NonSteamApps gave ``title``; return the controller types changed."""
+def release(root: Path, account: int, titles: Iterable[str]) -> List[str]:
+    """Remove the layouts NonSteamApps gave the shortcuts called ``titles``; return the controller types changed."""
+    names = {entry_name(title) for title in titles}
     released = []
-    directory = config_dir(root, account)
-    if not directory.is_dir():
-        return released
-    name = entry_name(title)
-    for path in sorted(directory.glob("configset_controller_*.vdf")):
+    for path in sorted(config_dir(root, account).glob("configset_controller_*.vdf")):
         try:
             data = _load(path)
         except (OSError, vdf.VdfError):
             continue
         section = data.get("controller_config")
-        entry = section.get(name) if isinstance(section, vdf.KeyValues) else None
-        if isinstance(entry, vdf.KeyValues) and entry.get(MARKER) is not None:
+        ours = [name for name in names if isinstance(section, vdf.KeyValues) and _state(section.get(name), "") == "ours"]
+        for name in ours:
             section.remove(name)
+        if ours:
             atomic_write_bytes(path, vdf.dumps_text(data).encode("utf-8"))
             released.append(path.stem[len("configset_"):])
     return released

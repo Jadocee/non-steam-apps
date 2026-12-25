@@ -5,28 +5,44 @@ Steam runs in a unit of the user's service manager, and starts again there, as S
 Steam ends. In Desktop Mode it is the unit systemd makes of SteamOS's autostart entry, which ends with the desktop: a Steam
 that outlived the desktop would keep Game Mode's own from starting, and SteamOS takes a Steam that ends within a minute of its
 start, three times in a row, for a broken one and sets it up afresh.
+
+On a Steam Frame, SteamVR ends too while Steam is away, and at its third failed start the headset sets Steam up afresh, which
+deletes its games, sign-in and shortcuts. So Steam's service is stopped there only while the library is written, with the
+count of those starts at zero (:func:`_count_afresh`), and started again before anything else. The ``steam`` command never
+starts it: on a processor that is no x86-64 one, it fetches the Steam Deck's client (SteamOS #3072). A terminal in the headset
+is on a desktop that Steam shows, and ends with Steam; a service of the user's manager then does the work from its start (see
+:func:`_hand_over`).
 """
 
 from __future__ import annotations
 
 import os
 import re
+import shlex
 import shutil
+import signal
 import subprocess
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Dict, Iterator, List, MutableMapping, Optional, Sequence
 
-from . import proctree, systemd, ui
+from . import device, proctree, systemd, ui
 
 SHUTDOWN_TIMEOUT = 90.0
 UNIT_TIMEOUT = 10.0
 SHORT_SESSION = 60
-SERVICES = ("steam-launcher.service", "steam.service")
+FRAME_SERVICE = "steam.service"
+SERVICES = ("steam-launcher.service", FRAME_SERVICE)
 AUTOSTART = "app-steam@autostart.service"
+LIBRARY_SERVICE = "nonsteamapps-library.service"
+FAILED_STARTS = "steamvr-short-session-tracker"
 OVERLAY_LIBRARY = "gameoverlayrenderer.so"
+
+
+class HandedOver(Exception):
+    """A service of the user's manager does the rest, as Steam closes and ends this program with it (see :func:`_hand_over`)."""
 
 
 def leave_steam_environment(environ: MutableMapping[str, str]) -> bool:
@@ -60,6 +76,11 @@ def clients() -> Dict[int, str]:
 def running() -> bool:
     """Whether a Steam client process runs as the current user."""
     return bool(clients())
+
+
+def _unit() -> str:
+    """The unit of the user's service manager that Steam runs in, or ``""``."""
+    return next(filter(None, map(proctree.unit, clients())), "")
 
 
 def in_game_mode() -> bool:
@@ -120,18 +141,45 @@ def _as_steam(args: Sequence[str]) -> List[str]:
     return [systemd_run, "--user", "--scope", "--quiet", f"--unit={unit}", "--slice=app.slice", "--", *args]
 
 
-def _inside(steam: Sequence[int]) -> bool:
-    """Whether this program runs inside Steam: in a terminal opened from Steam's library, or on a desktop Steam shows."""
+def handed_over() -> bool:
+    """Whether this program is the service that :func:`_hand_over` starts."""
+    return proctree.unit(os.getpid()) == LIBRARY_SERVICE
+
+
+def _inside() -> bool:
+    """Whether this program ends with Steam: it runs in a terminal opened from Steam's library, or on a desktop Steam shows."""
+    steam = clients()
+    if not steam or handed_over():
+        return False
     tree = proctree.parents()
-    return any(proctree.descends(os.getpid(), pid, tree) for pid in steam) or proctree.unit(os.getpid()) in SERVICES
+    return in_game_mode() or proctree.unit(os.getpid()) in SERVICES or any(proctree.descends(os.getpid(), pid, tree) for pid in steam)
+
+
+def hands_over() -> bool:
+    """Whether :func:`closed` leaves its work to a service of the user's manager, as it does for a program inside Steam on a
+    Steam Frame, or on a headset this version does not know, whose Steam runs in the same service."""
+    return _inside() and (device.current().frame or _unit() == FRAME_SERVICE)
 
 
 def refuse_inside(retry: str) -> None:
-    """Raise :class:`ui.Abort` where Steam runs and closing it would close this program too. ``retry`` is the command to suggest."""
-    steam = clients()
-    if steam and (in_game_mode() or _inside(list(steam))):
+    """Raise :class:`ui.Abort` where closing Steam would end this program, unless it hands over. ``retry`` is the command to suggest."""
+    if _inside() and not hands_over():
         raise ui.Abort("This terminal runs inside Steam, which has to close while its library changes. Switch to Desktop Mode "
                        f"(Steam ▸ Power ▸ Switch to Desktop), then run: {retry}")
+
+
+def _hand_over(retry: str) -> None:
+    """Have the user's manager run the command ``retry`` in a service of its own, without questions, and raise
+    :class:`HandedOver`. Steam's own unit starts again however that service ends, so that no Steam is left stopped."""
+    program, *words = shlex.split(retry)
+    unit = _unit()
+    failure = systemd.run_apart(LIBRARY_SERVICE, [os.path.expanduser(program), *words, "--yes"], unit if unit in (*SERVICES, AUTOSTART) else "")
+    if failure:
+        raise ui.Abort("This terminal runs inside Steam, which has to close while its library changes, and no service could take over "
+                       f"({failure}). Connect over SSH, then run: {retry}")
+    ui.log("Steam closes in a moment, and this window with it. It starts again by itself, with its library up to date")
+    ui.info(f"What happens meanwhile is in: journalctl --user --unit {LIBRARY_SERVICE}")
+    raise HandedOver
 
 
 def _outlast_a_short_session(steam: Sequence[int]) -> None:
@@ -142,23 +190,36 @@ def _outlast_a_short_session(steam: Sequence[int]) -> None:
         time.sleep(left)
 
 
+def _count_afresh() -> None:
+    """Empty a Steam Frame's count of SteamVR's failed starts, which has Steam set up afresh at the third. SteamVR fails once or
+    twice whenever the headset starts, and again while Steam is away."""
+    with suppress(OSError):
+        os.truncate(systemd.RUNTIME / str(os.getuid()) / FAILED_STARTS, 0)
+
+
 def stop(retry: str) -> Optional[str]:
     """Close Steam if it runs, after asking; return the unit it ran in, or ``None`` if it did not run.
 
-    Only the client that ran then is waited for, as systemd may start the next one at once. ``retry`` is the command to
-    suggest where Steam stays open.
+    Only the client that ran then is waited for, as systemd may start the next one at once. ``retry`` is the command that does
+    the work from its start: the one to suggest where Steam stays open, and to hand over where this program would end with Steam.
     """
     if not running():
         return None
     refuse_inside(retry)
-    if not ui.confirm("Steam must close to update its library, and a game that runs in it closes too. Close Steam now?", default=True,
-                      unattended=False):
+    leaving = hands_over()
+    if not ui.confirm(f"Steam must close to update its library, and {'this window and ' if leaving else ''}a game that runs in it "
+                      f"{'close' if leaving else 'closes'} too. Close Steam now?", default=True, unattended=False):
         raise ui.Abort(f"Steam was left running, so its library stays as it was. Once Steam may close, run: {retry}")
-    steam = clients()
-    unit = next(filter(None, map(proctree.unit, steam)), "")
+    if leaving:
+        _hand_over(retry)
+    steam, unit = clients(), _unit()
     if unit in SERVICES:
         _outlast_a_short_session(list(steam))
     ui.log("Closing Steam")
+    if unit == FRAME_SERVICE:
+        _count_afresh()
+        if systemd.succeeds("stop", unit):
+            return unit
     client = command()
     if client:
         _detach([client, "-shutdown"])
@@ -183,26 +244,41 @@ def _start_unit(unit: str) -> bool:
 
 
 def start(unit: str = "") -> None:
-    """Start Steam again after it ran in ``unit``: one of :data:`SERVICES` comes back by itself."""
-    if unit in SERVICES:
+    """Start Steam again after it ran in ``unit``: one of :data:`SERVICES` comes back by itself, unless it was told to stop."""
+    if unit == FRAME_SERVICE:
+        _count_afresh()
+    if unit in SERVICES and (unit != FRAME_SERVICE or systemd.succeeds("start", "--no-block", unit)):
         ui.info("Steam starts again by itself")
         return
     ui.log("Starting Steam again")
-    if _start_unit(AUTOSTART):
+    if unit not in SERVICES and _start_unit(AUTOSTART):
         return
-    steam = command()
+    here = device.current()
+    known = here.processor == device.X86_64
+    steam = command() if known else None
     if not steam:
-        ui.warn("could not find the steam command; start Steam manually")
+        ui.warn("Steam could not be started again; " + ("start it yourself" if known else f"restart the {'headset' if here.frame else 'device'}"))
         return
     _detach(_as_steam([steam, "-silent"]))
 
 
 @contextmanager
-def closed(retry: str, restart: bool = True) -> Iterator[None]:
-    """Keep Steam closed for the duration of the block, then start it again if it was running."""
-    unit = stop(retry)
+def _through_a_hangup() -> Iterator[None]:
+    """Keep this program running where its terminal closes meanwhile, as when an SSH connection ends."""
+    before = signal.signal(signal.SIGHUP, lambda number, frame: None)
     try:
         yield
     finally:
-        if unit is not None and restart:
-            start(unit)
+        signal.signal(signal.SIGHUP, before)
+
+
+@contextmanager
+def closed(retry: str, restart: bool = True) -> Iterator[None]:
+    """Keep Steam closed for the duration of the block, then start it again if it was running; :data:`SERVICES` start either way."""
+    with _through_a_hangup():
+        unit = stop(retry)
+        try:
+            yield
+        finally:
+            if unit is not None and (restart or unit in SERVICES):
+                start(unit)

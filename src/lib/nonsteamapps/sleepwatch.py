@@ -19,18 +19,15 @@ them, as a handheld's apps do, and carry on where they were when it wakes (see :
 from __future__ import annotations
 
 import os
-import select
 import signal
 import struct
 import subprocess
-import sys
-import time
 from pathlib import Path
 from typing import Callable, Dict, List, Mapping, Optional
 
 from . import appmenu, config, device
-from .apps import App
-from .proctree import PROC, command_line, descends, parents, program, running
+from .beside import ended
+from .proctree import PROC, command_line, descends, parents, program
 
 SETTING = "CLOSE_BEFORE_SLEEP"
 LOGIN = "org.freedesktop.login1"
@@ -39,11 +36,10 @@ MANAGER = "org.freedesktop.login1.Manager"
 MATCH = f"type='signal',sender='{LOGIN}',interface='{MANAGER}',path='{LOGIN_PATH}'"
 ANNOUNCEMENTS = {"PrepareForSleep": "sleeps", "PrepareForShutdown": "shuts down"}
 GRACE = 4.0
-INTERVAL = 0.25
 WRAPPERS = frozenset({"bwrap", "sh", "bash", "dash", "zypak-helper"})
 
 
-def applies(value: Optional[str], app: App, here: Optional[device.Device] = None) -> bool:
+def applies(value: Optional[str], app, here: Optional[device.Device] = None) -> bool:
     """Whether ``CLOSE_BEFORE_SLEEP``'s ``value`` closes ``app`` first on ``here``, this device unless given: ``default``,
     as when unset, leaves it to each app (see :attr:`App.stays_open_in_sleep`), and on a portable device closes none;
     otherwise ``all``, ``off`` or a list of app IDs."""
@@ -122,8 +118,8 @@ def announcement(message: appmenu.Message) -> Optional[str]:
         return None
 
 
-def close(pid: int, quitting: Optional[int], client: str, grace: float = GRACE, log: Callable[[str], None] = print) -> bool:
-    """Ask ``quitting`` to quit and wait up to ``grace`` seconds for the app, ``pid``, to end; return whether it did."""
+def close(app: int, quitting: Optional[int], client: str, grace: float = GRACE, log: Callable[[str], None] = print) -> bool:
+    """Ask ``quitting`` to quit and wait up to ``grace`` seconds for the app, by its pidfd ``app``, to end; return whether it did."""
     if quitting is None:
         log(f"  {client} could not be found to close")
         return False
@@ -132,17 +128,14 @@ def close(pid: int, quitting: Optional[int], client: str, grace: float = GRACE, 
     except OSError as exc:
         log(f"  could not close {client}: {exc}")
         return False
-    deadline = time.monotonic() + grace
-    while running(pid) and time.monotonic() < deadline:
-        time.sleep(0.05)
-    if running(pid):
+    if not ended(app, grace):
         log(f"  {client} did not close within {grace:g} seconds")
         return False
     log(f"  closed {client}")
     return True
 
 
-def follow(pid: int, app_id: str, client: str, launcher: List[str], environ: Mapping[str, str] = os.environ,
+def follow(app: int, pid: int, app_id: str, client: str, launcher: List[str], environ: Mapping[str, str] = os.environ,
            grace: float = GRACE, flatpak: str = "flatpak", log: Callable[[str], None] = print, proc: Path = PROC) -> bool:
     """While ``pid`` runs, hold the lock and close the app when logind announces sleep or shutdown; return whether it did.
 
@@ -159,14 +152,14 @@ def follow(pid: int, app_id: str, client: str, launcher: List[str], environ: Map
         connection.bus("AddMatch", "s", bytes(appmenu.Writer().string(MATCH).data))
         lock = _lock(connection, client)
         connection.socket.settimeout(None)
-        while running(pid):
-            if not connection.pending and not select.select([connection.socket], [], [], INTERVAL)[0]:
+        while not ended(app):
+            if not connection.wait(app):
                 continue
             for message in connection.messages():
                 about = announcement(message)
                 if about:
                     log(f"  closing {client}: the {device.current().name} {about}")
-                    return close(pid, target(pid, app_id, launcher, flatpak, proc), client, grace, log)
+                    return close(app, target(pid, app_id, launcher, flatpak, proc), client, grace, log)
         return False
     except (OSError, EOFError) as exc:
         log(f"  cannot close {client} before sleep: {exc}")
@@ -176,22 +169,3 @@ def follow(pid: int, app_id: str, client: str, launcher: List[str], environ: Map
             os.close(lock)
         connection.close()
 
-
-def watch(pid: int, app: App, flatpak: str = "flatpak") -> int:
-    """Start a helper process that closes ``app`` first whenever the device sleeps or shuts down while ``pid`` runs.
-
-    Returns the helper's ID, or 0 when it cannot start. Its lines go to the app's log.
-    """
-    launcher = command_line(pid)
-    sys.stdout.flush()
-    sys.stderr.flush()
-    try:
-        child = os.fork()
-    except OSError:
-        return 0
-    if child:
-        return child
-    try:
-        follow(pid, app.flatpak, app.client, launcher, flatpak=flatpak, log=lambda line: print(line, flush=True))
-    finally:
-        os._exit(0)

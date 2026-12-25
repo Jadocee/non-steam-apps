@@ -7,8 +7,8 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from unittest import mock
 
+import _fakes
 import _paths  # noqa: F401
 from nonsteamapps import appmenu
 
@@ -56,8 +56,11 @@ class WireTests(unittest.TestCase):
                 self.assertEqual(appmenu.session_bus(environ), expected)
 
     def test_without_a_bus_nothing_is_done(self):
-        self.assertFalse(appmenu.stand_in(lambda: True, environ={"DBUS_SESSION_BUS_ADDRESS": "unix:path=/nonexistent/bus"}))
-        self.assertFalse(appmenu.stand_in(lambda: True, environ={}))
+        for environ in ({"DBUS_SESSION_BUS_ADDRESS": "unix:path=/nonexistent/bus"}, {}):
+            reader, writer = os.pipe()
+            self.assertFalse(appmenu.stand_in(-1, writer, environ))
+            self.assertEqual(os.read(reader, 1), b"")
+            os.close(reader)
 
 
 @unittest.skipUnless(shutil.which("dbus-daemon"), "needs dbus-daemon")
@@ -88,43 +91,27 @@ class BusTests(unittest.TestCase):
         return self.client.call(appmenu.REGISTRAR, "/com/canonical/AppMenu/Registrar", appmenu.REGISTRAR, member, signature, body)
 
     def test_the_stand_in_owns_the_name_answers_apps_and_lets_go_when_told(self):
-        alive, ready, result = threading.Event(), threading.Event(), []
-        alive.set()
-        thread = threading.Thread(target=lambda: result.append(appmenu.stand_in(alive.is_set, ready.set, self.environ, 0.02)))
+        result = []
+        app = _fakes.Pipe(self)
+        reader, writer = os.pipe()
+        self.addCleanup(os.close, reader)
+        thread = threading.Thread(target=lambda: result.append(appmenu.stand_in(app.reader, writer, self.environ)))
         thread.start()
         self.addCleanup(thread.join, 10)
-        self.addCleanup(alive.clear)
-        self.assertTrue(ready.wait(10))
+        self.addCleanup(app.end)
+        self.assertEqual(os.read(reader, 1), b"1")
         self.assertEqual(self.owner().kind, appmenu.METHOD_RETURN)
         reply = self.registrar("RegisterWindow", "uo", bytes(appmenu.Writer().uint32(0x4200001).string(MENU_PATH).data))
         self.assertEqual((reply.kind, reply.body), (appmenu.METHOD_RETURN, b""))
         self.assertEqual(self.registrar("UnregisterWindow", "u", bytes(appmenu.Writer().uint32(0x4200001).data)).kind, appmenu.METHOD_RETURN)
         with self.assertRaises(OSError):
             self.registrar("GetMenuForWindow", "u", bytes(appmenu.Writer().uint32(0x4200001).data))
-        self.assertFalse(appmenu.stand_in(lambda: True, environ=self.environ))
-        alive.clear()
+        self.assertFalse(appmenu.stand_in(-1, os.open(os.devnull, os.O_WRONLY), self.environ))
+        app.end()
         thread.join(10)
         self.assertEqual(result, [True])
         with self.assertRaises(OSError):
             self.owner()
-
-    def test_a_helper_stands_in_while_the_app_runs(self):
-        app = subprocess.Popen(["sleep", "30"])
-        self.addCleanup(app.kill)
-        with mock.patch.dict(os.environ, self.environ):
-            self.assertTrue(appmenu.watch(app.pid))
-        self.assertEqual(self.owner().kind, appmenu.METHOD_RETURN)
-        app.kill()
-        app.wait()
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline:
-            try:
-                self.owner()
-            except OSError:
-                break
-            time.sleep(0.05)
-        else:
-            self.fail("the helper kept the name after the app exited")
 
 
 if __name__ == "__main__":

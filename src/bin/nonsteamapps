@@ -4,9 +4,9 @@
 # (apps/youtube and so on), which becomes "nonsteamapps launch <app>".
 set -Eeuo pipefail
 
-app_home=$(cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/.." && pwd -P)
-name=$(basename -- "$0")
+self=$(readlink -f -- "${BASH_SOURCE[0]}")
+name=${0##*/}
 if [[ $name != nonsteamapps ]]; then
     set -- launch "$name" "$@"
 fi
-exec python3 -B -E -s "$app_home/lib/nonsteamapps-cli" "$@"
+exec python3 -I -S "${self%/bin/*}/lib/nonsteamapps-cli" "$@"

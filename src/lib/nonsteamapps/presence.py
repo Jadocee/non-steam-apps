@@ -17,8 +17,6 @@ for a minute, for an app started in that time, before Steam may have saved it to
 from __future__ import annotations
 
 import fcntl
-import os
-import signal
 import subprocess
 import time
 from contextlib import contextmanager
@@ -34,7 +32,6 @@ OFFLINE, ONLINE, AWAY, INVISIBLE = 0, 1, 3, 7
 HIDDEN = (OFFLINE, INVISIBLE)
 URL = "steam://friends/status/{}"
 STATE_FILE = "presence.json"
-POLL = 0.5
 TIMEOUT = 20
 RECENT = 60
 
@@ -79,7 +76,7 @@ class Presence:
     def hide(self, pid: int) -> Tuple[bool, Optional[str]]:
         """Count ``pid`` among the apps that run; return whether its start makes the account invisible, and what to log.
 
-        The first app to start while the account is visible makes it invisible, through :meth:`watch`; the
+        The first app to start while the account is visible makes it invisible, through :meth:`send`; the
         others find it so.
         """
         with self._locked():
@@ -121,30 +118,6 @@ class Presence:
             self._save({"previous": record.get("previous"), "changed": False, "restored": time.time()})
             return f"set the Steam account back to {name}" if sent else f"could not set the Steam account back to {name}"
 
-    def watch(self, pid: int, invisible: bool) -> int:
-        """Start a process that makes the account invisible when asked, then calls :meth:`release` once ``pid`` has ended.
-
-        It also ends when Steam stops the app, which signals every process the app started. The app starts
-        meanwhile, without waiting for Steam. Returns the process's ID.
-        """
-        child = os.fork()
-        if child:
-            return child
-        try:
-            stopping: List[int] = []
-            for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-                signal.signal(number, lambda received, frame: stopping.append(received))
-            begun = started(pid)
-            if invisible and not self.send("invisible"):
-                print("  could not reach Steam to make the account invisible; friends see the app", flush=True)
-            while begun and not stopping and started(pid) == begun:
-                time.sleep(POLL)
-            message = self.release(pid)
-            if message:
-                print(f"  {message}", flush=True)
-        finally:
-            os._exit(0)
-
     def send(self, name: str) -> bool:
         """Set the account's status with ``steam://friends/status/<name>``, sent only to a Steam that runs."""
         steam = self.steam or steamclient.command()
@@ -171,7 +144,4 @@ class Presence:
         self.file.parent.mkdir(parents=True, exist_ok=True)
         with open(self.file.with_name(self.file.name + ".lock"), "w") as handle:
             fcntl.flock(handle, fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                fcntl.flock(handle, fcntl.LOCK_UN)
+            yield

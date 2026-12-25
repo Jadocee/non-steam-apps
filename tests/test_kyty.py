@@ -220,12 +220,13 @@ class HomeTests(unittest.TestCase):
 
     def test_a_new_account_gets_the_game_folders_saved_last(self):
         older, newer, empty = (self.home.parent / name / kyty.SETTINGS_FILE for name in ("1", "2", "3"))
-        for path, text in ((older, "[Launcher]\ngame_dirs=/old\n"), (newer, "[MainDialog]\ngame_dirs=/not-here\n[Launcher]\ngame_dirs=/run/media/deck/SD/PS5, /home/deck/PS5\n"),
+        for path, text in ((older, "[Launcher]\ngame_dirs = /old\n"), (newer, "[MainDialog]\ngame_dirs=/not-here\n[Launcher]\ngame_dirs=/run/media/deck/SD/PS5, /home/deck/PS5\n"),
                            (empty, "[Launcher]\nsize=0\n")):
             path.parent.mkdir(parents=True)
             path.write_text(text)
         os.utime(older, (1, 1))
         self.assertEqual(kyty.game_folders([older, newer, empty]), "/run/media/deck/SD/PS5, /home/deck/PS5")
+        self.assertEqual(kyty.game_folders([older]), "/old")
         self.assertIsNone(kyty.game_folders([empty, self.home / "missing.ini"]))
 
     def test_a_users_own_file_in_the_folder_is_never_replaced(self):

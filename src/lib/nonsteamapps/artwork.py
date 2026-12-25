@@ -332,8 +332,6 @@ class Browser:
         self._last += 1
         try:
             os.write(self._writer, devtools.command(self._last, method, params, session))
-        except BrokenPipeError as exc:
-            raise BrowserError("the browser closed its DevTools pipe") from exc
         except OSError as exc:
             raise BrowserError("the browser closed its DevTools pipe") from exc
         deadline = time.monotonic() + (timeout or self.timeout)

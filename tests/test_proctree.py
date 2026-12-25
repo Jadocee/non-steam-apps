@@ -42,6 +42,25 @@ class ProcTests(unittest.TestCase):
         self.assertEqual(proctree.parents(self.proc), {20: 9})
         self.assertEqual(proctree.started(20, self.proc), "22")
 
+    def test_a_process_is_as_old_as_the_time_since_it_started(self):
+        self.process(20, b"steam")
+        ticks = os.sysconf("SC_CLK_TCK")
+        (self.proc / "uptime").write_text(f"{22 / ticks + 90:.2f} 400.00\n")
+        self.assertAlmostEqual(proctree.age(20, self.proc), 90.0, places=2)
+        self.assertEqual(proctree.age(99, self.proc), 0.0)
+        (self.proc / "uptime").unlink()
+        self.assertEqual(proctree.age(20, self.proc), 0.0)
+
+    def test_a_process_runs_in_the_innermost_unit(self):
+        for cgroup, unit in (("0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-steam@autostart.service\n", "app-steam@autostart.service"),
+                             ("0::/user.slice/user-1000.slice/user@1000.service/session.slice/steam.service/child\n", "steam.service"),
+                             ("0::/user.slice/user-1000.slice/session-3.scope\n", "session-3.scope"), ("0::/\n", "")):
+            with self.subTest(cgroup):
+                (self.proc / "20").mkdir(exist_ok=True)
+                (self.proc / "20" / "cgroup").write_text(cgroup)
+                self.assertEqual(proctree.unit(20, self.proc), unit)
+        self.assertEqual(proctree.unit(99, self.proc), "")
+
     def test_only_this_users_processes_are_named(self):
         self.process(12, b"konsole")
         (self.proc / "self").mkdir()

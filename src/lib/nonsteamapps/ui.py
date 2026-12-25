@@ -30,7 +30,8 @@ class Abort(RuntimeError):
 
 
 def _say(text: str) -> None:
-    with paused():
+    """Print ``text`` above the progress bar. Where the terminal has gone, as with an SSH connection that ended, the work goes on without it."""
+    with contextlib.suppress(OSError), paused():
         print(text, file=sys.stderr)
 
 
@@ -58,7 +59,8 @@ def error(message: str) -> None:
 
 
 def bold(text: str) -> str:
-    return _paint("1", text)
+    """``text`` in bold, for standard output."""
+    return f"\033[1m{text}\033[0m" if sys.stdout.isatty() and not os.environ.get("NO_COLOR") else text
 
 
 def interactive() -> bool:
@@ -73,17 +75,21 @@ def interactive() -> bool:
 
 
 def confirm(question: str, default: bool = False, unattended: Optional[bool] = None) -> bool:
-    """Ask a yes/no question on the terminal; without one, return ``unattended``, or else ``default``."""
+    """Ask a yes/no question on the terminal; without one, return ``unattended``, or else ``default``.
+
+    Enter answers ``default``; an end of input, as by Ctrl+D or a terminal that closes, is a no.
+    """
     if assume_yes:
         return True
     try:
         with paused(), open("/dev/tty", "w", encoding="utf-8") as output, open("/dev/tty", encoding="utf-8") as answers:
             output.write(f"{_paint('33', '?')} {question} {'[Y/n]' if default else '[y/N]'} ")
             output.flush()
-            reply = answers.readline().strip().lower()
+            answer = answers.readline()
     except OSError:
         return default if unattended is None else unattended
-    return default if not reply else reply in ("y", "yes")
+    reply = answer.strip().lower()
+    return reply in ("y", "yes") if reply else default and bool(answer)
 
 
 @contextlib.contextmanager

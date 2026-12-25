@@ -1,11 +1,7 @@
-import contextlib
-import io
 import json
 import os
-import signal
 import subprocess
 import tempfile
-import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -132,23 +128,6 @@ class PresenceTests(unittest.TestCase):
             self.assertEqual(keeper.hide(app.pid), (False, "the steam command was not found, so friends see the app"))
             self.assertIsNone(keeper.release(app.pid))
             self.assertFalse(keeper.send("online"))
-
-    def test_the_watcher_hides_the_account_then_brings_it_back_when_the_app_ends_or_steam_stops_it(self):
-        app = self.app("0.3")
-        with contextlib.redirect_stdout(io.StringIO()):
-            watcher = self.keeper.watch(app.pid, self.keeper.hide(app.pid)[0])
-        app.wait()
-        self.assertEqual(os.waitpid(watcher, 0)[1], 0)
-        self.assertEqual(self.steam.statuses(), ["invisible", "online"])
-        app = self.app()
-        with contextlib.redirect_stdout(io.StringIO()):
-            watcher = self.keeper.watch(app.pid, self.keeper.hide(app.pid)[0])
-        self.assertEqual(self.steam.statuses(count=3)[2:], ["invisible"])
-        time.sleep(0.2)
-        os.kill(watcher, signal.SIGTERM)
-        self.assertEqual(os.waitpid(watcher, 0)[1], 0)
-        self.assertEqual(self.steam.statuses(), ["invisible", "online", "invisible", "online"])
-        self.assertIsNone(app.poll())
 
 
 if __name__ == "__main__":

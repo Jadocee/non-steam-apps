@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -83,6 +84,20 @@ while True:
         else:
             connection.send(appmenu.ERROR, {**reply, appmenu.ERROR_NAME: "org.freedesktop.DBus.Error.UnknownMethod"})
 """
+
+
+class Pipe:
+    """Stands in for an app's pidfd: ``reader`` turns readable at :meth:`end`."""
+
+    def __init__(self, case) -> None:
+        self.reader, self.writer = os.pipe()
+        case.addCleanup(os.close, self.reader)
+        case.addCleanup(self.end)
+
+    def end(self) -> None:
+        if self.writer is not None:
+            os.close(self.writer)
+            self.writer = None
 
 
 def media_players(folder: Path, address: str, *players: str, wrapped: bool = False) -> subprocess.Popen:
@@ -355,6 +370,34 @@ def add_controller_templates(root: Path) -> Path:
         controller_layout("controller_mobile_touch", "Gamepad", gamepad_groups(("button_escape",))), encoding="utf-8"
     )
     return folder
+
+
+def add_switch_template(root: Path) -> Path:
+    """Valve's Gamepad layout for a Switch controller, which NonSteamApps takes for a Steam Frame's while Valve has none for that."""
+    path = controllers.templates_dir(root) / "controller_switch_pro_gamepad_joystick.vdf"
+    path.write_text(controller_layout("controller_switch_pro", "Gamepad", gamepad_groups((*XBOX_SWITCH, "button_back_left", "button_back_right"))),
+                    encoding="utf-8")
+    return path
+
+
+CECD_LEFT_OUT = (
+    "device-root-menu", "device-setup-menu", "contents-menu", "favorite-menu", "media-top-menu",
+    "media-context-sensitive-menu", "display-information", "help", "electronic-program-guide",
+    "initial-configuration", "internet", "video-on-demand", "timer-programming", "data",
+)
+
+
+def set_setting(path: Path, key: str, value: str) -> None:
+    """Change ``key`` in a settings file in place, appending it when absent."""
+    lines = Path(path).read_text(encoding="utf-8").splitlines()
+    pattern = re.compile(rf"\s*{re.escape(key)}\s*=")
+    for index, line in enumerate(lines):
+        if pattern.match(line):
+            lines[index] = f"{key}={value}"
+            break
+    else:
+        lines.append(f"{key}={value}")
+    Path(path).write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def make_program(directory: Path) -> Path:

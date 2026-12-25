@@ -93,8 +93,13 @@ class CompatToolTests(unittest.TestCase):
         self.assertEqual(self.path.stat().st_mtime_ns, stamp)
 
     def test_removed_shortcuts_lose_their_entries(self):
-        self.assertEqual(compat.clear(self.root, [CLEARED], everything=True), {})
+        self.assertEqual(compat.clear(self.root, gone=[CLEARED]), {})
         self.assertEqual(mapping_keys(self.path), ["0", "2147483649", "1245620"])
+
+    def test_the_backup_is_the_file_from_before_both_changes(self):
+        self.assertEqual(compat.clear(self.root, [FORCED], [CLEARED]), {FORCED: "proton_experimental"})
+        self.assertEqual(mapping_keys(self.path), ["0", "1245620"])
+        self.assertEqual(self.path.with_name("config.vdf.nonsteamapps.bak").read_text(), CONFIG)
 
     def test_a_missing_or_damaged_file_is_left_alone(self):
         self.path.write_text('"InstallConfigStore" {')

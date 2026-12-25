@@ -98,7 +98,6 @@ class Build:
     date: str = ""
     subject: str = ""
     flatpak: str = ""
-    built: str = ""
 
 
 def describe(build: Optional[Build]) -> str:
@@ -237,7 +236,7 @@ class Builder:
     def record(self) -> Path:
         return self.root / RECORD
 
-    def builds(self) -> List[Build]:
+    def versions(self) -> List[Build]:
         """The builds the repository keeps, newest first."""
         names = [field.name for field in fields(Build)]
         return [Build(**{name: str(entry.get(name, "")) for name in names}) for entry in read_json(self.record).get("builds", [])]
@@ -255,7 +254,7 @@ class Builder:
         installed = self.installed_commit()
         if not installed:
             return None
-        return next((build for build in self.builds() if build.flatpak == installed), Build(commit="", flatpak=installed))
+        return next((build for build in self.versions() if build.flatpak == installed), Build(commit="", flatpak=installed))
 
     def latest(self) -> str:
         """The newest commit on the branch."""
@@ -275,14 +274,14 @@ class Builder:
         current = self.current()
         if current and current.commit == latest:
             return None
-        kept = next((build for build in self.builds() if build.commit == latest), None)
+        kept = next((build for build in self.versions() if build.commit == latest), None)
         if kept and self._deploy(kept):
             return kept
         return self.build(latest)
 
     def rollback(self) -> Build:
         """Install the build before the installed one, where the repository keeps it, and keep Flatpak from updating it."""
-        builds, current = self.builds(), self.current()
+        builds, current = self.versions(), self.current()
         older = builds[builds.index(current) + 1:] if current in builds else builds if current else []
         if not older:
             raise BuildError(f"no older build of {NAME} is kept to switch back to")
@@ -326,8 +325,8 @@ class Builder:
                 subject = f"{NAME} {build.commit[:8]}" + (f": {build.subject}" if build.subject else "")
                 self._call("build-export", f"--subject={subject}", str(self.repo), str(self.stage), FLATPAK_BRANCH)
                 self._call("build-update-repo", "--prune", f"--prune-depth={KEEP - 1}", str(self.repo))
-                built = Build(build.commit, build.date, build.subject, self._repo_commit(), time.strftime("%Y-%m-%dT%H:%M:%S%z"))
-                self._save([built, *[old for old in self.builds() if old.flatpak != built.flatpak]][:KEEP])
+                built = Build(build.commit, build.date, build.subject, self._repo_commit())
+                self._save([built, *[old for old in self.versions() if old.flatpak != built.flatpak]][:KEEP])
                 if not self._deploy(built):
                     raise BuildError(f"{APP_ID} was exported to {self.repo} but not installed from it")
             except BuildError as exc:

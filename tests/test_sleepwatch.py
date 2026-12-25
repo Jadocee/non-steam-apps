@@ -79,6 +79,7 @@ class AppliesTests(unittest.TestCase):
         self.assertFalse(sleepwatch.applies(None, youtube, deck))
         self.assertTrue(sleepwatch.applies(None, youtube, device.Device("Fremont")))
         self.assertTrue(sleepwatch.applies(None, youtube, device.Device()))
+        self.assertFalse(sleepwatch.applies(None, youtube, device.Device("Deckard", "aarch64")))
 
     def test_the_apps_that_stay_open_are_those_where_closing_could_lose_work(self):
         self.assertEqual(sorted(app.id for app in apps.APPS if app.stays_open_in_sleep),
@@ -150,6 +151,11 @@ class Processes:
         self.script.write_text(TREE)
         self.lines = []
 
+    def pidfd(self, pid):
+        descriptor = os.pidfd_open(pid)
+        self.addCleanup(os.close, descriptor)
+        return descriptor
+
     def start(self, role, name):
         program = self.folder / name
         _fakes.sleeper(program)
@@ -163,20 +169,20 @@ class Processes:
 class CloseTests(Processes, unittest.TestCase):
     def test_the_app_is_asked_to_quit_and_given_time_to_close(self):
         process = self.start("app", "vacuumtube")
-        self.assertTrue(sleepwatch.close(process.pid, process.pid, "VacuumTube", grace=5, log=self.lines.append))
+        self.assertTrue(sleepwatch.close(self.pidfd(process.pid), process.pid, "VacuumTube", grace=5, log=self.lines.append))
         self.assertTrue((self.folder / "vacuumtube-term").exists())
         self.assertEqual(self.lines, ["  closed VacuumTube"])
 
     def test_an_app_that_does_not_quit_is_left_once_the_grace_is_over(self):
         process = self.start("stubborn", "jellyfin")
         started = time.monotonic()
-        self.assertFalse(sleepwatch.close(process.pid, process.pid, "Jellyfin", grace=0.3, log=self.lines.append))
+        self.assertFalse(sleepwatch.close(self.pidfd(process.pid), process.pid, "Jellyfin", grace=0.3, log=self.lines.append))
         self.assertLess(time.monotonic() - started, 3)
         self.assertTrue(wait_for(lambda: (self.folder / "jellyfin-term").exists()))
         self.assertEqual(self.lines, ["  Jellyfin did not close within 0.3 seconds"])
 
     def test_nothing_to_close_is_said(self):
-        self.assertFalse(sleepwatch.close(os.getpid(), None, "VLC", log=self.lines.append))
+        self.assertFalse(sleepwatch.close(-1, None, "VLC", log=self.lines.append))
         self.assertEqual(self.lines, ["  VLC could not be found to close"])
 
 
@@ -285,7 +291,7 @@ class BusTests(Processes, unittest.TestCase):
     def follow(self, pid, app_id="rocks.shy.VacuumTube", grace=5.0):
         result = {}
         thread = threading.Thread(target=lambda: result.setdefault("closed", sleepwatch.follow(
-            pid, app_id, "VacuumTube", LAUNCHER, environ=self.environ, grace=grace, flatpak=self.fake.command, log=self.lines.append)))
+            self.pidfd(pid), pid, app_id, "VacuumTube", LAUNCHER, environ=self.environ, grace=grace, flatpak=self.fake.command, log=self.lines.append)))
         thread.start()
         self.addCleanup(thread.join, 15)
         return thread, result
@@ -351,7 +357,7 @@ class BusTests(Processes, unittest.TestCase):
 
     def test_without_a_system_bus_the_app_is_left_alone(self):
         lines = []
-        self.assertFalse(sleepwatch.follow(os.getpid(), "", "VLC", LAUNCHER, environ={"DBUS_SYSTEM_BUS_ADDRESS": "unix:path=/nonexistent/bus"},
+        self.assertFalse(sleepwatch.follow(-1, os.getpid(), "", "VLC", LAUNCHER, environ={"DBUS_SYSTEM_BUS_ADDRESS": "unix:path=/nonexistent/bus"},
                                            log=lines.append))
         self.assertEqual(len(lines), 1)
         self.assertTrue(lines[0].startswith("  cannot close VLC before sleep: "))

@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import _fakes
 import _paths  # noqa: F401
 from nonsteamapps import remote
 
@@ -44,11 +45,11 @@ class CecdTests(unittest.TestCase):
     def test_the_mappings_keep_cecds_own_but_the_tv_menus_whose_keys_tvs_leave_pressed(self):
         names = dict(remote.CECD_MAPPINGS)
         self.assertEqual(len(names), len(remote.CECD_MAPPINGS))
-        self.assertFalse(set(names) & set(remote.CECD_LEFT_OUT))
+        self.assertFalse(set(names) & set(_fakes.CECD_LEFT_OUT))
         self.assertEqual({name: names[name] for name in ("select", "up", "down", "left", "right", "back", "play", "pause", "f1")},
                          {"select": 28, "up": 103, "down": 108, "left": 105, "right": 106, "back": 1, "play": 200, "pause": 201, "f1": 401})
-        self.assertEqual((len(names), len(remote.CECD_LEFT_OUT)), (60, 14))
-        self.assertIn("device-root-menu", remote.CECD_LEFT_OUT)
+        self.assertEqual((len(names), len(_fakes.CECD_LEFT_OUT)), (60, 14))
+        self.assertIn("device-root-menu", _fakes.CECD_LEFT_OUT)
         text = remote.cecd_fragment()
         self.assertTrue(text.startswith("# NonSteamApps: "))
         self.assertIn('[mappings]\n"select" = 28\n', text)

@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 import _fakes
-import _paths  # noqa: F401
+import _paths
 from nonsteamapps import apps, layouts, vdf
 
 
@@ -112,6 +112,31 @@ class FilesLayoutTests(unittest.TestCase):
             "controller_xboxone_gamepad_joystick.vdf",
             "controller_xboxone_nonsteamapps_minecraft.vdf",
         ])
+
+    def test_a_steam_frame_gets_its_layouts_from_a_switch_controllers_until_valve_has_its_own(self):
+        _fakes.add_switch_template(self.root)
+        frame, name = "controller_steamframe_pair", "controller_steamframe_pair_nonsteamapps_files.vdf"
+        self.assertNotIn(frame, layouts.install(self.root, [layouts.FILES])[0][layouts.FILES.title])
+        with _paths.on_device("steam-frame"):
+            self.assertEqual(layouts.install(self.root, [layouts.FILES])[0][layouts.FILES.title][frame], name)
+            layout = self.read(name)
+            self.assertEqual(find(find(layout, "controller_mappings"), "controller_type"), frame)
+            found = groups(layout)
+            self.assertEqual([key for key, _ in find(found["switch"], "inputs")], ["button_escape", "button_menu", "left_bumper", "right_bumper"])
+            self.assertFalse({"left_trackpad", "right_trackpad"} & set(found))
+            self.assertEqual(bindings(found["button_diamond"], "button_a"), ["key_press RETURN, Open"])
+            switch = self.read("controller_switch_pro_nonsteamapps_files.vdf")
+            self.assertIn("button_capture", [key for key, _ in find(groups(switch)["switch"], "inputs")])
+            own = _fakes.controller_layout(frame, "Gamepad", _fakes.gamepad_groups(("button_escape", "left_grip")))
+            (self.folder / "controller_steamframe_pair_gamepad_joystick.vdf").write_text(own, encoding="utf-8")
+            layouts.install(self.root, [layouts.FILES])
+            self.assertNotIn("left_bumper", [key for key, _ in find(groups(self.read(name))["switch"], "inputs")])
+
+    def test_a_template_that_is_no_layout_leaves_out_only_the_layouts_made_from_it(self):
+        (self.folder / layouts.FILES.base).write_text('"other"\n{\n}\n')
+        found, _ = layouts.install(self.root, [layouts.FILES, layouts.MINECRAFT])
+        self.assertEqual(found[layouts.FILES.title], {})
+        self.assertTrue(found[layouts.MINECRAFT.title])
 
     def test_without_valves_base_layout_nothing_is_written(self):
         (self.folder / layouts.FILES.base).unlink()

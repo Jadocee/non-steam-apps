@@ -20,10 +20,9 @@ from __future__ import annotations
 
 import ctypes
 import os
+import select
 import time
 from typing import Callable, Collection, Iterable, List, Optional, Set, Tuple
-
-from .proctree import running
 
 IS_VIEWABLE = 2
 CLIENT_MESSAGE = 33
@@ -31,6 +30,7 @@ SELECTION_CLEAR = 29
 SELECTION_REQUEST = 30
 SELECTION_NOTIFY = 31
 SUBSTRUCTURE_NOTIFY = 1 << 19
+PROPERTY_CHANGE = 1 << 22
 SUBSTRUCTURE_REDIRECT = 1 << 20
 ADD = 1
 FROM_APPLICATION = 1
@@ -159,6 +159,7 @@ def library() -> Optional[ctypes.CDLL]:
         "XGetSelectionOwner": (ctypes.c_ulong, [ctypes.c_void_p, ctypes.c_ulong]),
         "XChangeProperty": (ctypes.c_int, [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_int, ctypes.c_int,
                                            ctypes.c_void_p, ctypes.c_int]),
+        "XSelectInput": (ctypes.c_int, [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_long]),
         "XPending": (ctypes.c_int, [ctypes.c_void_p]),
         "XNextEvent": (ctypes.c_int, [ctypes.c_void_p, ctypes.POINTER(Event)]),
         "XConnectionNumber": (ctypes.c_int, [ctypes.c_void_p]),
@@ -360,34 +361,41 @@ def left_fullscreen(windows: Iterable[Window], done: Set[int], seen: Set[int], i
     return left
 
 
-def keep_fullscreen(names: Collection[str], alive: Callable[[], bool], interval: float = 0.25, display: Optional[str] = None,
+def keep_fullscreen(names: Collection[str], app: int, display: Optional[str] = None,
                     missing: Callable[[List[str]], None] = lambda shown: None, patience: float = PATIENCE) -> int:
-    """Make each new window called one of ``names`` full screen while ``alive()``, and again one that leaves it (see
-    :func:`left_fullscreen`); return how many windows were. When none has shown after ``patience`` seconds, ``missing`` is
-    given what the windows shown then are called."""
+    """Make each new window called one of ``names`` full screen until the pidfd ``app`` says the app has ended, and again one
+    that leaves it (see :func:`left_fullscreen`); return how many windows were. When none has shown after ``patience``
+    seconds, ``missing`` is given what the windows shown then are called."""
     lib = library()
     if lib is None:
         return 0
     done: Set[int] = set()
     seen: Set[int] = set()
+    event = Event()
     deadline: Optional[float] = time.monotonic() + patience
     try:
         with Display(lib, display) as connection:
-            while alive():
+            lib.XSelectInput(connection.handle, connection.root, SUBSTRUCTURE_NOTIFY)
+            while True:
                 windows = connection.windows()
                 for window in matching(windows, names, done):
+                    lib.XSelectInput(connection.handle, window, PROPERTY_CHANGE)
                     connection.fullscreen(window)
                     done.add(window)
                 for window in left_fullscreen(windows, done, seen, connection.is_fullscreen):
                     connection.fullscreen(window)
-                if deadline and (done or time.monotonic() > deadline):
-                    if not done:
+                while not lib.XPending(connection.handle):
+                    left = None if done or deadline is None else max(0.0, deadline - time.monotonic())
+                    ready = select.select([app, lib.XConnectionNumber(connection.handle)], [], [], left)[0]
+                    if app in ready:
+                        return len(done)
+                    if not ready:
                         missing(sorted({kind or name for _, name, kind, shown, _ in windows if shown}))
-                    deadline = None
-                time.sleep(interval)
+                        deadline = None
+                while lib.XPending(connection.handle):
+                    lib.XNextEvent(connection.handle, ctypes.byref(event))
     except OSError:
-        pass
-    return len(done)
+        return len(done)
 
 
 def watch(names: Collection[str], pid: int) -> None:
@@ -396,7 +404,9 @@ def watch(names: Collection[str], pid: int) -> None:
 
     The launcher calls it with its own ID just before it becomes the app, and for a browser it starts.
     """
+    app = os.pidfd_open(pid)
     if os.fork():
+        os.close(app)
         return
 
     def missing(shown: List[str]) -> None:
@@ -404,6 +414,6 @@ def watch(names: Collection[str], pid: int) -> None:
               f"shown: {', '.join(shown) or 'none'}", flush=True)
 
     try:
-        keep_fullscreen(names, lambda: running(pid), missing=missing)
+        keep_fullscreen(names, app, missing=missing)
     finally:
         os._exit(0)

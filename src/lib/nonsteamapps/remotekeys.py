@@ -31,6 +31,7 @@ import os
 import select
 import signal
 import struct
+import sys
 import threading
 import time
 from pathlib import Path
@@ -39,6 +40,7 @@ from typing import Callable, Dict, Iterable, Mapping, Optional, Tuple
 from . import __version__, appmenu, cecwatch, inputs, systemd
 from .config import Paths, xdg_dir
 from .fsutil import atomic_write_bytes
+
 
 UNIT = "nonsteamapps-remote"
 CECD_UNIT = "cecd.service"
@@ -524,11 +526,7 @@ def span(nanoseconds: int) -> str:
     return f"{hours} h {minutes} min" if hours else f"{minutes} min" if minutes else f"{seconds} s"
 
 
-def _print(line: str) -> None:
-    print(line, flush=True)
-
-
-def serve(stop: int, environ: Mapping[str, str] = os.environ, log: Callable[[str], None] = _print,
+def serve(stop: int, environ: Mapping[str, str] = os.environ, log: Callable[[str], None] = print,
           make_keyboard: Callable[..., object] = Keyboard, devices: Path = inputs.DEVICES, ready: Callable[[], None] = lambda: None) -> int:
     """Type the TV remote's keys until the file descriptor ``stop`` has something to read; return the service's exit status.
 
@@ -592,7 +590,7 @@ def serve(stop: int, environ: Mapping[str, str] = os.environ, log: Callable[[str
         connection.close()
 
 
-def restore(environ: Mapping[str, str] = os.environ, log: Callable[[str], None] = _print) -> int:
+def restore(environ: Mapping[str, str] = os.environ, log: Callable[[str], None] = print) -> int:
     """Give ``cecd`` its keys back after the service stopped, as its ``ExecStopPost`` does, in case it could not itself."""
     if not unsilence(config_home(environ)):
         return 0
@@ -614,9 +612,10 @@ def restore(environ: Mapping[str, str] = os.environ, log: Callable[[str], None] 
     return 0
 
 
-def run(restoring: bool) -> int:
-    """The service's command: type the keys until systemd stops it, or with ``restoring`` give ``cecd`` its keys back."""
-    if restoring:
+def main() -> int:
+    """What the service runs, ``nonsteamapps remote-keys``: type the keys until systemd stops it, or with ``--restore`` give
+    ``cecd`` its keys back."""
+    if "--restore" in sys.argv:
         return restore()
     stop, signalled = os.pipe2(os.O_CLOEXEC | os.O_NONBLOCK)
     signal.set_wakeup_fd(signalled)
@@ -625,19 +624,12 @@ def run(restoring: bool) -> int:
     return serve(stop)
 
 
-def _unit(paths: Paths) -> bytes:
-    template = paths.program / "share" / "systemd" / f"{UNIT}.service"
-    return template.read_text(encoding="utf-8").replace("@LAUNCHER@", str(paths.launcher)).encode("utf-8")
-
-
 def install(paths: Paths) -> Optional[bool]:
     """Install and enable the service, which starts with ``cecd``, and start it afresh where ``cecd`` runs.
 
     Returns whether the service is new or changed, or ``None`` when systemd could not enable it.
     """
-    if not systemd.available():
-        return None
-    changed = atomic_write_bytes(paths.systemd / f"{UNIT}.service", _unit(paths))
+    changed = systemd.write_unit(paths, f"{UNIT}.service")
     if not (systemd.succeeds("daemon-reload") and systemd.succeeds("enable", f"{UNIT}.service")):
         return None
     if systemd.succeeds("is-active", "--quiet", CECD_UNIT):

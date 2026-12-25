@@ -56,7 +56,7 @@ class ControllerTests(unittest.TestCase):
         entry = self.configset("controller_neptune").get("prime video")
         self.assertEqual(entry.get("template"), "controller_neptune_webbrowser.vdf")
         self.assertEqual(controllers.entry_name('H.B/O: Max?'), "hbo max")
-        self.assertEqual(sorted(controllers.release(self.root, ACCOUNT, "Prime Video")), ["controller_neptune", "controller_xboxone"])
+        self.assertEqual(sorted(controllers.release(self.root, ACCOUNT, ["Prime Video"])), ["controller_neptune", "controller_xboxone"])
         self.assertIsNone(self.configset("controller_neptune").get("prime video"))
 
     def test_never_replaces_a_layout_the_user_picked(self):
@@ -68,7 +68,7 @@ class ControllerTests(unittest.TestCase):
         section = self.configset("controller_neptune")
         self.assertEqual(section.get("helium").get("workshop"), "12345")
         self.assertEqual(section.get("other game").get("template"), "x.vdf")
-        self.assertEqual(controllers.release(self.root, ACCOUNT, "Helium"), ["controller_xboxone"])
+        self.assertEqual(controllers.release(self.root, ACCOUNT, ["Helium"]), ["controller_xboxone"])
         self.assertEqual(self.configset("controller_neptune").get("helium").get("workshop"), "12345")
 
     def test_an_install_puts_its_layout_back_over_the_users_and_pending_says_when_a_refresh_would_write(self):

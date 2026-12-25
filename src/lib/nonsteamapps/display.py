@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import functools
 import os
 import re
-import shutil
 import subprocess
 from typing import Optional, Tuple
 
@@ -14,9 +14,10 @@ HANDHELD_SCALE = 1.25
 _SCREEN = re.compile(r"current (\d+) x (\d+)")
 
 
+@functools.cache
 def screen_size() -> Optional[Tuple[int, int]]:
     """The width and height of the screen apps start on, as xrandr reports it; in Game Mode, the resolution Steam runs the app at."""
-    if not os.environ.get("DISPLAY") or not shutil.which("xrandr"):
+    if not os.environ.get("DISPLAY"):
         return None
     try:
         output = subprocess.run(

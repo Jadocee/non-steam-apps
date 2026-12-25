@@ -353,6 +353,8 @@ check "Bitwarden's polkit action was removed again" test ! -e "$WORK/polkit/etc/
 check "the Helium profile and Helium's own folder kept no host for Bitwarden's extension" \
     test ! -e "$HELIUM_PROFILE/NativeMessagingHosts/com.8bit.bitwarden.json" -a ! -e "$HOME_DIR/.config/net.imput.helium/NativeMessagingHosts/com.8bit.bitwarden.json"
 check "NonSteamApps' controller layouts were removed" test -z "$(find "$TEMPLATES" -name '*_nonsteamapps_*')"
+run "$ROOT/uninstall.sh" --purge --yes >"$WORK/purge.log" 2>&1
+check "--purge afterwards deletes the sign-ins and settings that were kept" test ! -e "$PROGRAM" -a ! -e "$HOME_DIR/.config/nonsteamapps"
 
 if ((failed)); then
     echo "==> Sandbox test FAILED"

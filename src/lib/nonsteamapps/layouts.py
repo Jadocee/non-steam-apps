@@ -2,7 +2,7 @@
 
 Each layout starts from one of Valve's layouts for the Steam Deck, read from Steam's own templates folder,
 and changes only what its app needs. It is written for every controller type Valve ships a Gamepad layout
-for, keeping only the inputs that controller has, into ``controller_base/templates``, where Steam lists
+for, and on a Steam Frame for its own controllers (see :func:`_for_frame`), keeping only the inputs that controller has, into ``controller_base/templates``, where Steam lists
 layouts, and then assigned like Valve's own (see :mod:`controllers`).
 
 Steam's layouts name the Menu button (≡, Start) ``button_escape`` and the View button (⧉, Select)
@@ -93,7 +93,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
-from . import controllers, vdf
+from . import controllers, device, vdf
 from .fsutil import atomic_write_bytes
 
 PREFIX = "nonsteamapps_"
@@ -101,6 +101,9 @@ MENU = "button_escape"
 VIEW = "button_menu"
 WEB_BROWSER = "controller_neptune_webbrowser.vdf"
 GAMEPAD_AND_MOUSE = "controller_neptune_gamepad+mouse.vdf"
+FRAME = "controller_steamframe_pair"
+FRAME_STAND_IN = "controller_switch_pro"
+_NOT_ON_FRAME = ("button_back_left", "button_back_right", "button_capture")
 _ALWAYS_ON = "always_on_action"
 _QUIT_HELIUM = ["key_press LEFT_CONTROL, Quit", "key_press LEFT_SHIFT", "key_press W", "key_press Q"]
 _QUIT = ["key_press LEFT_CONTROL, Quit", "key_press Q"]
@@ -486,6 +489,17 @@ def build(layout: Layout, base: vdf.Pairs, target: vdf.Pairs, browser: Optional[
     return [("controller_mappings", [*header, *body, ("preset", preset), ("settings", copy.deepcopy(settings))])]
 
 
+def _for_frame(gamepad: vdf.Pairs) -> vdf.Pairs:
+    """A Gamepad layout for the Steam Frame's controllers, for which Valve has none yet, from that of :data:`FRAME_STAND_IN`:
+    a pad with the same sticks, triggers, bumpers and buttons, no trackpads, and a few buttons a Frame lacks."""
+    made = copy.deepcopy(gamepad)
+    mappings = _mappings(made)
+    mappings[:] = [(name, FRAME if name == "controller_type" else value) for name, value in mappings]
+    inputs = _find(_active_groups(mappings).get("switch", []), "inputs") or []
+    inputs[:] = [(name, value) for name, value in inputs if name not in _NOT_ON_FRAME]
+    return made
+
+
 def install(root: Path, wanted: Iterable[Layout]) -> Tuple[Dict[str, Dict[str, str]], List[str]]:
     """Write the ``wanted`` layouts for each controller type with a Valve Gamepad layout. Return each layout's files, by its
     title and controller type, and the titles of the layouts whose files were missing or out of date."""
@@ -494,17 +508,20 @@ def install(root: Path, wanted: Iterable[Layout]) -> Tuple[Dict[str, Dict[str, s
     @functools.cache
     def read(name: str) -> Optional[vdf.Pairs]:
         try:
-            return vdf.loads_pairs((directory / name).read_text(encoding="utf-8", errors="replace"))
+            found = vdf.loads_pairs((directory / name).read_text(encoding="utf-8", errors="replace"))
         except (OSError, vdf.VdfError):
             return None
+        return found if isinstance(_find(found, "controller_mappings"), list) else None
 
-    gamepads = [read(name) for kind, name in sorted(controllers.find_templates(root, "Gamepad").items()) if not kind.startswith("controller_mobile")]
+    gamepads = {kind: read(name) for kind, name in sorted(controllers.find_templates(root, "Gamepad").items()) if not kind.startswith("controller_mobile")}
+    if device.current().frame and FRAME not in gamepads and gamepads.get(FRAME_STAND_IN):
+        gamepads[FRAME] = _for_frame(gamepads[FRAME_STAND_IN])
     files: Dict[str, Dict[str, str]] = {}
     written: List[str] = []
     for layout in wanted:
         files[layout.title] = {}
         base = read(layout.base)
-        for target in filter(None, gamepads if base else []):
+        for target in filter(None, gamepads.values() if base else []):
             built = build(layout, base, target, read(WEB_BROWSER))
             if built is None:
                 continue

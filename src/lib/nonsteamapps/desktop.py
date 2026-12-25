@@ -25,7 +25,6 @@ from .apps import set_ini
 from .fsutil import atomic_write_bytes, atomic_write_json, read_json
 
 PLASMA = "org.kde.plasmashell"
-LAYOUT = "plasma-org.kde.plasma.desktop-appletsrc"
 TASK_MANAGERS = ("org.kde.plasma.taskmanager", "org.kde.plasma.icontasks")
 DEFAULT_LAUNCHERS = (
     "applications:systemsettings.desktop",

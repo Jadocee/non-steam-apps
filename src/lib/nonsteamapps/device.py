@@ -82,14 +82,18 @@ class Device:
         return self.name == STEAM_DECK
 
     @property
+    def frame(self) -> bool:
+        return self.name == STEAM_FRAME
+
+    @property
     def portable(self) -> bool:
         """Whether the device runs on a battery and sleeps whenever it is put down."""
-        return self.name in (STEAM_DECK, STEAM_FRAME)
+        return self.steam_deck or self.frame
 
     @property
     def tv(self) -> bool:
         """Whether the device can show its picture on a TV, as all but the Steam Frame can."""
-        return self.board != FRAME_BOARD
+        return not self.frame
 
     @property
     def hdr(self) -> bool:

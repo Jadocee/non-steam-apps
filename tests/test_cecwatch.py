@@ -4,13 +4,11 @@ import select
 import shutil
 import struct
 import subprocess
-import sys
 import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
-from unittest import mock
 
 import _fakes
 from nonsteamapps import appmenu, apps, cecwatch, mpris
@@ -114,8 +112,8 @@ class WireTests(unittest.TestCase):
 
     def test_without_a_bus_nothing_is_followed(self):
         lines = []
-        self.assertEqual(cecwatch.follow(lambda: True, environ={"DBUS_SESSION_BUS_ADDRESS": "unix:path=/nonexistent/bus"}, log=lines.append), (False, 0))
-        self.assertEqual(cecwatch.follow(lambda: True, environ={}, log=lines.append), (False, 0))
+        self.assertEqual(cecwatch.follow(-1, environ={"DBUS_SESSION_BUS_ADDRESS": "unix:path=/nonexistent/bus"}, log=lines.append), (False, 0))
+        self.assertEqual(cecwatch.follow(-1, environ={}, log=lines.append), (False, 0))
         self.assertEqual(len(lines), 2)
         self.assertTrue(all(line.startswith("  cannot follow the TV remote's keys") for line in lines))
 
@@ -304,35 +302,17 @@ class BusTests(unittest.TestCase):
         self.addCleanup(_fakes.stop_media, process)
         return process
 
-    def watch(self, pid, **options):
-        """Start the helper as the launcher does, with its lines in a log file; return its ID and the log."""
-        log = self.folder / "app.log"
-        sys.stdout.flush()
-        saved = os.dup(1)
-        try:
-            descriptor = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
-            os.dup2(descriptor, 1)
-            os.close(descriptor)
-            with mock.patch.dict(os.environ, self.environ):
-                helper = cecwatch.watch(pid, self.timeout, **options)
-        finally:
-            os.dup2(saved, 1)
-            os.close(saved)
-        self.assertGreater(helper, 0)
-        return helper, log
-
     def follow(self, players=None):
-        alive, ready, lines, result = threading.Event(), threading.Event(), [], []
-        alive.set()
+        app, ready, lines, result = _fakes.Pipe(self), threading.Event(), [], []
         thread = threading.Thread(target=lambda: result.append(
-            cecwatch.follow(alive.is_set, ready.set, self.environ, lines.append, self.timeout, 0.01, players=players)))
+            cecwatch.follow(app.reader, ready.set, self.environ, lines.append, self.timeout, players=players)))
         thread.start()
         self.addCleanup(thread.join, 10)
-        self.addCleanup(alive.clear)
+        self.addCleanup(app.end)
         self.assertTrue(ready.wait(10))
 
         def stop():
-            alive.clear()
+            app.end()
             thread.join(10)
             return result
 
@@ -379,22 +359,18 @@ class BusTests(unittest.TestCase):
         self.assertEqual(stop(), [(True, 0)])
         self.assertEqual(fake.reloads, 0)
 
-    def test_a_helper_follows_while_the_app_runs_and_writes_to_its_log(self):
+    def test_the_signals_are_followed_until_the_app_has_ended(self):
         app = subprocess.Popen(["sleep", "30"])
         self.addCleanup(app.wait)
         self.addCleanup(app.kill)
-        helper, log = self.watch(app.pid)
-        self.assertTrue(wait_for(lambda: "following the TV remote's keys" in log.read_text()))
-        fake = self.cecd()
-        fake.press(b"\x0d")
-        self.assertTrue(wait_for(lambda: fake.reloads == 1))
+        following = os.pidfd_open(app.pid)
+        self.addCleanup(os.close, following)
+        result = []
+        thread = threading.Thread(target=lambda: result.append(cecwatch.follow(following, environ=self.environ, log=lambda line: None)))
+        thread.start()
         app.kill()
-        app.wait()
-        self.assertTrue(wait_for(lambda: os.waitpid(helper, os.WNOHANG)[0] == helper), "the helper outlived the app")
-        text = log.read_text()
-        self.assertIn("  CEC 1.000 0>4: 44 0d\n", text)
-        self.assertIn("  the TV left 0d pressed without letting go; cecd reloads to let its key go\n", text)
-        self.assertNotIn("following the TV's input", text)
+        thread.join(10)
+        self.assertEqual(result, [(True, 0)])
 
     def test_the_app_pauses_when_the_tv_switches_to_another_input_and_no_other_player_does(self):
         fake = self.cecd()
@@ -438,17 +414,6 @@ class BusTests(unittest.TestCase):
         stop()
         self.assertEqual(fake.calls, [])
         self.assertEqual(_fakes.paused(self.folder), [])
-
-    def test_a_helper_started_to_pause_pauses_the_app_it_follows(self):
-        app = self.media(f"{YOUTUBE}=Playing", wrapped=True)
-        helper, log = self.watch(app.pid, pausing="YouTube")
-        self.assertTrue(wait_for(lambda: "following the TV's input, to pause YouTube" in log.read_text()))
-        fake = self.cecd()
-        fake.receive(0, 0xF, "86 30 00")
-        self.assertTrue(wait_for(lambda: "  the TV switched to 3.0.0.0; paused YouTube\n" in log.read_text()))
-        _fakes.stop_media(app)
-        self.assertTrue(wait_for(lambda: os.waitpid(helper, os.WNOHANG)[0] == helper), "the helper outlived the app")
-        self.assertEqual(_fakes.paused(self.folder), [YOUTUBE])
 
 
 class BusClientTests(unittest.TestCase):

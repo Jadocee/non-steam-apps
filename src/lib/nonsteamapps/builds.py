@@ -226,7 +226,7 @@ class Builds:
             if target.exists():
                 shutil.rmtree(target)
             tree.rename(target)
-        except (tarfile.TarError, lzma.LZMAError, zlib.error, EOFError) as exc:
+        except (tarfile.TarError, lzma.LZMAError, zlib.error, EOFError, OSError) as exc:
             raise BuildError(f"could not unpack {archive.name}: {exc}") from exc
         finally:
             shutil.rmtree(staging, ignore_errors=True)
@@ -284,17 +284,19 @@ class Builds:
                 return build.tag
             archive = self.download(build)
         name = f"{self.label} {self.describe(build.tag)}"
-        if verify:
-            flaw = self.flaw(archive, build)
-            if flaw:
-                raise BuildError(f"{name} failed its check: {flaw}")
-            ui.ok(f"Checked {name} {self.checked}")
-        else:
-            ui.warn(f"Installing {name} without checking that it is the project's own (--skip-verify)")
-        self.unpack(archive, build)
+        try:
+            if verify:
+                flaw = self.flaw(archive, build)
+                if flaw:
+                    raise BuildError(f"{name} failed its check: {flaw}")
+                ui.ok(f"Checked {name} {self.checked}")
+            else:
+                ui.warn(f"Installing {name} without checking that it is the project's own (--skip-verify)")
+            self.unpack(archive, build)
+        finally:
+            shutil.rmtree(self.downloads, ignore_errors=True)
         self.activate(build.tag)
         self.prune()
-        shutil.rmtree(self.downloads, ignore_errors=True)
         return build.tag
 
     def update(self, asked: bool = True) -> Optional[str]:

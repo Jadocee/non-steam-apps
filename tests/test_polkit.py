@@ -7,7 +7,7 @@ from unittest import mock
 
 import _fakes
 import _paths
-from nonsteamapps import polkit
+from nonsteamapps import account, polkit
 
 POLICY = _paths.ROOT / "src" / "share" / "bitwarden" / "com.bitwarden.Bitwarden.policy"
 
@@ -48,7 +48,7 @@ class LocalActionTests(unittest.TestCase):
         self.action.remove()
 
     def test_without_a_password_the_command_to_run_is_given(self):
-        with mock.patch.dict(os.environ, {"FAKE_SUDO_FAIL": "1"}), self.assertRaises(polkit.PolkitError) as raised:
+        with mock.patch.dict(os.environ, {"FAKE_SUDO_FAIL": "1"}), self.assertRaises(account.SudoError) as raised:
             self.action.install()
         self.assertEqual(str(raised.exception), "sudo: a password is required")
         self.assertEqual(raised.exception.commands, [f"sudo install -D -m 644 {POLICY} {self.action.path}"])

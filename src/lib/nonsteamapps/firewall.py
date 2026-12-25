@@ -11,15 +11,11 @@ import shutil
 import subprocess
 from typing import Dict, List, Sequence
 
+from . import device
+from .account import sudo
+
+LINK_ZONE = "nm-shared"
 Ports = Dict[str, List[str]]
-
-
-class FirewallError(Exception):
-    """A firewall change failed; ``commands`` are the ones still to run by hand."""
-
-    def __init__(self, reason: str, commands: Sequence[str]) -> None:
-        super().__init__(reason)
-        self.commands = list(commands)
 
 
 class Firewall:
@@ -42,9 +38,12 @@ class Firewall:
         return result.returncode == 0 and result.stdout.strip() == "running"
 
     def zones(self) -> List[str]:
-        """The zones in use, or the default zone when none has an interface."""
+        """The zones in use, or the default zone when none has an interface. A Steam Frame's own links, over USB and from the
+        computer that streams to it, are in a zone of NetworkManager's that no other device is on."""
         output = self._query("--get-active-zones").stdout
         active = [line.split()[0] for line in output.splitlines() if line[:1].strip()]
+        if device.current().frame:
+            active = [zone for zone in active if zone != LINK_ZONE]
         return active or [self._query("--get-default-zone").stdout.strip() or "public"]
 
     def closed(self, ports: Sequence[str]) -> Ports:
@@ -56,24 +55,10 @@ class Firewall:
                 found[zone] = missing
         return found
 
-    def commands(self, action: str, ports: Ports) -> List[List[str]]:
-        """The commands that ``add`` or ``remove`` ports, permanently and for now."""
+    def change(self, action: str, ports: Ports) -> None:
+        """``add`` or ``remove`` ports, permanently and for now."""
         commands = []
         for zone, zone_ports in ports.items():
             change = [f"--zone={zone}", *(f"--{action}-port={port}" for port in zone_ports)]
-            commands += [[self.sudo, self.command, "--permanent", *change], [self.sudo, self.command, *change]]
-        return commands
-
-    def change(self, action: str, ports: Ports) -> None:
-        """Run :meth:`commands`; when one fails, raise with it and the ones after it."""
-        commands = self.commands(action, ports)
-        for index, command in enumerate(commands):
-            try:
-                result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
-            except OSError as error:
-                failure = str(error)
-            else:
-                lines = result.stderr.strip().splitlines()
-                failure = (lines[-1] if lines else f"exit status {result.returncode}") if result.returncode else ""
-            if failure:
-                raise FirewallError(failure, ["sudo firewall-cmd " + " ".join(step[2:]) for step in commands[index:]])
+            commands += [[self.command, "--permanent", *change], [self.command, *change]]
+        sudo(commands, self.sudo)

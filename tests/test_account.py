@@ -61,6 +61,12 @@ class LockoutTests(unittest.TestCase):
             self.assertFalse(account.refused(error), error)
 
 
+class SudoTests(unittest.TestCase):
+    def test_the_commands_to_run_by_hand_quote_what_the_shell_would_split(self):
+        error = account.SudoError("no", [["/usr/bin/install", "-m", "644", "/home/deck/my apps/x.policy", "/etc/x.policy"]])
+        self.assertEqual(error.commands, ["sudo install -m 644 '/home/deck/my apps/x.policy' /etc/x.policy"])
+
+
 class AccountTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -99,7 +105,10 @@ class AccountTests(unittest.TestCase):
         with self.state("L"):
             self.assertEqual(self.account.blocker(),
                              "your account, deck, has a locked password, which sudo takes no answer for: set one with passwd in Konsole")
-            self.assertEqual(self.account.status(), "deck has a locked password; set one with passwd for sudo")
+            self.assertEqual(self.account.status(), "deck has a locked password; for sudo, set one with passwd in Konsole")
+            with _paths.on_device("steam-frame"):
+                self.assertTrue(self.account.blocker().endswith("set one in Steam, with Settings ▸ Developer ▸ Set User Password, once Settings ▸ "
+                                                                "System ▸ Enable Developer Mode is on"))
 
     def test_a_lockout_blocks_sudo_until_it_ends(self):
         self.failed(3, 2, 1)

@@ -69,7 +69,7 @@ class EntryTests(unittest.TestCase):
 class TaskbarTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.layout = Path(self.tmp.name) / desktop.LAYOUT
+        self.layout = Path(self.tmp.name) / "plasma-org.kde.plasma.desktop-appletsrc"
         patches = [mock.patch("nonsteamapps.desktop.plasma_running", return_value=False)]
         for patch in patches:
             patch.start()

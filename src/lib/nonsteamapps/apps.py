@@ -10,7 +10,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
-from . import device, jellyfin, nx2
+from . import device, jellyfin
 from .display import TV_HEIGHT
 from .fsutil import atomic_write_bytes, atomic_write_json, read_json
 from .layouts import BITWARDEN, BOTTLES, BROWSER, DISCORD, ELEMENT, EMULATOR, FILES, JELLYFIN, LOCALSEND, MINECRAFT, REMOTE_PLAY, SIGNAL, TOOLS, VLC, YOUTUBE
@@ -361,7 +361,7 @@ def ini_entries(path: Path, group: str, prefix: str) -> List[Tuple[str, str]]:
         if stripped.startswith("[") and stripped.endswith("]"):
             current = stripped[1:-1]
             continue
-        key, separator, value = stripped.partition("=")
+        key, separator, value = (part.strip() for part in stripped.partition("="))
         if current == group and separator and key.startswith(prefix):
             found.append((key, value))
     return found
@@ -1035,8 +1035,8 @@ class App:
     the user chooses to keep the sandbox. ``notice`` is shown after installing. ``ports`` are opened in
     the firewall, when one is running, so other devices can reach the app.
 
-    For a Flathub app, ``env`` is set for every start from Steam and ``game_mode_env`` for starts in Game
-    Mode. ``command`` is the program in the Flatpak to run in place of its own, as Winetricks is in Flathub's
+    For a Flathub app, ``env`` is set for every start from Steam, ``game_mode_env`` for starts in Game
+    Mode, and ``frame_env`` for starts on a Steam Frame (see :data:`FRAME_OPENGL` and :data:`FRAME_VULKAN`). ``command`` is the program in the Flatpak to run in place of its own, as Winetricks is in Flathub's
     Wine; ``branch`` is the branch to install where Flathub publishes several; and ``icon`` names the app's own
     icon inside the Flatpak, where it is not the one Flatpak exports. An ``x11`` app is given X11 for every
     start from Steam, even where Flatpak would give it only Wayland; its
@@ -1106,6 +1106,7 @@ class App:
     ports: Tuple[str, ...] = ()
     env: Tuple[Tuple[str, str], ...] = ()
     game_mode_env: Tuple[Tuple[str, str], ...] = ()
+    frame_env: Tuple[Tuple[str, str], ...] = ()
     x11: bool = False
     settings: Tuple[Settings, ...] = ()
     libraries: bool = False
@@ -1258,6 +1259,15 @@ CHIAKI_LIBRARY = Library("chiaki-ng/chiaki-ng", (
     ("logo", "gui/res/steam_logo.png"),
 ))
 
+FRAME_OPENGL = (("MESA_LOADER_DRIVER_OVERRIDE", "zink"),)
+"""On a Steam Frame, OpenGL in a Flatpak goes through Vulkan, as it does everywhere else on the headset: with the runtime's
+own driver for its graphics chip, Chromium draws stray triangles and leaves parts out (SteamOS #3074). Mesa chooses so by
+itself for the programs it knows by name, as Element's."""
+
+FRAME_VULKAN = (("VK_LOADER_DRIVERS_DISABLE", "lvp_icd*"),)
+"""On a Steam Frame, the Flatpak runtime's software renderer is out of the way of an emulator that takes the first Vulkan
+device it finds, sorted by name."""
+
 APPS: Tuple[App, ...] = (
     App(
         id="youtube",
@@ -1284,6 +1294,7 @@ APPS: Tuple[App, ...] = (
             handheld=False,
         ),
         sandbox_off_when=("SteamGamepadUI",),
+        frame_env=FRAME_OPENGL,
     ),
     App(
         id="element",
@@ -1322,6 +1333,7 @@ APPS: Tuple[App, ...] = (
         fullscreen_class="signal",
         hide_menu_bar=True,
         notice="Signal keeps its database key unencrypted on disk, as Flathub's Signal does by default; see the README",
+        frame_env=FRAME_OPENGL,
     ),
     App(
         id="discord",
@@ -1366,6 +1378,7 @@ APPS: Tuple[App, ...] = (
         fullscreen_class="bitwarden",
         hide_menu_bar=True,
         notice="Bitwarden keeps its login tokens unencrypted on disk, so that it works without a keyring; see the README",
+        frame_env=FRAME_OPENGL,
     ),
     App(
         id="jellyfin",
@@ -1378,6 +1391,7 @@ APPS: Tuple[App, ...] = (
         profile=JellyfinProfile(),
         controller=JELLYFIN.title,
         tv_scale=TvScale(argument="--scale-factor={factor}", handheld=False),
+        frame_env=FRAME_OPENGL,
     ),
     App(
         id="vlc",
@@ -1441,6 +1455,7 @@ APPS: Tuple[App, ...] = (
         console_mode=True,
         graphics=EDEN_GRAPHICS,
         notice="Eden plays only games you own, with the keys and firmware from your own Switch; install them once, from Eden in Desktop Mode",
+        frame_env=FRAME_VULKAN,
     ),
     App(
         id="edennx2",
@@ -1448,7 +1463,7 @@ APPS: Tuple[App, ...] = (
         stays_open_in_sleep=True,
         name="Eden-NX2",
         client="Eden-NX2",
-        flatpak=nx2.APP_ID,
+        flatpak="io.github.jadocee.nonsteamapps.EdenNX2",
         from_source=True,
         summary="Switch 2 games you own, through Eden-NX2's early Switch 2 support, built here from its official source and set up for a TV and a controller",
         args=("-f",),

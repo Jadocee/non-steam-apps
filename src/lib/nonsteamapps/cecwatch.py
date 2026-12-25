@@ -23,14 +23,11 @@ the helper judges each message itself, against the Steam Machine's physical addr
 from __future__ import annotations
 
 import os
-import select
-import sys
 import time
 from typing import Callable, Dict, FrozenSet, Mapping, Optional, Tuple
 
 from . import appmenu, config, mpris
-from .apps import App
-from .proctree import running
+from .beside import ended, log as _log
 
 SERVICE = "com.steampowered.CecDaemon1"
 DAEMON_PATH = "/com/steampowered/CecDaemon1/Daemon"
@@ -47,7 +44,7 @@ TV, AUDIO_SYSTEM = 0, 5
 NO_ADDRESS = 0xFFFF
 
 
-def pauses(value: Optional[str], app: App) -> bool:
+def pauses(value: Optional[str], app) -> bool:
     """Whether ``PAUSE_WHEN_TV_SWITCHES``'s ``value`` pauses ``app`` when the TV switches away: ``default``, as when
     unset, pauses the apps that play video or music (see :attr:`App.plays_media`); otherwise ``all``, ``off`` or a
     list of app IDs."""
@@ -176,16 +173,15 @@ class Follower:
     def release(self) -> None:
         self.held = None
 
+    def wait(self, now: float) -> Optional[float]:
+        return None if self.held is None else max(0.0, self.since + self.timeout - now)
+
     def due(self, now: float) -> Optional[bytes]:
         """The key held for the timeout, once: it is not due again until it is pressed again."""
         if self.held is None or now - self.since < self.timeout:
             return None
         held, self.held = self.held, None
         return held
-
-
-def _print(line: str) -> None:
-    print(line, flush=True)
 
 
 def config_property(connection: appmenu.Connection, name: str) -> appmenu.Message:
@@ -254,14 +250,12 @@ def _handle(message: appmenu.Message, follower: Follower, now: float, log: Calla
         follower.release()
 
 
-def follow(alive: Callable[[], bool], ready: Callable[[], None] = lambda: None, environ: Mapping[str, str] = os.environ,
-           log: Callable[[str], None] = _print, timeout: float = TIMEOUT, interval: float = 0.25,
-           clock: Callable[[], float] = time.monotonic, players: Optional[mpris.Players] = None) -> Tuple[bool, int]:
-    """Follow ``cecd``'s signals while ``alive()``, and have it reload when a key it presses stays pressed for ``timeout``.
+def follow(app: int, ready: Callable[[], None] = lambda: None, environ: Mapping[str, str] = os.environ,
+           log: Callable[[str], None] = _log, timeout: float = TIMEOUT, players: Optional[mpris.Players] = None) -> Tuple[bool, int]:
+    """Follow ``cecd``'s signals until the pidfd ``app`` says the app has ended, and have it reload when a key it presses stays pressed for ``timeout``.
 
     With ``players``, the app's, also pause them when a message shows that the TV no longer shows the Steam Machine.
-    ``ready()`` is called once the signals are followed. Returns whether they were followed until ``alive()`` turned
-    false, and how many times ``cecd`` was made to let a key go.
+    ``ready()`` is called once the signals are followed. Returns whether they were followed until then, and how many times ``cecd`` was made to let a key go.
     """
     address = appmenu.session_bus(environ)
     if not address:
@@ -280,15 +274,15 @@ def follow(alive: Callable[[], bool], ready: Callable[[], None] = lambda: None, 
         if players is not None:
             log(f"  following the TV's input, to pause {players.client} when the TV switches away or turns off")
         ready()
-        while alive():
-            if connection.pending or select.select([connection.socket], [], [], interval)[0]:
+        while not ended(app):
+            if connection.wait(app, follower.wait(time.monotonic())):
                 for message in connection.messages():
-                    _handle(message, follower, clock(), log)
+                    _handle(message, follower, time.monotonic(), log)
                     if players is not None:
                         reason = _departure(connection, message)
                         if reason:
                             players.pause(connection, reason, log)
-            held = follower.due(clock())
+            held = follower.due(time.monotonic())
             if held is None:
                 continue
             if _presses_key(connection, held) is False:
@@ -307,22 +301,3 @@ def follow(alive: Callable[[], bool], ready: Callable[[], None] = lambda: None, 
     finally:
         connection.close()
 
-
-def watch(pid: int, timeout: float = TIMEOUT, pausing: Optional[str] = None) -> int:
-    """Start a helper process that follows ``cecd``'s signals while ``pid`` runs; return its ID, or 0 when it cannot start.
-
-    With ``pausing``, the app's name, the helper also pauses the app's players when the TV switches away or turns off.
-    Its lines go where the launcher's output goes: the app's log.
-    """
-    sys.stdout.flush()
-    sys.stderr.flush()
-    try:
-        child = os.fork()
-    except OSError:
-        return 0
-    if child:
-        return child
-    try:
-        follow(lambda: running(pid), timeout=timeout, players=mpris.Players(pid, pausing) if pausing else None)
-    finally:
-        os._exit(0)

@@ -181,7 +181,7 @@ class BuilderTests(unittest.TestCase):
         self.assertEqual(export[1:], [f"--subject=Eden-NX2 {COMMIT[:8]}: nx2: a change", str(self.root / "repo"), str(self.root / "app"), "stable"])
         self.assertEqual(self.fake.calls("install")[-1], ["install", "--user", "--noninteractive", "-y", "nonsteamapps", nx2.APP_ID])
         self.assertEqual(self.fake.apps()[nx2.APP_ID]["commit"], build.flatpak)
-        self.assertEqual((self.builder.current(), self.builder.builds()), (build, [build]))
+        self.assertEqual((self.builder.current(), self.builder.versions()), (build, [build]))
         self.assertEqual(sorted(path.name for path in self.root.iterdir()), [".lock", "build.log", "builds.json", "ccache", "cpm", "repo", "source"])
         self.assertIn("Fetching Eden-NX2's source at 50fa86bb", self.errors)
         self.assertIn("Eden-NX2 is 50% built (2 of 4 steps)", self.errors)
@@ -222,7 +222,7 @@ class BuilderTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"FAKE_FLATPAK_BUILD_FAIL": "cmake --build"}), \
                 self.assertRaisesRegex(nx2.BuildError, r"(?s)cmake --build failed with exit status 1\nThe end of .*build.log:.*ninja: build stopped"):
             self.quietly(self.builder.build, NEWER)
-        self.assertEqual((self.builder.current(), self.builder.builds()), (first, [first]))
+        self.assertEqual((self.builder.current(), self.builder.versions()), (first, [first]))
         self.assertFalse((self.root / "app").exists() or (self.root / "build").exists())
         with mock.patch.dict(os.environ, {"FAKE_FLATPAK_GIT_HEAD": THIRD}), self.assertRaisesRegex(nx2.BuildError, "git checked out 333333333333 instead of c0ffee00d15e"):
             self.quietly(self.builder.build, NEWER)
@@ -232,7 +232,7 @@ class BuilderTests(unittest.TestCase):
         self.assertIsNone(self.quietly(self.builder.update))
         self.branch = NEWER
         second = self.quietly(self.builder.update)
-        self.assertEqual((second.commit, self.builder.builds()), (NEWER, [second, first]))
+        self.assertEqual((second.commit, self.builder.versions()), (NEWER, [second, first]))
         self.assertEqual(self.quietly(self.builder.rollback), first)
         self.assertEqual((self.builder.current(), self.fake.state_value("masked")), (first, [nx2.APP_ID]))
         exports = len(self.fake.calls("build-export"))
@@ -243,7 +243,7 @@ class BuilderTests(unittest.TestCase):
             self.builder.rollback()
         self.branch = THIRD
         third = self.quietly(self.builder.update)
-        self.assertEqual((self.builder.current(), self.builder.builds()), (third, [third, second]))
+        self.assertEqual((self.builder.current(), self.builder.versions()), (third, [third, second]))
         self.assertEqual(self.fake.calls("build-update-repo")[-1][1:3], ["--prune", "--prune-depth=1"])
 
     def test_rollback_needs_an_older_build_and_only_full_commits_are_built(self):

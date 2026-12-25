@@ -9,7 +9,7 @@ import shlex
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Iterable, List, Mapping, Optional, Set
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Set
 
 from . import device
 from .fsutil import atomic_write_json, read_json
@@ -57,7 +57,8 @@ class Paths:
         found = shutil.which(NAME)
         if found and os.path.realpath(found) == os.path.realpath(self.launcher):
             return NAME
-        return f"~/{self.launcher.relative_to(self.home)}" if self.launcher.is_relative_to(self.home) else str(self.launcher)
+        within = self.launcher.is_relative_to(self.home)
+        return ("~/" if within else "") + shlex.quote(str(self.launcher.relative_to(self.home) if within else self.launcher))
 
     @property
     def settings(self) -> Path:
@@ -233,62 +234,56 @@ def install_defaults(shipped: Path, target: Path) -> str:
             shutil.copyfile(shipped, target)
             pending.unlink(missing_ok=True)
             message = f"Updated {target} to the new defaults"
-        else:
+        elif new != recorded:
             shutil.copyfile(shipped, pending)
             message = f"Kept your {target.name}; the new defaults are in {pending}"
     stamp.write_text(new + "\n", encoding="utf-8")
     return message
 
 
-def set_setting(path: Path, key: str, value: str) -> None:
-    """Change ``key`` in a settings file in place, appending it when absent."""
-    lines = Path(path).read_text(encoding="utf-8").splitlines()
-    pattern = re.compile(rf"\s*{re.escape(key)}\s*=")
-    for index, line in enumerate(lines):
-        if pattern.match(line):
-            lines[index] = f"{key}={value}"
-            break
-    else:
-        lines.append(f"{key}={value}")
-    Path(path).write_text("\n".join(lines) + "\n", encoding="utf-8")
-
-
 class Record:
     """Which apps NonSteamApps manages, the Flatpaks it installed itself, and the ports and polkit actions it added for each.
 
-    The Flatpaks it installed are kept apart from the apps in use, so that an app taken out of Steam but kept installed
-    (``remove --keep-app``) stays known as NonSteamApps' own, and is told apart at the next install from one installed
-    another way, such as through Discover.
+    What it installed and added is kept apart from the apps in use. So an app taken out of Steam but kept installed
+    (``remove --keep-app``) stays known as NonSteamApps' own, told apart at the next install from one installed another way,
+    such as through Discover, and its port and polkit action go once the app does.
     """
 
-    def __init__(self, path: Path, apps: Optional[Dict[str, dict]] = None, flatpaks: Iterable[str] = ()) -> None:
+    def __init__(self, path: Path, apps: Iterable[str] = (), flatpaks: Iterable[str] = (), ports: Optional[Dict[str, Dict[str, List[str]]]] = None,
+                 actions: Optional[Dict[str, str]] = None) -> None:
         self.path = Path(path)
-        self.apps: Dict[str, dict] = apps or {}
+        self.apps: Dict[str, dict] = {app_id: {} for app_id in apps}
         self.flatpaks: Set[str] = set(flatpaks)
+        self.ports: Dict[str, Dict[str, List[str]]] = ports or {}
+        self.actions: Dict[str, str] = actions or {}
 
     @classmethod
     def load(cls, path: Path) -> "Record":
-        """Read the record; one from before 3.2.1, which kept ``installed_flatpak`` in each app's entry, is read too."""
+        """Read the record; one from before 3.5.0, which kept the ports, polkit actions and, before 3.2.1, the Flatpaks in each
+        app's entry, is read too."""
         data = read_json(path)
-        apps = data.get("apps")
-        if not isinstance(apps, dict):
-            return cls(path)
-        entries = {key: value for key, value in apps.items() if isinstance(value, dict)}
-        flatpaks = {name for name in data.get("flatpaks", []) if isinstance(name, str)} if isinstance(data.get("flatpaks"), list) else set()
-        for key, entry in entries.items():
-            if entry.pop("installed_flatpak", False):
-                flatpaks.add(key)
-        return cls(path, entries, flatpaks)
 
-    def managed(self) -> List[str]:
-        return list(self.apps)
+        def section(name: str, kind: type) -> Dict[str, Any]:
+            found = data.get(name)
+            return {key: value for key, value in found.items() if isinstance(value, kind)} if isinstance(found, dict) else {}
+
+        entries, ports, actions = section("apps", dict), section("opened_ports", dict), section("polkit_actions", str)
+        flatpaks = {name for name in data["flatpaks"] if isinstance(name, str)} if isinstance(data.get("flatpaks"), list) else set()
+        for key, entry in entries.items():
+            if entry.get("installed_flatpak"):
+                flatpaks.add(key)
+            if isinstance(entry.get("opened_ports"), dict):
+                ports.setdefault(key, entry["opened_ports"])
+            if isinstance(entry.get("polkit_action"), str):
+                actions.setdefault(key, entry["polkit_action"])
+        return cls(path, entries, flatpaks, ports, actions)
 
     def owns_flatpak(self, app_id: str) -> bool:
         """Whether NonSteamApps installed the app's Flatpak itself."""
         return app_id in self.flatpaks
 
     def add(self, app_id: str, installed_flatpak: bool) -> None:
-        self.apps.setdefault(app_id, {})
+        self.apps[app_id] = {}
         if installed_flatpak:
             self.flatpaks.add(app_id)
 
@@ -298,30 +293,24 @@ class Record:
 
     def opened_ports(self, app_id: str) -> Dict[str, List[str]]:
         """Firewall ports NonSteamApps opened for the app, by zone."""
-        ports = self.apps.get(app_id, {}).get("opened_ports")
-        return {zone: list(found) for zone, found in ports.items()} if isinstance(ports, dict) else {}
+        return {zone: list(found) for zone, found in self.ports.get(app_id, {}).items()}
 
     def set_opened_ports(self, app_id: str, ports: Dict[str, List[str]]) -> None:
-        entry = self.apps.setdefault(app_id, {})
-        if ports:
-            entry["opened_ports"] = ports
-        else:
-            entry.pop("opened_ports", None)
+        self.ports[app_id] = ports
 
     def polkit_action(self, app_id: str) -> str:
         """Where NonSteamApps installed a polkit action for the app, or nothing (see :mod:`polkit`)."""
-        path = self.apps.get(app_id, {}).get("polkit_action")
-        return path if isinstance(path, str) else ""
+        return self.actions.get(app_id, "")
 
     def set_polkit_action(self, app_id: str, path: str) -> None:
-        entry = self.apps.setdefault(app_id, {})
-        if path:
-            entry["polkit_action"] = path
-        else:
-            entry.pop("polkit_action", None)
+        self.actions[app_id] = path
 
     def discard(self, app_id: str) -> None:
         self.apps.pop(app_id, None)
 
     def save(self) -> None:
-        atomic_write_json(self.path, {"version": 1, "apps": self.apps, "flatpaks": sorted(self.flatpaks)})
+        atomic_write_json(self.path, {
+            "version": 1, "apps": self.apps, "flatpaks": sorted(self.flatpaks),
+            "opened_ports": {key: found for key, found in self.ports.items() if found},
+            "polkit_actions": {key: found for key, found in self.actions.items() if found},
+        })

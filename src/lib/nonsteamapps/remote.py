@@ -44,11 +44,6 @@ CECD_MAPPINGS = (
     ("power-toggle-function", 116), ("power-off-function", 142), ("power-on-function", 143), ("f1", 401),
     ("f2", 398), ("f3", 399), ("f4", 400), ("f5", 63),
 )
-CECD_LEFT_OUT = (
-    "device-root-menu", "device-setup-menu", "contents-menu", "favorite-menu", "media-top-menu",
-    "media-context-sensitive-menu", "display-information", "help", "electronic-program-guide",
-    "initial-configuration", "internet", "video-on-demand", "timer-programming", "data",
-)
 
 
 def cecd_present(unit_dirs: Optional[Sequence[Path]] = None) -> bool:

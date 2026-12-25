@@ -12,11 +12,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
-from . import vdf
+from . import device, vdf
 from .fsutil import atomic_write_bytes, atomic_write_json, read_json
 
 STEAM_ID64_BASE = 76561197960265728
 MAX_ACCOUNT_ID = 0xFFFFFFFF
+ABOVE_STEAM_APPS = 0x800000
 BACKUP_SUFFIX = ".nonsteamapps.bak"
 
 ARTWORK_SLOTS = {
@@ -54,8 +55,18 @@ class ShortcutResult:
 
 
 def shortcut_appid(exe: str, name: str) -> int:
-    """Return the unsigned 32-bit ID Steam derives for a non-Steam shortcut."""
-    return (zlib.crc32((exe + name).encode("utf-8")) & 0xFFFFFFFF) | 0x80000000
+    """Return the unsigned 32-bit ID Steam derives for a non-Steam shortcut.
+
+    A Steam Frame's gets :data:`ABOVE_STEAM_APPS` too, so that the number Steam cuts it to there (see :func:`cut_appid`)
+    is no Steam game's.
+    """
+    return zlib.crc32((exe + name).encode("utf-8")) | 0x80000000 | (ABOVE_STEAM_APPS if device.current().frame else 0)
+
+
+def cut_appid(appid: int) -> Optional[int]:
+    """The number by which a Steam Frame's Steam looks up the controller layout of the shortcut ``appid``, whose lower 24 bits
+    are all it goes by (steam-for-linux #13851), or ``None`` on another device or where a Steam game could have that number."""
+    return appid & 0xFFFFFF if device.current().frame and appid & ABOVE_STEAM_APPS else None
 
 
 def to_signed32(value: int) -> int:

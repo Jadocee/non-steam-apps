@@ -101,9 +101,9 @@ class Runtime(builds.Builds):
         return version
 
     def download(self, build: Build) -> Path:
-        archive = super().download(build)
-        net.download(f"{build.url}.asc", Path(f"{archive}.asc"))
-        return archive
+        self.downloads.mkdir(parents=True, exist_ok=True)
+        net.download(f"{build.url}.asc", self.downloads / f"{self.asset(build.tag)}.asc")
+        return super().download(build)
 
     def flaw(self, archive: Path, build: Build) -> str:
         """What keeps ``archive`` from being taken for Helium's own: it must carry a valid signature by Helium's key."""

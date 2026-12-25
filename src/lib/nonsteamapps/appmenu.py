@@ -18,9 +18,9 @@ import select
 import socket
 import struct
 import urllib.parse
-from typing import Callable, Dict, List, Mapping, NamedTuple, Optional
+from typing import Dict, List, Mapping, NamedTuple, Optional
 
-from .proctree import running
+from .beside import ended
 
 REGISTRAR = "com.canonical.AppMenu.Registrar"
 BUS = "org.freedesktop.DBus"
@@ -307,6 +307,10 @@ class Connection:
         self.socket.sendall(encode(kind, self.serial, fields, body, flags))
         return self.serial
 
+    def wait(self, app: int, timeout: Optional[float] = None) -> bool:
+        """Wait until a message has come, the pidfd ``app`` says the app has ended, or ``timeout``; return whether one has."""
+        return bool(self.pending) or self.socket in select.select([self.socket, app], [], [], timeout)[0]
+
     def messages(self) -> List[Message]:
         """The messages that arrived while :meth:`call` waited for a reply, else the whole ones one read of the bus brings."""
         if self.pending:
@@ -372,48 +376,28 @@ def answer(connection: Connection, message: Message) -> None:
     connection.send(ERROR, fields, bytes(Writer().string("NonSteamApps only stands in for the global menu").data))
 
 
-def stand_in(alive: Callable[[], bool], ready: Callable[[], None] = lambda: None, environ: Mapping[str, str] = os.environ,
-             interval: float = 0.25) -> bool:
-    """Own the registrar's name while ``alive()``; return ``False`` at once when there is no bus or another program owns it."""
+def stand_in(app: int, ready: int, environ: Mapping[str, str] = os.environ) -> bool:
+    """Own the registrar's name until the pidfd ``app`` says the app has ended, and write to the pipe ``ready`` once it does;
+    return ``False`` at once, with the pipe closed, when there is no bus or another program owns it."""
     address = session_bus(environ)
-    if not address:
-        return False
-    try:
-        connection = Connection(address)
-    except (OSError, ValueError):
-        return False
-    try:
-        connection.bus("Hello")
-        if uint32(connection.bus("RequestName", "su", bytes(Writer().string(REGISTRAR).uint32(DO_NOT_QUEUE).data))) != PRIMARY_OWNER:
+    with os.fdopen(ready, "wb", 0) as told:
+        if not address:
             return False
-        ready()
-        while alive():
-            if connection.pending or select.select([connection.socket], [], [], interval)[0]:
-                for message in connection.messages():
-                    answer(connection, message)
-        return True
-    except (OSError, EOFError, ValueError, struct.error):
-        return False
-    finally:
-        connection.close()
-
-
-def watch(pid: int, timeout: float = 2.0) -> bool:
-    """Start a helper process that stands in for the global menu while ``pid`` runs; return whether it does.
-
-    The launcher calls it with its own ID just before it becomes the app. It waits until the helper owns
-    the name, because Electron looks for the global menu only when the app sets its menu, as it starts.
-    """
-    reader, writer = os.pipe()
-    if os.fork():
-        os.close(writer)
         try:
-            ready = select.select([reader], [], [], timeout)[0] and os.read(reader, 1) == b"1"
+            connection = Connection(address)
+        except (OSError, ValueError):
+            return False
+        try:
+            connection.bus("Hello")
+            if uint32(connection.bus("RequestName", "su", bytes(Writer().string(REGISTRAR).uint32(DO_NOT_QUEUE).data))) != PRIMARY_OWNER:
+                return False
+            told.write(b"1")
+            while not ended(app):
+                if connection.wait(app):
+                    for message in connection.messages():
+                        answer(connection, message)
+            return True
+        except (OSError, EOFError, ValueError, struct.error):
+            return False
         finally:
-            os.close(reader)
-        return bool(ready)
-    os.close(reader)
-    try:
-        stand_in(lambda: running(pid), lambda: os.write(writer, b"1"))
-    finally:
-        os._exit(0)
+            connection.close()

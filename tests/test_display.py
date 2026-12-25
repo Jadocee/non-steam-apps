@@ -33,16 +33,20 @@ class ScaleTests(unittest.TestCase):
 
     def test_the_screen_height_comes_from_xrandr(self):
         output = "Screen 0: minimum 16 x 16, current 3840 x 2160, maximum 32767 x 32767\n"
+        self.addCleanup(display.screen_size.cache_clear)
+        display.screen_size.cache_clear()
         with mock.patch.dict(os.environ, {"DISPLAY": ":0"}), \
-                mock.patch("nonsteamapps.display.shutil.which", return_value="/usr/bin/xrandr"), \
-                mock.patch("nonsteamapps.display.subprocess.run", return_value=SimpleNamespace(stdout=output)):
+                mock.patch("nonsteamapps.display.subprocess.run", return_value=SimpleNamespace(stdout=output)) as xrandr:
             self.assertEqual(display.screen_height(), 2160)
             self.assertEqual(display.screen_size(), (3840, 2160))
             self.assertEqual([display.window_size(factor) for factor in (None, 1.5, 3.0)], [(3840, 2160), (2560, 1440), (1280, 720)])
-        with mock.patch.dict(os.environ, {}, clear=True):
-            self.assertIsNone(display.window_size(1.5))
-        with mock.patch.dict(os.environ, {}, clear=True):
-            self.assertIsNone(display.screen_height())
+            xrandr.assert_called_once()
+        for environment, failure in (({}, None), ({"DISPLAY": ":0"}, FileNotFoundError())):
+            display.screen_size.cache_clear()
+            with self.subTest(environment), mock.patch.dict(os.environ, environment, clear=True), \
+                    mock.patch("nonsteamapps.display.subprocess.run", side_effect=failure):
+                self.assertIsNone(display.window_size(1.5))
+                self.assertIsNone(display.screen_height())
 
 
 if __name__ == "__main__":

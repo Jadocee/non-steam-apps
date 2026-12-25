@@ -96,7 +96,7 @@ class FragmentTests(unittest.TestCase):
         self.assertEqual(len(mapped), 95)
         for alias in ("select", "ok", "back", "exit", "0", "10", "f1", "blue", "f4", "yellow", "3d-mode", "f5"):
             self.assertIn(alias, mapped)
-        self.assertLessEqual({name for name, _ in remote.CECD_MAPPINGS} | set(remote.CECD_LEFT_OUT), set(mapped))
+        self.assertLessEqual({name for name, _ in remote.CECD_MAPPINGS} | set(_fakes.CECD_LEFT_OUT), set(mapped))
         order = sorted(["999-nonsteamapps-keyboard.toml", "99-steamos-manager.toml", "50-nonsteamapps.toml", "00-steamos-manager.toml"])
         self.assertEqual(order[-1], remotekeys.FRAGMENT.name)
 
@@ -580,7 +580,7 @@ class ServiceTests(unittest.TestCase):
                    "    def __init__(self, *details): pass\n"
                    "    def close(self): pass\n"
                    "remotekeys.serve = functools.partial(remotekeys.serve, make_keyboard=Silent)\n"
-                   "raise SystemExit(remotekeys.run(False))\n")
+                   "raise SystemExit(remotekeys.main())\n")
         environ = {**os.environ, **self.environ, "PYTHONPATH": str(Path(remotekeys.__file__).parents[1]), "PYTHONDONTWRITEBYTECODE": "1"}
         service = subprocess.Popen([sys.executable, "-c", program], env=environ, stdout=subprocess.PIPE, text=True)
         self.addCleanup(service.stdout.close)
@@ -609,8 +609,7 @@ class UnitTests(unittest.TestCase):
         shutil.copyfile(Path(__file__).resolve().parents[1] / "src" / "share" / "systemd" / f"{remotekeys.UNIT}.service",
                         program / f"{remotekeys.UNIT}.service")
         self.calls, self.cecd_running = [], False
-        patches = [mock.patch("nonsteamapps.systemd.available", return_value=True),
-                   mock.patch("nonsteamapps.systemd.systemctl", side_effect=self.systemctl)]
+        patches = [mock.patch("nonsteamapps.systemd.systemctl", side_effect=self.systemctl)]
         for patch in patches:
             patch.start()
             self.addCleanup(patch.stop)
@@ -645,10 +644,9 @@ class UnitTests(unittest.TestCase):
         self.assertFalse(remotekeys.remove(self.paths, {}))
         self.assertEqual(remotekeys.status(self.paths), "cecd's keyboard")
 
-    def test_without_systemd_nothing_is_installed(self):
-        with mock.patch("nonsteamapps.systemd.available", return_value=False):
+    def test_without_systemd_the_service_is_reported_missing(self):
+        with mock.patch("nonsteamapps.systemd.systemctl", side_effect=lambda *args: subprocess.CompletedProcess(args, 127, "", "")):
             self.assertIsNone(remotekeys.install(self.paths))
-        self.assertFalse((self.paths.systemd / f"{remotekeys.UNIT}.service").exists())
 
     def test_the_log_starts_with_what_this_device_runs_and_what_is_in_front(self):
         runtime = Path(self.tmp.name) / "run"
