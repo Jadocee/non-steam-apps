@@ -8,7 +8,7 @@ from unittest import mock
 
 import _fakes
 import _paths
-from nonsteamapps import net
+from nonsteamapps import builds, net
 from nonsteamapps.builds import Build, BuildError
 from nonsteamapps.helium import Runtime
 
@@ -113,7 +113,24 @@ class RuntimeTests(unittest.TestCase):
             self.runtime.rollback()
         self.assertEqual(self.runtime.current(), "1.0.1.1")
         self.install("1.2.0.1")
-        self.assertEqual(self.runtime.versions(), ["1.2.0.1", "1.1.0.1"])
+        self.assertEqual(self.runtime.versions(), ["1.2.0.1", "1.0.1.1"])
+        self.assertEqual(self.runtime.rollback(), "1.0.1.1")
+
+    def test_a_rollback_leads_away_from_a_version_that_is_damaged_or_gone(self):
+        for version in ("1.0.0.1", "1.1.0.1"):
+            self.install(version)
+        (self.runtime.root / "1.1.0.1" / "helium").unlink()
+        self.assertIsNone(self.runtime.current())
+        self.assertEqual(self.runtime.rollback(), "1.0.0.1")
+        self.assertEqual((self.runtime.current(), self.runtime.left()), ("1.0.0.1", ""))
+
+    def test_versions_that_nonsteamapps_3_4_installed_sort_below_later_ones(self):
+        for version in ("1.9.0.1", "1.10.0.1"):
+            self.install(version)
+            (self.runtime.root / version / builds.BUILD_RECORD).unlink()
+        self.assertEqual(self.runtime.versions(), ["1.10.0.1", "1.9.0.1"])
+        self.install("1.11.0.1")
+        self.assertEqual(self.runtime.versions(), ["1.11.0.1", "1.10.0.1"])
 
     def test_the_weekly_update_leaves_out_the_version_a_rollback_left_until_a_newer_one_is_out(self):
         for version in ("1.0.0.1", "1.1.0.1"):

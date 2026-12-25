@@ -1,8 +1,8 @@
 import subprocess
 import sys
-import time
 import unittest
 
+import _fakes
 import _paths
 
 APP = """
@@ -38,18 +38,21 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(output.count("the launcher's line\n"), 1)
 
     def test_steam_ending_the_helper_with_the_app_still_brings_back_what_it_changed(self):
-        app = self.start("30")
-        output = ""
-        while not output.endswith("before\n"):
-            line = app.stdout.readline()
-            self.assertTrue(line, output)
-            output += line
-        helper = subprocess.run(["pgrep", "-P", str(app.pid)], capture_output=True, text=True).stdout.strip()
-        subprocess.run(["kill", "-TERM", helper], check=True)
-        deadline = time.monotonic() + 10
-        while subprocess.run(["pgrep", "-P", str(app.pid), "-r", "S,R"], capture_output=True).stdout and time.monotonic() < deadline:
-            time.sleep(0.02)
-        self.assertIsNone(app.poll())
-        app.kill()
-        output += app.communicate(timeout=10)[0]
-        self.assertEqual((output.count("before\n"), output.count("after\n")), (1, 1), output)
+        for signals in (("TERM",), ("TERM", "HUP")):
+            with self.subTest(signals=signals):
+                app, output = self.start("30"), ""
+                while not output.endswith("before\n"):
+                    line = app.stdout.readline()
+                    self.assertTrue(line, output)
+                    output += line
+
+                def helper(*state):
+                    return subprocess.run(["pgrep", "-P", str(app.pid), *state], capture_output=True, text=True).stdout.strip()
+
+                for name in ("STOP", *signals, "CONT"):
+                    subprocess.run(["kill", f"-{name}", helper()], check=True)
+                self.assertTrue(_fakes.wait_for(lambda: not helper("-r", "S,R")), "it goes on without a word")
+                self.assertIsNone(app.poll())
+                app.kill()
+                output += app.communicate(timeout=10)[0]
+                self.assertEqual((output.count("before\n"), output.count("after\n")), (1, 1), output)

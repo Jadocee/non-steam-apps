@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Set, Tuple, Union
 
 from . import device
-from .fsutil import atomic_write_json, read_json
+from .fsutil import atomic_write_bytes, atomic_write_json, read_json
 
 NAME = "nonsteamapps"
 SETTINGS_FILE = f"{NAME}.conf"
@@ -282,24 +282,25 @@ def install_defaults(shipped: Path, target: Path) -> str:
     """
     target.parent.mkdir(parents=True, exist_ok=True)
     stamp = target.with_name(f".{target.name}.sha256")
+    data, held = shipped.read_bytes(), Path(os.path.realpath(target))
     new = _digest(shipped)
     recorded = stamp.read_text(encoding="utf-8").strip() if stamp.is_file() else ""
     pending = target.with_name(target.name + ".default")
     message = ""
     if not target.exists():
-        shutil.copyfile(shipped, target)
+        atomic_write_bytes(held, data)
     else:
         current = _digest(target)
         if current == new:
             pending.unlink(missing_ok=True)
         elif current == recorded:
-            shutil.copyfile(shipped, target)
+            atomic_write_bytes(held, data)
             pending.unlink(missing_ok=True)
             message = f"Updated {target} to the new defaults"
         elif new != recorded:
-            shutil.copyfile(shipped, pending)
+            atomic_write_bytes(pending, data)
             message = f"Kept your {target.name}; the new defaults are in {pending}"
-    stamp.write_text(new + "\n", encoding="utf-8")
+    atomic_write_bytes(stamp, f"{new}\n".encode())
     return message
 
 

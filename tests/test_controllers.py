@@ -67,6 +67,16 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(controllers.release(self.root, ACCOUNT, ["Helium"]), ["controller_xboxone"])
         self.assertEqual(self.configset("controller_neptune").get("helium").get("workshop"), "12345")
 
+    def test_a_name_that_is_not_utf_8_stays_as_steam_wrote_it(self):
+        path = controllers.config_dir(self.root, ACCOUNT) / "configset_controller_neptune.vdf"
+        path.parent.mkdir(parents=True)
+        name = b'"pok\xc3"'
+        path.write_bytes(b'"controller_config"\n{\n\t' + name + b'\n\t{\n\t\t"workshop"\t\t"12345"\n\t}\n}\n')
+        controllers.assign(self.root, ACCOUNT, {"Helium": controllers.find_templates(self.root, "Web Browser")})
+        self.assertIn(name, path.read_bytes())
+        controllers.release(self.root, ACCOUNT, ["Helium"])
+        self.assertIn(name, path.read_bytes())
+
     def test_an_install_puts_its_layout_back_over_the_users_and_pending_says_when_a_refresh_would_write(self):
         layouts = controllers.find_templates(self.root, "Web Browser")
         self.assertTrue(controllers.assign(self.root, ACCOUNT, {"Helium": layouts}, dry_run=True))

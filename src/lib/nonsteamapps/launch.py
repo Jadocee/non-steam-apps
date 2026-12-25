@@ -194,7 +194,9 @@ def cmd_launch(argv: Sequence[str], paths: Paths, flatpak: Flatpak) -> int:
     app = _choose([app_id])[0]
     try:
         return _start(paths, flatpak, app, hint, verbose, extra)
-    except (ui.Abort, steam.SteamError, FlatpakError, RuntimeError, OSError) as exc:
+    except Exception as exc:
+        if not isinstance(exc, (ui.Abort, steam.SteamError, FlatpakError, RuntimeError, OSError)):
+            sys.excepthook(type(exc), exc, exc.__traceback__)
         ui.error(ui.reason(exc))
         if not verbose:
             from . import notice
@@ -227,10 +229,10 @@ def _start(paths: Paths, flatpak: Flatpak, app: App, hint: str, verbose: bool, e
           f"{time.strftime('%A %-d %B at %H:%M')}")
     for line in config.misread(settings, apps.ids()):
         print(f"warning: {line}")
-    if not app.runs_on(device.current()):
-        raise ui.Abort(_no_build([app], device.current()))
     if steamclient.leave_steam_environment(os.environ):
         print("  without Steam's overlay library and Steam Runtime paths")
+    if not app.runs_on(device.current()):
+        raise ui.Abort(_no_build([app], device.current()))
     _check(paths, flatpak, app)
     if app.waits_for_network:
         _wait_for_network()
@@ -498,7 +500,7 @@ def _serve_links(paths: Paths, app: App, account: Optional[int], command: List[s
     browser.single_keystrokes(environment)
     browsers: List[subprocess.Popen] = []
     relays: List[subprocess.Popen] = []
-    sources: List[links.Source] = []
+    sources: list = []
 
     def signed_in(address: str) -> bool:
         try:

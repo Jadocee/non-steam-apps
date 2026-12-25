@@ -493,6 +493,21 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(cecd.reloads, 2)
         self.assertTrue(FakeKeyboard.made[-1].closed)
 
+    def test_a_press_cecd_typed_itself_before_it_fell_silent_is_not_typed_again(self):
+        cecd, answer = self.cecd(), FakeCecd.answer
+
+        def answer_after_a_press(fake, call):
+            if call.fields.get(appmenu.MEMBER) == "Reload":
+                fake.receive(b"\x44\x00", time.monotonic_ns())
+                fake.connection.send(appmenu.SIGNAL, *fake.outbox.get())
+            answer(fake, call)
+
+        with mock.patch.object(FakeCecd, "answer", answer_after_a_press):
+            self.serve()
+        cecd.receive(b"\x44\x01", time.monotonic_ns())
+        self.assertTrue(wait_for(lambda: FakeKeyboard.made[-1].typed))
+        self.assertEqual(FakeKeyboard.made[-1].typed, [103])
+
     def test_a_fragment_left_from_before_is_taken_away_first(self):
         remotekeys.silence(self.home, self.folder / "run")
         cecd = self.cecd()

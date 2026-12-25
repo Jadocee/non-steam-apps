@@ -1,5 +1,6 @@
 import dataclasses
 import json
+import re
 import shutil
 import tempfile
 import unittest
@@ -249,19 +250,54 @@ class ShortcutTests(unittest.TestCase):
         self.add()
         self.assertEqual(len(self.load_entries()), 1)
 
-    def test_remove_renumbers_and_deletes_artwork(self):
+    def test_remove_renumbers_and_leaves_the_artwork_until_the_list_is_saved(self):
         other = steam.ShortcutSpec(name="Other", exe="/usr/bin/other", start_dir="/usr/bin")
         _fakes.change(steam.add_shortcut, self.root, [ACCOUNT], other)
         [result] = self.add()
         _fakes.change(steam.add_shortcut, self.root, [ACCOUNT], steam.ShortcutSpec("Third", "/usr/bin/third", "/usr/bin"))
         removed = _fakes.change(steam.remove_shortcut, self.root, [ACCOUNT, OTHER], EXE)
         self.assertEqual([item.appid for item in removed], [result.appid])
-        self.assertEqual(len(removed[0].artwork), 6)
         entries = self.load_entries()
         self.assertEqual(list(entries), ["0", "1"])
         self.assertEqual([entries.get(key).get("AppName") for key in entries], ["Other", "Third"])
+        self.assertEqual(len(list((self.config / "grid").iterdir())), 6)
+        steam.remove_artwork(self.config / "grid", result.appid)
         self.assertEqual(list((self.config / "grid").iterdir()), [])
         self.assertTrue((self.config / ("shortcuts.vdf" + steam.BACKUP_SUFFIX)).exists())
+
+    def test_shortcuts_that_share_a_number_stay_when_another_goes(self):
+        games = [steam._new_entry(0x80000001, steam.ShortcutSpec(name, f"/usr/bin/{name}", "/usr/bin")) for name in ("first", "second")]
+        root = vdf.KeyValues()
+        root.set("shortcuts", vdf.KeyValues(), vdf.MAP)
+        for number, entry in enumerate([*games, steam._new_entry(0x80000002, spec()), steam._new_entry(0x80000003, spec("Dupe"))]):
+            root.get("shortcuts").set(f"#{number}", entry, vdf.MAP)
+        path = self.config / "shortcuts.vdf"
+        shared = re.sub(rb"#\d\x00", b"0\x00", vdf.dumps_binary(root))
+        for change in (steam.ShortcutsFile.remove, lambda shortcuts, exe: shortcuts.upsert(spec())):
+            path.write_bytes(shared)
+            shortcuts = steam.ShortcutsFile.load(path)
+            change(shortcuts, EXE)
+            shortcuts.save()
+            entries = self.load_entries()
+            self.assertEqual(list(entries), [str(number) for number in range(len(entries))])
+            self.assertEqual([entry.get("AppName") for entry in entries.values()][:2], ["first", "second"])
+            self.assertLessEqual(len(entries), 3)
+
+    def test_the_backup_of_a_list_that_a_crash_emptied_stays(self):
+        path = self.config / "shortcuts.vdf"
+        _fakes.change(steam.add_shortcut, self.root, [ACCOUNT], steam.ShortcutSpec("Game", "/usr/bin/game", "/usr/bin"))
+        games = path.read_bytes()
+        self.add()
+        backup = path.with_name(path.name + steam.BACKUP_SUFFIX)
+        self.assertEqual(backup.read_bytes(), games)
+        for emptied in (b"", bytes(400), vdf.dumps_binary(steam.ShortcutsFile(path, vdf.KeyValues()).root)):
+            path.write_bytes(emptied)
+            self.add()
+            self.assertEqual(len(self.load_entries()), 1)
+            self.assertEqual(backup.read_bytes(), games)
+        before = path.read_bytes()
+        _fakes.change(steam.remove_shortcut, self.root, [ACCOUNT], EXE)
+        self.assertEqual(backup.read_bytes(), before)
 
     def test_status_reports_installed_accounts(self):
         self.assertEqual(_fakes.change(steam.shortcut_status, self.root, [ACCOUNT, OTHER], EXE), [])
@@ -301,13 +337,12 @@ class ShortcutTests(unittest.TestCase):
         (self.artwork / "logo.png").write_bytes(b"a newer logo")
         (grid / f"{result.appid}.json").write_text('{"nVersion":1,"logoPosition":{"pinnedPosition":"UpperLeft"}}')
         record = steam.ArtworkRecord(self.home / "artwork.json")
-        [again] = self.add(record=record, overwrite=False)
+        self.add(record=record, overwrite=False)
         self.assertEqual((grid / f"{result.appid}_hero.png").read_bytes(), b"chosen in Steam")
         self.assertEqual((grid / f"{result.appid}p.jpg").read_bytes(), b"from SteamGridDB")
         self.assertFalse((grid / f"{result.appid}p.png").exists())
         self.assertEqual((grid / f"{result.appid}_logo.png").read_bytes(), b"a newer logo")
         self.assertIn("UpperLeft", (grid / f"{result.appid}.json").read_text())
-        self.assertEqual(sorted(path.name for path in again.artwork), sorted([f"{result.appid}_logo.png", f"{result.appid}_icon.png", f"{result.appid}.png"]))
         self.add(record=record)
         self.assertEqual((grid / f"{result.appid}_hero.png").read_bytes(), (self.artwork / "hero.png").read_bytes())
         self.assertEqual((grid / f"{result.appid}p.png").read_bytes(), (self.artwork / "capsule.png").read_bytes())

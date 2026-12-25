@@ -16,6 +16,7 @@ is on a desktop that Steam shows, and ends with Steam; a service of the user's m
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import shlex
@@ -127,6 +128,7 @@ def _systemd_run() -> Optional[str]:
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            start_new_session=True,
             timeout=UNIT_TIMEOUT,
             check=False,
         )
@@ -178,8 +180,9 @@ def refuse_inside(retry: str) -> None:
 
 def game_running() -> bool:
     """Whether a game, or another app of its library, runs in Steam: each has a ``reaper`` of Steam's above it, by which
-    gamescope too tells which game a window is."""
-    return any("SteamLaunch" in proctree.command_line(pid) for pid in proctree.named("reaper"))
+    gamescope too tells which game a window is. One above this program is that of the terminal or desktop it runs in."""
+    own, tree = os.getpid(), proctree.parents()
+    return any("SteamLaunch" in proctree.command_line(pid) and not proctree.descends(own, pid, tree) for pid in proctree.named("reaper"))
 
 
 def may_close(when: str = "at the end") -> Optional[bool]:
@@ -196,6 +199,8 @@ def _hand_over(retry: str) -> None:
     program, *words = shlex.split(retry)
     unit = _unit()
     failure = systemd.run_apart(LIBRARY_SERVICE, [os.path.expanduser(program), *words, "--yes"], unit if unit in (*SERVICES, AUTOSTART) else "")
+    if failure and systemd.succeeds("is-active", "--quiet", LIBRARY_SERVICE):
+        raise ui.Abort(f"An earlier command is still at work, for which Steam closes. Once Steam is back, run: {retry}")
     if failure:
         raise ui.Abort("This terminal runs inside Steam, which has to close while its library changes, and no service could take over "
                        f"({failure}). Connect over SSH, then run: {retry}")
@@ -204,11 +209,14 @@ def _hand_over(retry: str) -> None:
     raise HandedOver
 
 
-def _outlast_a_short_session(steam: Sequence[int]) -> None:
-    """Wait until Steam has run for a minute, as SteamOS counts a service of Steam's that ends sooner as a failed start."""
-    left = SHORT_SESSION - max(map(proctree.age, steam))
-    if left > 0:
-        ui.info(f"Steam has only just started; it closes in {left:.0f} seconds, as SteamOS repairs a Steam that keeps ending sooner")
+def _outlast_a_short_session() -> None:
+    """Wait until a Steam that runs in a service of its own has done so for a minute, as SteamOS counts one that ends sooner as a failed
+    start. One that starts itself afresh meanwhile, as its update has it do, gets a minute of its own."""
+    while _unit() in SERVICES:
+        left = math.ceil(SHORT_SESSION - max(map(proctree.age, clients()), default=SHORT_SESSION))
+        if left <= 0:
+            return
+        ui.info(f"Steam has only just started; it closes in {left} seconds, as SteamOS repairs a Steam that keeps ending sooner")
         time.sleep(left)
 
 
@@ -219,16 +227,15 @@ def _count_afresh() -> None:
         os.truncate(systemd.RUNTIME / str(os.getuid()) / FAILED_STARTS, 0)
 
 
-def stop(retry: str, agreed: Optional[bool] = None) -> Optional[str]:
-    """Close Steam if it runs, after asking; return the unit it ran in, or ``None`` if it did not run.
+def settle(retry: str, agreed: Optional[bool] = None) -> bool:
+    """Ask whether Steam may close, and raise :class:`ui.Abort` where it may not; return whether it still runs, so that it has to.
 
     Where :func:`may_close` has asked before, ``agreed`` is its answer, and only a game that runs by now is asked about again.
-
-    Only the client that ran then is waited for, as systemd may start the next one at once. ``retry`` is the command that does
-    the work from its start: the one to suggest where Steam stays open, and to hand over where this program would end with Steam.
+    ``retry`` is the command that does the work from its start: the one to suggest where Steam stays open, and to hand over
+    where this program would end with Steam.
     """
     if not running():
-        return None
+        return False
     refuse_inside(retry)
     leaving = hands_over()
     settled = agreed is False or agreed and not game_running()
@@ -238,21 +245,31 @@ def stop(retry: str, agreed: Optional[bool] = None) -> Optional[str]:
         raise ui.Abort(f"Steam was left running, so its library stays as it was. Once Steam may close, run: {retry}")
     if leaving:
         _hand_over(retry)
+    _outlast_a_short_session()
+    return running()
+
+
+def stop(retry: str) -> Optional[str]:
+    """Close Steam, and return the unit it ran in, or ``None`` where it has ended by itself. Only the client that runs now is waited
+    for, as systemd may start the next one at once, and only while it runs is it told to close, as the ``steam`` command starts one
+    where none runs. ``retry`` is the command to suggest where Steam does not close."""
     steam, unit = clients(), _unit()
-    if unit in SERVICES:
-        _outlast_a_short_session(list(steam))
+    if not steam:
+        return None
     ui.log("Closing Steam")
     if unit == FRAME_SERVICE:
         _count_afresh()
         if systemd.succeeds("stop", unit):
             return unit
+
+    def runs() -> bool:
+        return any(proctree.started(pid) == began for pid, began in steam.items())
+
     client = command()
-    if client:
-        _detach([client, "-shutdown"])
-    elif shutil.which("xdg-open"):
-        _detach(["xdg-open", "steam://exit"])
+    if runs() and (client or shutil.which("xdg-open")):
+        _detach([client, "-shutdown"] if client else ["xdg-open", "steam://exit"])
     deadline = time.monotonic() + SHUTDOWN_TIMEOUT
-    while any(proctree.started(pid) == start for pid, start in steam.items()):
+    while runs():
         if time.monotonic() > deadline:
             raise ui.Abort(f"Steam did not close within {SHUTDOWN_TIMEOUT:.0f} seconds, so its library stays as it was. To try again, run: {retry}")
         time.sleep(0.1)
@@ -289,22 +306,18 @@ def start(unit: str = "") -> None:
 
 
 @contextmanager
-def _through_a_hangup() -> Iterator[None]:
-    """Keep this program running where its terminal closes meanwhile, as when an SSH connection ends."""
-    before = signal.signal(signal.SIGHUP, lambda number, frame: None)
-    try:
-        yield
-    finally:
-        signal.signal(signal.SIGHUP, before)
-
-
-@contextmanager
 def closed(retry: str, restart: bool = True, agreed: Optional[bool] = None) -> Iterator[None]:
-    """Keep Steam closed for the duration of the block, then start it again if it was running; :data:`SERVICES` start either way."""
-    with _through_a_hangup():
-        unit = stop(retry, agreed)
-        try:
-            yield
-        finally:
-            if unit is not None and (restart or unit in SERVICES):
-                start(unit)
+    """Keep Steam closed for the duration of the block, then start it again if it was running; :data:`SERVICES` start either way.
+
+    A terminal that closes meanwhile, as when an SSH connection ends, stops nothing. Once Steam closes, Ctrl+C waits until the block
+    has ended and Steam has started again.
+    """
+    with ui.put_off(signal.SIGHUP):
+        runs = settle(retry, agreed)
+        with ui.put_off(signal.SIGINT):
+            unit = stop(retry) if runs else None
+            try:
+                yield
+            finally:
+                if unit is not None and (restart or unit in SERVICES):
+                    start(unit)

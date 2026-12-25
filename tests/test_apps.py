@@ -261,6 +261,13 @@ class ArgumentTests(unittest.TestCase):
         self.assertEqual(app.tv_scale.variables(1.5), {"QT_SCALE_FACTOR": "1.5"})
         self.assertEqual([candidate.id for candidate in apps.APPS if candidate.release], ["kytyps5"])
 
+    def test_a_change_is_made_once_and_a_damaged_record_of_it_counts_as_none(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        changes = (("2.25.0", apps.IniSettings("app.ini", (("Main", "size", "1"),))),)
+        for damaged in (None, 3, "x", True):
+            (folder / apps.CHANGES_FILE).write_text(json.dumps({"changes": damaged}))
+            self.assertEqual([apps.apply_changes(folder, changes) for _ in range(2)], [["2.25.0"], []])
+
     def test_eden_starts_full_screen_from_each_accounts_folder(self):
         eden = apps.by_id("eden")
         folder = HOME / ".var/app/dev.eden_emu.eden/data/eden-steam-111"

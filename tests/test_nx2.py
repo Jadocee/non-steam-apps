@@ -239,8 +239,16 @@ class BuilderTests(unittest.TestCase):
             self.builder.rollback()
         self.branch = THIRD
         third = self.quietly(self.builder.update)
-        self.assertEqual((self.builder.current(), self.builder.versions()), (third, [third, second]))
+        self.assertEqual((self.builder.current(), self.builder.versions()), (third, [third, first]))
         self.assertEqual(self.fake.calls("build-update-repo")[-1][1:3], ["--prune", "--prune-depth=1"])
+        self.assertEqual(self.quietly(self.builder.rollback), first)
+        self.assertEqual(self.builder.current(), first)
+
+    def test_a_damaged_record_of_the_builds_counts_as_none(self):
+        build = self.quietly(self.builder.build, COMMIT)
+        for damaged in ("null", '{"builds": null}', '{"builds": "x"}', '{"builds": 3}', '{"builds": [null, "x", 3]}'):
+            self.builder.record.write_text(damaged)
+            self.assertEqual((self.builder.versions(), self.builder.current().flatpak), ([], build.flatpak))
 
     def test_rollback_needs_an_older_build_and_only_full_commits_are_built(self):
         with self.assertRaisesRegex(nx2.BuildError, "no older build"):

@@ -49,7 +49,9 @@ def _emulated() -> bool:
     return "qemu" in program
 
 
-not_emulated = unittest.skipIf(_emulated(), "QEMU stands in the process table where the program should be")
+not_emulated = unittest.skipIf(_emulated(), "QEMU does not run programs quite as Linux does")
+"""For a test that QEMU breaks: it stands in the process table where a program should be, writes files of its own as a program
+starts, and ends with 127 instead of an error where there is no program."""
 
 
 @contextlib.contextmanager

@@ -13,7 +13,8 @@ from nonsteamapps import systemd
 STAND_IN = """#!{python}
 import json, os, sys
 with open(os.environ["CALLS"], "a", encoding="utf-8") as handle:
-    handle.write(json.dumps([os.path.basename(sys.argv[0]), sys.argv[1:], os.environ.get("XDG_RUNTIME_DIR"), os.environ.get("DBUS_SESSION_BUS_ADDRESS")]) + "\\n")
+    bus = [os.environ.get(name) for name in ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")]
+    handle.write(json.dumps([os.path.basename(sys.argv[0]), sys.argv[1:], *bus, os.getsid(0) == os.getpid()]) + "\\n")
 sys.stderr.write(os.environ.get("SAYS", ""))
 sys.exit(int(os.environ.get("ENDS", "0")))
 """
@@ -44,15 +45,21 @@ class SystemdTests(unittest.TestCase):
     def test_a_desktop_inside_steam_reaches_the_users_own_manager(self):
         self.listen()
         self.assertTrue(systemd.succeeds("is-active", "steam.service"))
-        self.assertEqual(self.calls(), [["systemctl", ["--user", "is-active", "steam.service"], str(self.runtime), f"unix:path={self.runtime / 'bus'}"]])
+        self.assertEqual([call[:4] for call in self.calls()],
+                         [["systemctl", ["--user", "is-active", "steam.service"], str(self.runtime), f"unix:path={self.runtime / 'bus'}"]])
 
     def test_without_that_manager_and_in_a_session_of_its_own_nothing_changes(self):
         systemd.systemctl("daemon-reload")
         self.listen()
         with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(self.runtime)}):
             systemd.systemctl("daemon-reload")
-        self.assertEqual([call[2:] for call in self.calls()], [[str(self.runtime / "nested_plasma"), "unix:path=/tmp/dbus-nested"],
+        self.assertEqual([call[2:4] for call in self.calls()], [[str(self.runtime / "nested_plasma"), "unix:path=/tmp/dbus-nested"],
                                                                [str(self.runtime), "unix:path=/tmp/dbus-nested"]])
+
+    def test_a_terminal_that_ends_stops_no_command_of_systemds_halfway(self):
+        systemd.systemctl("stop", "steam.service")
+        systemd.run_apart("a.service", ["true"])
+        self.assertEqual([call[-1] for call in self.calls()], [True, True])
 
     def test_a_service_of_its_own_gets_the_command_and_the_folders_of_the_data(self):
         with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": "/data/settings"}):

@@ -344,7 +344,8 @@ def apply_changes(folder: Path, changes: Sequence[Tuple[str, Settings]]) -> List
         return []
     record = Path(folder) / CHANGES_FILE
     noted = read_json(record)
-    done = noted.get("changes") or []
+    done = noted.get("changes")
+    done = done if isinstance(done, list) else []
     applied = [name for name, settings in changes if name not in done and settings.apply(folder) is not None]
     if applied:
         atomic_write_json(record, {**noted, "changes": done + applied})

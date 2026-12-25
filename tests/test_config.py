@@ -4,6 +4,7 @@ import unittest
 from unittest import mock
 from pathlib import Path
 
+import _fakes
 import _paths
 from nonsteamapps import config
 
@@ -89,6 +90,27 @@ class DefaultsTests(unittest.TestCase):
         self.assertIn("Kept your", config.install_defaults(self.shipped, self.target))
         self.assertEqual(self.target.read_text(), "A=9\n")
         self.assertEqual(self.target.with_name("nonsteamapps.conf.default").read_text(), "A=3\n")
+
+    def test_a_full_disk_leaves_no_empty_file_that_would_pass_for_an_edited_one(self):
+        with self.assertRaises(OSError), _fakes.full_disk():
+            config.install_defaults(self.shipped, self.target)
+        self.assertFalse(self.target.exists())
+        config.install_defaults(self.shipped, self.target)
+        self.shipped.write_text("A=2\n")
+        with self.assertRaises(OSError), _fakes.full_disk():
+            config.install_defaults(self.shipped, self.target)
+        self.assertEqual(self.target.read_text(), "A=1\n")
+        self.assertIn("Updated", config.install_defaults(self.shipped, self.target))
+
+    def test_a_linked_file_stays_a_link(self):
+        real = self.dir / "dotfiles.conf"
+        real.write_text("A=1\n")
+        self.target.parent.mkdir()
+        self.target.symlink_to(real)
+        config.install_defaults(self.shipped, self.target)
+        self.shipped.write_text("A=2\n")
+        self.assertIn("Updated", config.install_defaults(self.shipped, self.target))
+        self.assertEqual((self.target.is_symlink(), real.read_text()), (True, "A=2\n"))
 
     def test_someone_who_edited_the_file_hears_of_new_defaults_once(self):
         config.install_defaults(self.shipped, self.target)

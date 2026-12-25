@@ -1,4 +1,5 @@
 import os
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -8,6 +9,7 @@ from pathlib import Path
 import _paths
 
 FULL = "cp: error writing '{}': No space left on device"
+EXCHANGES = "--exchange" in subprocess.run(["mv", "--help"], capture_output=True, text=True, check=False).stdout
 
 
 class InstallScriptTests(unittest.TestCase):
@@ -66,6 +68,35 @@ class InstallScriptTests(unittest.TestCase):
                                                    + FULL.format(self.program / ".artwork.new")]), lines)
         self.assertEqual(sorted(path.name for path in self.program.iterdir()), ["artwork", "bin", "lib", "share"])
         self.assertTrue(kept.exists())
+
+    def test_an_older_mv_that_cannot_exchange_folders_replaces_them(self):
+        self.assertEqual(self.install()[0], 0)
+        old = self.program / "lib" / "old"
+        old.touch()
+        self.answers("mv", f'[[ $2 == --exchange ]] && exit 1; exec {shutil.which("mv")} "$@"')
+        status, lines = self.install()
+        self.assertEqual((status, len(lines)), (0, 2), lines)
+        self.assertEqual(sorted(path.name for path in self.program.iterdir()), ["artwork", "bin", "lib", "share"])
+        self.assertTrue((self.program / "lib" / "nonsteamapps-cli").is_file())
+        self.assertFalse(old.exists())
+
+    def test_a_stop_as_the_program_is_replaced_waits_until_it_is_there_whole(self):
+        self.assertEqual(self.install()[0], 0)
+        old = self.program / "lib" / "old"
+        old.touch()
+        self.answers("mv", f'kill -s HUP "$PPID"; kill -s INT "$PPID"; exec {shutil.which("mv")} "$@"')
+        status, lines = self.install()
+        self.assertEqual(status, 0, lines)
+        self.assertEqual(sorted(path.name for path in self.program.iterdir()), ["artwork", "bin", "lib", "share"])
+        self.assertFalse(old.exists())
+
+    @unittest.skipUnless(EXCHANGES, "needs mv from coreutils 9.5 or newer")
+    def test_each_folder_of_the_program_is_there_at_every_moment(self):
+        self.assertEqual(self.install()[0], 0)
+        seen = self.dir / "seen"
+        self.answers("mv", f'{shutil.which("mv")} "$@" && cd "$NONSTEAMAPPS_HOME" && echo * >>{seen}')
+        self.assertEqual(self.install()[0], 0)
+        self.assertEqual(seen.read_text(), "artwork bin lib share\n" * 4)
 
     def test_a_download_that_fails_is_named(self):
         missing = (self.dir / "missing.tar.gz").as_uri()

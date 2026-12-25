@@ -78,6 +78,17 @@ class PresenceTests(unittest.TestCase):
         self.assertEqual(self.steam.calls(), [["-ifrunning", "steam://friends/status/online"]])
         self.assertEqual({key: value for key, value in self.record().items() if key != "restored"}, {"previous": None, "changed": False})
 
+    def test_apps_that_end_at_once_bring_the_status_back_once_and_leave_it_on_record(self):
+        self.localconfig.write_text(LOCALCONFIG % "3")
+        running = [self.app(), self.app()]
+        for app in running:
+            self.keeper.hide(app.pid)
+        for app in running:
+            self.end(app)
+        self.assertEqual([self.keeper.release(app.pid) for app in running], ["set the Steam account back to away", None])
+        self.localconfig.write_text(LOCALCONFIG % "7")
+        self.assertTrue(self.keeper.hide(self.app().pid)[0])
+
     def test_an_app_started_just_after_the_status_came_back_uses_it_rather_than_localconfig(self):
         self.localconfig.write_text(LOCALCONFIG % "3")
         app = self.app()

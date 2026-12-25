@@ -78,7 +78,8 @@ def apply(folder: Path, values: Sequence[Value], force: bool = False) -> List[st
         data = {"version": VERSION, "sections": {}}
     if not isinstance(data, dict) or not isinstance(data.setdefault("sections", {}), dict):
         return []
-    written: Dict[str, object] = dict(read_json(record_path).get("settings") or {})
+    known = read_json(record_path).get("settings")
+    written: Dict[str, object] = known if isinstance(known, dict) else {}
     changed = []
     for section, key, value, default in values:
         name = f"{section}.{key}"

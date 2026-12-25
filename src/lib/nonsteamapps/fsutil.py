@@ -21,7 +21,7 @@ def read_json(path: Path) -> dict:
 def atomic_write_bytes(path: Path, data: bytes, mode: Optional[int] = None) -> bool:
     """Replace ``path`` with ``data`` without ever leaving a partial file behind, unless it holds that already; return whether it changed.
 
-    The file keeps its mode, unless ``mode`` gives it another.
+    The file keeps its mode, unless ``mode`` gives it another. An error names ``path``, not the file beside it that the data goes to first.
     """
     path = Path(path)
     try:
@@ -32,7 +32,11 @@ def atomic_write_bytes(path: Path, data: bytes, mode: Optional[int] = None) -> b
     path.parent.mkdir(parents=True, exist_ok=True)
     if mode is None:
         mode = path.stat().st_mode & 0o7777 if path.exists() else 0o644
-    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    except OSError as exc:
+        exc.filename = str(path)
+        raise
     try:
         with os.fdopen(fd, "wb") as handle:
             handle.write(data)

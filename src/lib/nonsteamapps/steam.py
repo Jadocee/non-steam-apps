@@ -8,7 +8,7 @@ import json
 import os
 import re
 import zlib
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
@@ -50,7 +50,6 @@ class ShortcutResult:
     appid: int
     name: str
     created: bool = False
-    artwork: List[Path] = field(default_factory=list)
     changed: bool = True
 
 
@@ -244,7 +243,7 @@ class ShortcutsFile:
         self.root = root
         if not isinstance(self.root.get("shortcuts"), vdf.KeyValues):
             self.root.set("shortcuts", vdf.KeyValues(), vdf.MAP)
-        self.saved = self.dumps()
+        self.saved, self.listed = self.dumps(), bool(self.entries())
 
     @classmethod
     def load(cls, path: Path) -> "ShortcutsFile":
@@ -255,6 +254,11 @@ class ShortcutsFile:
         except vdf.VdfError as exc:
             raise SteamError(f"{path} is not a valid shortcuts file: {exc}") from exc
         return cls(path, root)
+
+    @property
+    def grid(self) -> Path:
+        """The folder of the account's own artwork."""
+        return self.path.with_name("grid")
 
     @property
     def changed(self) -> bool:
@@ -297,7 +301,7 @@ class ShortcutsFile:
             return entry, appid, True
         entry = matches[0]
         for duplicate in matches[1:]:
-            self._drop(duplicate)
+            self._renumber(without=duplicate)
         if overwrite or not entry.get("AppName"):
             entry.set("AppName", spec.name)
         entry.set("Exe", quote(spec.exe))
@@ -318,28 +322,23 @@ class ShortcutsFile:
             appid = self.entry_appid(entry)
             if appid is not None:
                 removed.append(appid)
-            self._drop(entry)
-        self._renumber()
+            self._renumber(without=entry)
         return removed
 
-    def _drop(self, target: vdf.KeyValues) -> None:
-        for key, value in list(self.shortcuts.items()):
-            if value is target:
-                self.shortcuts.remove(key)
-                return
-
-    def _renumber(self) -> None:
-        entries = self.entries()
+    def _renumber(self, without: Optional[vdf.KeyValues] = None) -> None:
+        """Number the shortcuts from 0, leaving out ``without``; in a list another program wrote, several can share a number."""
+        entries = [entry for entry in self.entries() if entry is not without]
         self.shortcuts.clear()
         for index, entry in enumerate(entries):
             self.shortcuts.set(str(index), entry, vdf.MAP)
 
     def save(self) -> None:
-        """Write the file, if anything in it changed, with a backup of the file as it was."""
+        """Write the file, if anything in it changed, with a backup of the file as it was, unless that listed nothing: the backup of a
+        list that a crash emptied since then stays."""
         if self.changed:
-            if self.path.exists():
+            if self.listed and self.path.exists():
                 back_up(self.path, BACKUP_SUFFIX)
-            self.saved = self.dumps()
+            self.saved, self.listed = self.dumps(), bool(self.entries())
             atomic_write_bytes(self.path, self.saved)
 
 
@@ -434,25 +433,19 @@ def install_artwork(
     return installed
 
 
-def move_artwork(grid_dir: Path, old: int, new: int, record: Optional[ArtworkRecord] = None) -> List[Path]:
+def move_artwork(grid_dir: Path, old: int, new: int, record: Optional[ArtworkRecord] = None) -> None:
     """Give the artwork in ``grid_dir`` for the app ID ``old``, whoever chose it, the names Steam looks up for ``new``."""
-    moved = []
     for source, destination in zip(artwork_targets(grid_dir, old), artwork_targets(grid_dir, new)):
         if source.is_file():
             os.replace(source, destination)
             if record is not None:
                 record.moved(source, destination)
-            moved.append(destination)
-    return moved
 
 
-def remove_artwork(grid_dir: Path, appid: int) -> List[Path]:
-    removed = []
+def remove_artwork(grid_dir: Path, appid: int) -> None:
     for path in artwork_targets(grid_dir, appid):
         if path.is_file():
             path.unlink()
-            removed.append(path)
-    return removed
 
 
 def collect_artwork(directory: Path) -> Dict[str, Path]:
@@ -493,14 +486,12 @@ def add_shortcut(
         before = shortcuts.dumps()
         options = spec.launch_options.replace(ACCOUNT_PLACEHOLDER, str(account))
         entry, appid, created = shortcuts.upsert(dataclasses.replace(spec, launch_options=options), overwrite=overwrite)
-        grid = shortcuts.path.with_name("grid")
         wanted = {slot: path for slot, path in (artwork or {}).items() if slot == "icon" or not dry_run}
-        installed = install_artwork(grid, appid, wanted, logo_size, record, keep_custom=not overwrite, dry_run=dry_run)
+        installed = install_artwork(shortcuts.grid, appid, wanted, logo_size, record, keep_custom=not overwrite, dry_run=dry_run)
         icon = installed.get("icon")
         if icon and (overwrite or str(entry.get("icon", "")) in ("", str(icon))):
             entry.set("icon", str(icon))
-        results.append(ShortcutResult(account, appid, str(entry.get("AppName", spec.name)), created,
-                                      [] if dry_run else list(installed.values()), shortcuts.dumps() != before))
+        results.append(ShortcutResult(account, appid, str(entry.get("AppName", spec.name)), created, shortcuts.dumps() != before))
     return results
 
 
@@ -518,12 +509,12 @@ def move_shortcut(files: Mapping[int, ShortcutsFile], old: Sequence[str], spec: 
         found = [entry for exe in old for entry in shortcuts.find(exe)]
         if not found:
             continue
-        grid = shortcuts.path.with_name("grid")
+        grid = shortcuts.grid
         keep = None if shortcuts.find(spec.exe) else found[0]
         for entry in found:
             before = shortcuts.entry_appid(entry)
             if entry is not keep:
-                shortcuts._drop(entry)
+                shortcuts._renumber(without=entry)
                 if before is not None:
                     remove_artwork(grid, before)
                 continue
@@ -542,11 +533,11 @@ def move_shortcut(files: Mapping[int, ShortcutsFile], old: Sequence[str], spec: 
 
 
 def remove_shortcut(files: Mapping[int, ShortcutsFile], exe: str) -> List[ShortcutResult]:
+    """Take the shortcut out of every account's list; the caller saves the lists, and only then deletes the artwork."""
     results = []
     for account, shortcuts in files.items():
         names = {shortcuts.entry_appid(entry): str(entry.get("AppName", "")) for entry in shortcuts.find(exe)}
-        for appid in shortcuts.remove(exe):
-            results.append(ShortcutResult(account, appid, names[appid], False, remove_artwork(shortcuts.path.with_name("grid"), appid)))
+        results += [ShortcutResult(account, appid, names[appid]) for appid in shortcuts.remove(exe)]
     return results
 
 

@@ -49,6 +49,34 @@ class OnPathTests(unittest.TestCase):
         self.assertTrue(link.is_file())
         self.assertEqual((self.home / ".bashrc").read_text(), f"{onpath.BEGIN}\nPATH=$HOME/bin:$PATH\n")
 
+    def test_every_other_byte_of_bashrc_stays(self):
+        for held in (b"alias a=b\r\nalias c=d\r\n", b'x="a\rb"\n', b"# caf\xe9\n"):
+            with self.subTest(held):
+                self.record.unlink(missing_ok=True)
+                (self.home / ".bashrc").write_bytes(held)
+                self.assertIn("bashrc", onpath.add_once(self.launcher, self.home, self.record))
+                self.assertEqual((self.home / ".bashrc").read_bytes(), held + onpath.BLOCK.encode())
+                onpath.remove(self.launcher, self.home)
+                self.assertEqual((self.home / ".bashrc").read_bytes(), held)
+
+    def test_one_that_cannot_be_added_is_told_of_and_does_not_keep_the_other_away(self):
+        taken = self.tmp / "file"
+        taken.touch()
+        (self.home / ".local").mkdir()
+        (self.home / ".local/bin").touch()
+        with self.assertRaises(FileExistsError):
+            onpath.add_once(self.launcher, self.home, self.record)
+        self.assertEqual((self.home / ".bashrc").read_text(), onpath.BLOCK)
+        (self.home / ".local/bin").unlink()
+        (self.home / ".bashrc").unlink()
+        self.record.unlink()
+        (self.home / ".bashrc").symlink_to(taken / "bashrc")
+        with self.assertRaises(OSError):
+            onpath.add_once(self.launcher, self.home, self.record)
+        self.assertTrue(onpath.ours(self.home / ".local/bin/nonsteamapps", self.launcher))
+        (self.home / ".bashrc").unlink()
+        self.assertEqual(onpath.add_once(self.launcher, self.home, self.record), ["bashrc"])
+
     def test_a_linked_bashrc_gets_the_block_in_the_file_it_links_to(self):
         dotfiles = self.tmp / "dotfiles"
         dotfiles.mkdir()

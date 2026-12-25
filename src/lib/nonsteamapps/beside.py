@@ -5,7 +5,6 @@ once the app has ended, and waits on that beside its own socket, so nothing wake
 fails ends alone, with its traceback in the app's log.
 """
 
-import contextlib
 import os
 import select
 import signal
@@ -27,23 +26,23 @@ def log(line: str) -> None:
 
 def start(jobs: Sequence[Callable[[int], object]], first: Callable[[], object], last: Callable[[], object]) -> None:
     """Fork the helper: ``first``, then each of ``jobs`` in a thread while the app runs, and ``last`` once it has ended or
-    Steam ends the app's processes."""
+    Steam ends the app's processes, however many signals that sends and whichever thread each reaches."""
     app = os.pidfd_open(os.getpid())
     sys.stdout.flush()
     if os.fork():
         os.close(app)
         return
     try:
-        threads = [threading.Thread(target=job, args=(app,)) for job in jobs]
-        with contextlib.suppress(KeyboardInterrupt):
-            for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-                signal.signal(number, signal.default_int_handler)
-            for thread in threads:
-                thread.start()
-            first()
-            ended(app, None)
+        told, teller = os.pipe()
+        os.set_blocking(teller, False)
+        signal.set_wakeup_fd(teller)
         for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
             signal.signal(number, lambda *_: None)
+        threads = [threading.Thread(target=job, args=(app,)) for job in jobs]
+        for thread in threads:
+            thread.start()
+        first()
+        select.select([app, told], [], [])
         last()
         if ended(app):
             for thread in threads:

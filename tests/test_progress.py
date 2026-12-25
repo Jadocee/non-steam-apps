@@ -183,7 +183,7 @@ class MessagesTests(unittest.TestCase):
     def test_a_question_clears_the_bar_and_draws_it_after_the_answer(self):
         stream, asked = _fakes.Terminal(), []
 
-        def tty(path, mode="r", encoding=None):
+        def tty(path, mode="r", encoding=None, errors=None):
             asked.append(stream.getvalue())
             return io.StringIO("y\n") if mode == "r" else io.StringIO()
 

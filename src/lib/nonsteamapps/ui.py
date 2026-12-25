@@ -9,6 +9,7 @@ import contextlib
 import errno
 import os
 import re
+import signal
 import sys
 from typing import Iterator, List, Optional, TextIO
 
@@ -36,11 +37,16 @@ class Abort(RuntimeError):
 
 
 def reason(exc: BaseException) -> str:
-    """Why something failed, in words: the system's own error without its number, and a full disk by name."""
+    """Why something failed, in words: the system's own error without its number, also where urllib wraps it, and a full disk by name. Of two
+    files, as in a copy or a link, the second is the one that could not be written."""
+    cause = getattr(exc, "reason", None)
+    if isinstance(cause, OSError):
+        return reason(cause)
     if not isinstance(exc, OSError) or not exc.strerror:
         return str(exc)
     what = "the disk is full" if exc.errno == errno.ENOSPC else f"{exc.strerror[0].lower()}{exc.strerror[1:]}"
-    return f"{exc.filename}: {what}" if exc.filename else what
+    path = exc.filename2 or exc.filename
+    return f"{path}: {what}" if path else what
 
 
 def fit(message: str, stream: TextIO, taken: int = len(_INDENT), indent: str = _INDENT) -> List[str]:
@@ -122,7 +128,7 @@ def confirm(question: str, default: bool = False, unattended: Optional[bool] = N
         return True
     import termios
     try:
-        with paused(), open("/dev/tty", "w", encoding="utf-8") as output, open("/dev/tty", encoding="utf-8") as answers:
+        with paused(), open("/dev/tty", "w", encoding="utf-8") as output, open("/dev/tty", encoding="utf-8", errors="replace") as answers:
             asked = f"{question} {'[Y/n]' if default else '[y/N]'}"
             while True:
                 output.write(f"{_paint('33', '?')} " + "\n".join(fit(asked, output, 2)) + " ")
@@ -139,6 +145,20 @@ def confirm(question: str, default: bool = False, unattended: Optional[bool] = N
                 asked = f"Please answer y for yes or n for no. {'[Y/n]' if default else '[y/N]'}"
     except OSError:
         return default if unattended is None else unattended
+
+
+@contextlib.contextmanager
+def put_off(number: int) -> Iterator[None]:
+    """Let the signal ``number`` end nothing while the block runs: a terminal that closes, as when an SSH connection ends, never does, and
+    Ctrl+C stops the program once the block has ended."""
+    came: List[int] = []
+    before = signal.signal(number, lambda found, frame: came.append(found))
+    try:
+        yield
+    finally:
+        signal.signal(number, before)
+        if signal.SIGINT in came:
+            signal.raise_signal(signal.SIGINT)
 
 
 @contextlib.contextmanager

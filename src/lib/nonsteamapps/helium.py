@@ -13,7 +13,7 @@ import tempfile
 from pathlib import Path
 from typing import Optional, Tuple
 
-from . import builds, device, net
+from . import builds, device, net, ui
 from .builds import Build, BuildError
 from .fsutil import atomic_write_bytes
 
@@ -67,7 +67,7 @@ class Runtime(builds.Builds):
             try:
                 tag = net.final_url(f"https://github.com/{self.repo}/releases/latest").rstrip("/").rsplit("/", 1)[-1]
             except OSError as exc:
-                raise BuildError(f"GitHub could not be asked for Helium's latest release: {exc}") from exc
+                raise BuildError(f"GitHub could not be asked for Helium's latest release: {ui.reason(exc)}") from exc
         if not self.valid(tag):
             raise BuildError("GitHub names no latest release of Helium")
         return self.build(tag)
@@ -97,7 +97,8 @@ class Runtime(builds.Builds):
         """Switch to the version before the active one, on which the weekly update leaves it until there is a newer one than the one left."""
         left = self.current()
         version = super().rollback()
-        atomic_write_bytes(self.root / LEFT, f"{left}\n".encode())
+        if left:
+            atomic_write_bytes(self.root / LEFT, f"{left}\n".encode())
         return version
 
     def download(self, build: Build) -> Path:

@@ -9,8 +9,8 @@ Flathub does.
 Everything the build runs comes from the SDK, in Flatpak's build sandbox: git fetches the source at one
 commit, and Eden's build downloads the libraries it bundles, each checked against the SHA-512 recorded in
 Eden's ``cpmfile.json``. Those downloads and the compiler's cache are kept for the next build, which
-``nonsteamapps update`` starts when the branch has moved. The repository keeps the build before, for
-:meth:`Builder.rollback`.
+``nonsteamapps update`` starts when the branch has moved. The repository keeps the build that was installed
+before, for :meth:`Builder.rollback`.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ from typing import Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from . import flatpak, net, ui
 from .builds import BuildError
-from .fsutil import atomic_write_json, read_json
+from .fsutil import atomic_write_bytes, atomic_write_json, read_json
 
 APP_ID = "io.github.jadocee.nonsteamapps.EdenNX2"
 NAME = "Eden-NX2"
@@ -238,8 +238,9 @@ class Builder:
 
     def versions(self) -> List[Build]:
         """The builds the repository keeps, newest first."""
-        names = [field.name for field in fields(Build)]
-        return [Build(**{name: str(entry.get(name, "")) for name in names}) for entry in read_json(self.record).get("builds", [])]
+        names, builds = [field.name for field in fields(Build)], read_json(self.record).get("builds")
+        return [Build(**{name: str(entry.get(name, "")) for name in names})
+                for entry in (builds if isinstance(builds, list) else []) if isinstance(entry, dict)]
 
     def _save(self, builds: Sequence[Build]) -> None:
         atomic_write_json(self.record, {"builds": [asdict(build) for build in builds]})
@@ -261,7 +262,7 @@ class Builder:
         try:
             refs = remote_refs(self.repository)
         except OSError as exc:
-            raise BuildError(f"could not reach {self.repository}: {exc}") from exc
+            raise BuildError(f"could not reach {self.repository}: {ui.reason(exc)}") from exc
         commit = refs.get(f"refs/heads/{BRANCH}")
         if not commit:
             raise BuildError(f"{self.repository} has no branch {BRANCH}")
@@ -322,11 +323,15 @@ class Builder:
                 if not os.access(self.stage / "files" / "bin" / "eden", os.X_OK):
                     raise BuildError("the build installed no eden program")
                 self._call("build-finish", str(self.stage), *FINISH)
+                before, installed = self.versions(), self.current()
+                if installed in before[1:]:
+                    before = [installed]
+                    atomic_write_bytes(self._ref(), f"{installed.flatpak}\n".encode())
                 subject = f"{NAME} {build.commit[:8]}" + (f": {build.subject}" if build.subject else "")
                 self._call("build-export", f"--subject={subject}", str(self.repo), str(self.stage), FLATPAK_BRANCH)
                 self._call("build-update-repo", "--prune", f"--prune-depth={KEEP - 1}", str(self.repo))
                 built = Build(build.commit, build.date, build.subject, self._repo_commit())
-                self._save([built, *[old for old in self.versions() if old.flatpak != built.flatpak]][:KEEP])
+                self._save([built, *[old for old in before if old.flatpak != built.flatpak]][:KEEP])
                 if not self._deploy(built):
                     raise BuildError(f"{APP_ID} was exported to {self.repo} but not installed from it")
             except BuildError as exc:
@@ -351,10 +356,13 @@ class Builder:
             self._call("install", "--user", "--noninteractive", "-y", REMOTE, APP_ID)
         return self.installed_commit() == build.flatpak
 
+    def _ref(self) -> Path:
+        """The file that names the repository's newest build, which the next export makes the build before its own."""
+        return self.repo / "refs" / "heads" / "app" / APP_ID / self._output("--default-arch") / FLATPAK_BRANCH
+
     def _repo_commit(self) -> str:
-        arch = self._output("--default-arch")
         try:
-            commit = (self.repo / "refs" / "heads" / "app" / APP_ID / arch / FLATPAK_BRANCH).read_text(encoding="utf-8").strip()
+            commit = self._ref().read_text(encoding="utf-8").strip()
         except OSError as exc:
             raise BuildError(f"the repository has no {APP_ID} after the export: {exc}") from exc
         if not _FLATPAK_COMMIT.match(commit):

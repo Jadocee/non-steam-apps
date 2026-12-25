@@ -1,3 +1,5 @@
+import contextlib
+import io
 import os
 import signal
 import stat
@@ -65,6 +67,21 @@ class ChannelTests(unittest.TestCase):
         opened, delivered = [], []
         self.assertEqual(links.serve(child, self.fd, SCHEMES, opened.append, delivered.append), 3)
         self.assertEqual((opened, delivered), (["https://account.example.org/a"], ["io.element.desktop:/vector/webapp/#code=1"]))
+
+    def test_a_link_that_cannot_be_passed_on_leaves_the_app_and_the_links_after_it_alone(self):
+        opened = []
+
+        def open_web(url):
+            opened.append(url)
+            if len(opened) == 1:
+                raise BlockingIOError("no process can start")
+
+        writes = "printf 'https://a.example/\\nhttps://b.example/\\n' >\"$1\"; sleep 0.3; exit 3"
+        child = subprocess.Popen(["sh", "-c", writes, "sh", str(self.pipe)])
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(links.serve(child, self.fd, SCHEMES, open_web, print), 3)
+        self.assertEqual(opened, ["https://a.example/", "https://b.example/"])
+        self.assertEqual(output.getvalue(), "  could not pass a link on: no process can start\n")
 
     def test_other_sources_are_handled_meanwhile_and_closed_once_they_end(self):
         class Source:

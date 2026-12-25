@@ -68,6 +68,12 @@ class SettingsTests(unittest.TestCase):
         self.conf.write_text(json.dumps({"version": 7, "sections": []}))
         self.assertEqual(jellyfin.apply(self.folder, jellyfin.TV), [])
 
+    def test_a_damaged_record_of_what_was_written_counts_as_none(self):
+        for damaged in (None, 3, "x", ["video.cache"]):
+            self.conf.unlink(missing_ok=True)
+            (self.folder / jellyfin.RECORD).write_text(json.dumps({"settings": damaged}))
+            self.assertEqual(len(jellyfin.apply(self.folder, jellyfin.TV)), len(jellyfin.TV))
+
     def test_the_remotes_buttons_get_a_key_map_of_their_own(self):
         self.assertTrue(jellyfin.place_key_map(self.folder))
         self.assertFalse(jellyfin.place_key_map(self.folder))

@@ -21,7 +21,9 @@ terminal, for a runtime the app needs and each ref, and keep FLATPAK_FANCY_OUTPU
 
 "flatpak build" acts as Eden's build would in the SDK: git reports the commit it fetched, Ninja counts
 its steps and "cmake --install" installs an eden program, its menu entry and its icon. "build-export"
-gives each export a new commit in the repository, which "install" from that repository installs.
+gives each export a new commit in the repository, after the one the repository's ref names, and "install"
+from that repository installs it. "build-update-repo" prunes the commits before, which "update --commit="
+cannot install any more.
 """
 
 import json
@@ -185,9 +187,20 @@ def main(argv):
         state["repo_head"] = hashlib.sha256(str(state["exports"]).encode()).hexdigest()
         ref = Path(repo) / "refs" / "heads" / "app" / app_id / "x86_64" / branch
         ref.parent.mkdir(parents=True, exist_ok=True)
+        state.setdefault("parents", {})[state["repo_head"]] = ref.read_text().strip() if ref.exists() else ""
         ref.write_text(state["repo_head"] + "\n")
+    elif command == "build-update-repo":
+        depth = next(int(argument.partition("=")[2]) for argument in argv if argument.startswith("--prune-depth="))
+        kept, commit = {}, state["repo_head"]
+        while commit in state["parents"] and len(kept) <= depth:
+            kept[commit] = state["parents"][commit]
+            commit = kept[commit]
+        state["parents"] = kept
     elif command == "update" and any(argument.startswith("--commit=") for argument in argv):
         commit = next(argument for argument in argv if argument.startswith("--commit="))[len("--commit="):]
+        if commit not in state["parents"]:
+            print(f"error: No such commit {commit}", file=sys.stderr)
+            return 1
         for name in positional(argv[1:]):
             if name in state["apps"]:
                 state["apps"][name]["commit"] = commit

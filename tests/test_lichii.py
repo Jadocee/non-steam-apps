@@ -24,7 +24,7 @@ class ReleaseTests(unittest.TestCase):
         releases = [{"draft": True, "tag_name": "build-91"}, {"tag_name": "nx2-20261031", "prerelease": True}, windows_only,
                     _fakes.lichii_release(self.appimage), _fakes.lichii_release(self.appimage, "build-82")]
         build = lichii.Runtime(Path()).newest(releases)
-        self.assertEqual((build.tag, build.size, build.published), (TAG, self.appimage.stat().st_size, "2026-11-05T08:00:00Z"))
+        self.assertEqual((build.tag, build.size, build.sha256), (TAG, self.appimage.stat().st_size, builds.sha256(self.appimage)))
         self.assertEqual(build.url, f"https://github.com/zortos293/Lichii/releases/download/{TAG}/lichii-linux-x86_64-pgo.AppImage")
         self.assertEqual((lichii.Runtime(Path()).describe(TAG), lichii.Runtime(Path()).describe("local-0123456789ab")), ("build 83", "local build 0123456789ab"))
 
@@ -88,7 +88,8 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(self.runtime.current(), TAG)
         self.assertTrue(os.access(self.runtime.program, os.X_OK))
         self.assertEqual(self.runtime.program, self.runtime.root / "current" / lichii.PROGRAM)
-        self.assertEqual(json.loads((self.runtime.root / TAG / builds.BUILD_RECORD).read_text())["published"], "2026-11-05T08:00:00Z")
+        self.assertEqual(json.loads((self.runtime.root / TAG / builds.BUILD_RECORD).read_text()),
+                         {"tag": TAG, "sha256": builds.sha256(self.appimages[TAG])})
         self.assertFalse(self.runtime.downloads.exists())
         self.assertEqual(self.runtime.install(), TAG)
         self.assertEqual(len(self.downloads), 1)
@@ -120,7 +121,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(self.runtime.current(), "build-9")
         self.releases = [_fakes.lichii_release(self.appimages[TAG])]
         self.assertEqual(self.runtime.update(), TAG)
-        self.assertEqual(self.runtime.versions(), [TAG, "build-10"])
+        self.assertEqual(self.runtime.versions(), [TAG, "build-9"])
 
     def test_an_appimage_from_a_file_is_found_among_the_releases_by_its_checksum_unless_told_not_to(self):
         self.assertEqual(self.runtime.install(self.appimages[TAG]), TAG)

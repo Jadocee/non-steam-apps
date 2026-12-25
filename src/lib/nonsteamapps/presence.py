@@ -111,7 +111,8 @@ class Presence:
                 self._save(record)
                 return None
             if not record.get("changed"):
-                self.file.unlink(missing_ok=True)
+                if "restored" not in record:
+                    self.file.unlink(missing_ok=True)
                 return None
             name = status_name(record.get("previous"))
             sent = self.send(name)

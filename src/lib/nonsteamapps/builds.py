@@ -2,13 +2,14 @@
 
 None of them publishes a Flatpak. KytyPS5 and Lichii do not sign their builds either, so a download is installed only
 once its size and SHA-256 match what GitHub's API records for the file; Helium's signature is checked instead. Each
-build is kept in a folder named after its release's tag, ``current`` points at the active one, and the one before it
-stays, for :meth:`Builds.rollback`. A subclass says which releases and files are the project's builds and how a build
-is laid out once installed.
+build is kept in a folder named after its release's tag, ``current`` points at the active one, and the one that was
+active before it stays, for :meth:`Builds.rollback`. A subclass says which releases and files are the project's builds
+and how a build is laid out once installed.
 """
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import lzma
@@ -18,12 +19,12 @@ import shutil
 import tarfile
 import tempfile
 import zlib
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, Iterator, List, Optional, Sequence, Tuple
 
 from . import device, net, ui
-from .fsutil import read_json
 
 KEEP = 2
 BUILD_RECORD = ".nonsteamapps.json"
@@ -38,7 +39,6 @@ class Build:
     url: str = ""
     size: int = 0
     sha256: str = ""
-    published: str = ""
 
 
 class BuildError(RuntimeError):
@@ -81,7 +81,7 @@ class Builds:
         return tag
 
     def order(self, tag: str) -> Tuple:
-        """How a build sorts among the others, after its release's publication time; the newest sorts last."""
+        """How a build sorts among others installed at the same time, as far as is known; the newest sorts last."""
         return (tag,)
 
     def newest(self, releases: Sequence[object]) -> Build:
@@ -101,7 +101,7 @@ class Builds:
             size = asset.get("size")
             if not digest or not isinstance(size, int) or size <= 0:
                 raise BuildError(f"GitHub records no {'size' if digest else 'SHA-256'} for {name}, so it was not installed")
-            return Build(tag, url, size, digest[1], str(release.get("published_at") or ""))
+            return Build(tag, url, size, digest[1])
         raise BuildError(f"none of {self.repo}'s recent releases has a build for this {device.current().name}")
 
     def asset(self, tag: str) -> str:
@@ -151,17 +151,24 @@ class Builds:
         return target if self._complete(target) else None
 
     def versions(self) -> List[str]:
-        """Installed builds, newest first."""
+        """Installed builds, the last installed first."""
         if not self.root.is_dir():
             return []
         found = [path.name for path in self.root.iterdir() if self._complete(path.name)]
-        return sorted(found, key=lambda tag: (str(read_json(self.root / tag / BUILD_RECORD).get("published", "")), *self.order(tag)), reverse=True)
+        return sorted(found, key=lambda tag: (self._installed(tag), *self.order(tag)), reverse=True)
+
+    def _installed(self, tag: str) -> float:
+        """When the build was last installed, or 0 where nothing tells: NonSteamApps 3.4 kept no record of Helium's."""
+        try:
+            return (self.root / tag / BUILD_RECORD).stat().st_mtime
+        except OSError:
+            return 0.0
 
     def releases(self) -> List[object]:
         try:
             data = json.loads(net.fetch_text(f"https://api.github.com/repos/{self.repo}/releases?per_page=30", "application/vnd.github+json"))
         except (OSError, ValueError) as exc:
-            raise BuildError(f"could not read {self.label}'s releases from GitHub: {exc}") from exc
+            raise BuildError(f"could not read {self.label}'s releases from GitHub: {ui.reason(exc)}") from exc
         if not isinstance(data, list):
             raise BuildError(f"GitHub's answer about {self.label}'s releases was not a list")
         return data
@@ -200,7 +207,7 @@ class Builds:
         try:
             net.download(build.url, archive, ui.downloaded)
         except OSError as exc:
-            raise BuildError(f"could not download {archive.name}: {exc}") from exc
+            raise BuildError(f"could not download {archive.name}: {ui.reason(exc)}") from exc
         return archive
 
     def flaw(self, archive: Path, build: Build) -> str:
@@ -220,14 +227,14 @@ class Builds:
             tree = found[0] if len(found) == 1 and found[0].is_dir() else staging
             if not all(os.access(tree / name, os.X_OK) and not (tree / name).is_symlink() for name in self.programs):
                 raise BuildError(f"unexpected {self.label} archive layout in {archive.name}")
-            record = {"tag": build.tag, "published": build.published, "sha256": build.sha256}
+            record = {"tag": build.tag, "sha256": build.sha256}
             (tree / BUILD_RECORD).write_text(json.dumps(record), encoding="utf-8")
             target = self.root / build.tag
             if target.exists():
                 shutil.rmtree(target)
             tree.rename(target)
-        except (tarfile.TarError, lzma.LZMAError, zlib.error, EOFError, OSError) as exc:
-            raise BuildError(f"could not unpack {archive.name}: {exc}") from exc
+        except (tarfile.TarError, lzma.LZMAError, zlib.error, EOFError, LookupError, ValueError, OSError) as exc:
+            raise BuildError(f"could not unpack {archive.name}: {ui.reason(exc)}") from exc
         finally:
             shutil.rmtree(staging, ignore_errors=True)
 
@@ -256,47 +263,53 @@ class Builds:
                 return True
         return False
 
-    def prune(self) -> List[str]:
-        """Delete all but the active build and the newest other one, unless still running."""
-        current = self.current()
-        keep = [current] if current else []
-        for tag in self.versions():
-            if len(keep) >= KEEP:
-                break
-            if tag not in keep:
-                keep.append(tag)
-        removed = []
-        for tag in self.versions():
+    def prune(self, before: Optional[str] = None) -> None:
+        """Delete all but the active build and the one ``before`` it, or else the last installed other one, unless still running."""
+        versions = self.versions()
+        keep = [tag for tag in dict.fromkeys((self.current(), before, *versions)) if tag in versions][:KEEP]
+        for tag in versions:
             if tag not in keep and not self.in_use(tag):
                 shutil.rmtree(self.root / tag)
-                removed.append(tag)
-        return removed
+
+    @contextmanager
+    def _alone(self) -> Iterator[None]:
+        """Let one install at a time change ``root``, after any that runs already, and delete what an interrupted one left there."""
+        self.root.mkdir(parents=True, exist_ok=True)
+        with open(self.root / ".lock", "w") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                ui.info(f"Waiting for another install of {self.label} to finish")
+                fcntl.flock(lock, fcntl.LOCK_EX)
+            for left in self.root.glob(".unpack.*"):
+                shutil.rmtree(left, ignore_errors=True)
+            yield
 
     def install(self, archive: Optional[Path] = None, verify: bool = True, build: Optional[Build] = None) -> str:
         """Install the newest build, ``build``, or the build in ``archive``; return its tag."""
         if archive is not None:
             archive = Path(archive).resolve()
             build = self.archive_build(archive, verify)
-        else:
-            build = build or self.latest()
-            if self._complete(build.tag):
-                self.activate(build.tag)
-                return build.tag
-            archive = self.download(build)
+        build = build or self.latest()
         name = f"{self.label} {self.describe(build.tag)}"
-        try:
-            if verify:
-                flaw = self.flaw(archive, build)
-                if flaw:
-                    raise BuildError(f"{name} failed its check: {flaw}")
-                ui.ok(f"Checked {name} {self.checked}")
-            else:
-                ui.warn(f"Installing {name} without checking that it is the project's own (--skip-verify)")
-            self.unpack(archive, build)
-        finally:
-            shutil.rmtree(self.downloads, ignore_errors=True)
-        self.activate(build.tag)
-        self.prune()
+        with self._alone():
+            before = self.current()
+            if archive or not self._complete(build.tag):
+                try:
+                    archive = archive or self.download(build)
+                    if verify:
+                        flaw = self.flaw(archive, build)
+                        if flaw:
+                            raise BuildError(f"{name} failed its check: {flaw}")
+                        ui.ok(f"Checked {name} {self.checked}")
+                    else:
+                        ui.warn(f"Installing {name} without checking that it is the project's own (--skip-verify)")
+                    self.unpack(archive, build)
+                finally:
+                    shutil.rmtree(self.downloads, ignore_errors=True)
+            (self.root / build.tag / BUILD_RECORD).touch()
+            self.activate(build.tag)
+            self.prune(before)
         return build.tag
 
     def update(self, asked: bool = True) -> Optional[str]:
@@ -309,7 +322,7 @@ class Builds:
     def rollback(self) -> str:
         """Switch to the build before the active one."""
         versions, current = self.versions(), self.current()
-        older = versions[versions.index(current) + 1:] if current else []
+        older = versions[versions.index(current) + 1:] if current else versions
         if not older:
             raise BuildError(f"no older build of {self.label} is kept to switch back to")
         self.activate(older[0])

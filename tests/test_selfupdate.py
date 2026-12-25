@@ -127,6 +127,14 @@ class SelfUpdateTests(unittest.TestCase):
         self.assertTrue((program / "artwork" / "youtube").is_dir())
         self.assertFalse(home.exists())
 
+    def test_ctrl_c_waits_until_the_installer_has_replaced_the_program(self):
+        tree, program = self.dir / "tree", self.dir / "program"
+        tree.mkdir()
+        (tree / "install.sh").write_text('kill -s INT "$PPID"\nsleep 0.6\nmkdir "$NONSTEAMAPPS_HOME"\n')
+        with self.assertRaises(KeyboardInterrupt):
+            selfupdate.copy(tree, program, {"PATH": os.environ["PATH"]})
+        self.assertTrue(program.is_dir())
+
     def test_a_failing_installer_is_reported_with_its_last_words(self):
         tree = self.dir / "tree"
         tree.mkdir()

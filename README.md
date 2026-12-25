@@ -200,7 +200,8 @@ nonsteamapps steam add|refresh|remove|status [APP...] [--user all|auto|ID]
                                      update does, take them out of it, or show the shortcuts in it
 nonsteamapps doctor [APP...] [--all]
                                      what is wrong, and the command that puts it right; with APP, that
-                                     app's data and the end of its last launch log; with --all, every app's
+                                     app's data and its last launch log, without the middle of a long one;
+                                     with --all, every app's
 nonsteamapps remote-log [--since 1h] [-f]
                                      what the TV's remote sent and when, with cecd's log, from a time ago
                                      such as 10min or a time such as 21:30; -f keeps showing new lines

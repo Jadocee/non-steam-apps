@@ -157,6 +157,7 @@ class FlatpakTests(unittest.TestCase):
         with mock.patch.object(Flatpak, "listed", side_effect=FlatpakError("timed out")):
             self.assertTrue(self.flatpak.present("org.example.Unknown", self.tmp / "nobody"))
 
+    @_fakes.not_emulated
     def test_missing_command_is_reported(self):
         missing = Flatpak("/nonexistent/flatpak")
         self.assertFalse(missing.available())

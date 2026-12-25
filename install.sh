@@ -67,14 +67,16 @@ install_payload() {
     done
     find "$APP_HOME/.lib.new" -name '__pycache__' -type d -prune -exec rm -rf {} +
     chmod 0755 "$APP_HOME/.bin.new/nonsteamapps"
+    trap '' INT TERM HUP
     for entry in "${PAYLOAD[@]}"; do
         name=${entry##*:}
-        if [[ -e $APP_HOME/$name ]]; then
-            mv -T "$APP_HOME/$name" "$APP_HOME/.$name.old"
+        if [[ ! -e $APP_HOME/$name ]] || ! mv -T --exchange "$APP_HOME/.$name.new" "$APP_HOME/$name" 2>/dev/null; then
+            rm -rf "${APP_HOME:?}/$name"
+            mv -T "$APP_HOME/.$name.new" "$APP_HOME/$name"
         fi
-        mv -T "$APP_HOME/.$name.new" "$APP_HOME/$name"
-        rm -rf "$APP_HOME/.$name.old"
     done
+    rm -rf "$APP_HOME"/.{bin,lib,share,artwork}.new
+    trap - INT TERM HUP
 }
 
 main() {

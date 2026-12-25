@@ -24,9 +24,11 @@ def environment() -> Dict[str, str]:
 
 
 def _run(command: str, *args: str) -> subprocess.CompletedProcess:
-    """What ``command --user args`` answered; where it cannot run, the status is 127, as in a shell."""
+    """What ``command --user args`` answered; where it cannot run, the status is 127, as in a shell. In a session of its own, neither
+    Ctrl+C nor a terminal that closes, as when an SSH connection ends, stops it halfway."""
     try:
-        return subprocess.run([command, "--user", *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, env=environment(), check=False)
+        return subprocess.run([command, "--user", *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, env=environment(),
+                              start_new_session=True, check=False)
     except OSError as exc:
         return subprocess.CompletedProcess(args, 127, "", str(exc))
 

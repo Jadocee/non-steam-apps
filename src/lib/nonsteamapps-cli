@@ -11,10 +11,13 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 if __name__ == "__main__":
     sys.stdout.reconfigure(line_buffering=True)
-    if sys.argv[1:2] == ["launch"]:
-        from nonsteamapps.launch import main
-    elif sys.argv[1:2] == ["remote-keys"]:
-        from nonsteamapps.remotekeys import main
-    else:
-        from nonsteamapps.cli import main
-    sys.exit(main())
+    try:
+        if sys.argv[1:2] == ["launch"]:
+            from nonsteamapps.launch import main
+        elif sys.argv[1:2] == ["remote-keys"]:
+            from nonsteamapps.remotekeys import main
+        else:
+            from nonsteamapps.cli import main
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)

@@ -27,8 +27,12 @@ CLOSE = "Browser.close"
 PAGE_EVENTS = ("Target.targetCreated", "Target.targetInfoChanged")
 
 
-def _page(url: str) -> Tuple[str, str, str]:
-    parts = urllib.parse.urlsplit(url)
+def _page(url: str) -> Optional[Tuple[str, str, str]]:
+    """The page at ``url`` without its query, or ``None`` where the address is malformed."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return None
     return parts.scheme.lower(), parts.netloc.lower(), parts.path
 
 

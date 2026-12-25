@@ -117,10 +117,13 @@ def serve(child: subprocess.Popen, fd: int, schemes: Sequence[str], open_web: Ca
         for line in lines:
             url = line.decode("utf-8", "replace").strip()
             found = kind(url, schemes)
-            if found == "web":
-                open_web(url)
-            elif found == "callback":
-                deliver(url)
+            try:
+                if found == "web":
+                    open_web(url)
+                elif found == "callback":
+                    deliver(url)
+            except (OSError, ValueError) as exc:
+                print(f"  could not pass a link on: {exc}")
     os.close(ended)
     return child.returncode if child.returncode >= 0 else 128 - child.returncode
 

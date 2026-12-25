@@ -8,6 +8,7 @@ into place, so the new version lays out its own files, then hands over to the ne
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import tarfile
 import tempfile
@@ -81,9 +82,9 @@ def fetch(source: str, work: Path, etag: str = "") -> Tuple[Optional[Path], str]
         if getattr(exc, "code", 0) == 304:
             exc.close()
             return None, etag
-        raise UpdateError(f"could not download {source}: {exc}") from exc
+        raise UpdateError(f"could not download {source}: {ui.reason(exc)}") from exc
     try:
-        with tarfile.open(archive) as tar:
+        with tarfile.open(archive, "r:gz") as tar:
             tar.extractall(work, filter="data")
     except (tarfile.TarError, zlib.error, EOFError, OSError) as exc:
         raise UpdateError(f"{source} could not be unpacked: {exc}") from exc
@@ -94,17 +95,20 @@ def fetch(source: str, work: Path, etag: str = "") -> Tuple[Optional[Path], str]
 
 
 def copy(tree: Path, program: Path, environ: Mapping[str, str]) -> None:
-    """Copy the program in ``tree`` over ``program`` with the tree's own ``install.sh``."""
+    """Copy the program in ``tree`` over ``program`` with the tree's own ``install.sh``, which neither Ctrl+C nor a terminal that closes
+    stops halfway."""
     env = {key: value for key, value in environ.items() if key != SOURCE_VARIABLE}
     env.update({COPY_ONLY_VARIABLE: "1", "NONSTEAMAPPS_HOME": str(program)})
-    result = subprocess.run(
-        ["bash", str(Path(tree) / "install.sh")],
-        env=env,
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    with ui.put_off(signal.SIGINT):
+        result = subprocess.run(
+            ["bash", str(Path(tree) / "install.sh")],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            start_new_session=True,
+            check=False,
+        )
     if result.returncode != 0:
         lines = result.stderr.strip().splitlines()
         raise UpdateError(lines[-1].removeprefix("error: ") if lines else f"its install.sh failed with status {result.returncode}")

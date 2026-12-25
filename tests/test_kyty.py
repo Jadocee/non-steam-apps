@@ -1,9 +1,14 @@
+import errno
+import fcntl
 import json
 import os
 import shutil
 import tarfile
 import tempfile
+import threading
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
@@ -24,7 +29,7 @@ class ReleaseTests(unittest.TestCase):
         releases = [{"draft": True, "tag_name": "KytyPS5-2026-11-04-2222222"}, {"prerelease": True, "tag_name": "KytyPS5-2026-11-04-3333333"},
                     {"tag_name": "nightly"}, windows_only, _fakes.kyty_release(self.archive), _fakes.kyty_release(self.archive, OLDER)]
         build = kyty.Runtime(Path()).newest(releases)
-        self.assertEqual((build.tag, build.size, build.published), (TAG, self.archive.stat().st_size, "2026-11-02T08:00:00Z"))
+        self.assertEqual((build.tag, build.size, build.sha256), (TAG, self.archive.stat().st_size, builds.sha256(self.archive)))
         self.assertTrue(build.url.startswith("https://github.com/KytyPS5/KytyPS5/releases/download/"))
         self.assertEqual(kyty.Runtime(Path()).describe(TAG), "2026-11-02 (dfec14a)")
 
@@ -43,12 +48,14 @@ class ReleaseTests(unittest.TestCase):
             kyty.Runtime(Path()).newest([])
 
     def test_an_archive_may_only_hold_files_folders_and_links_inside_it(self):
-        for name, kind, target in (("lib/up", tarfile.SYMTYPE, "../../outside"), ("lib/abs", tarfile.SYMTYPE, "/etc/passwd"), ("pipe", tarfile.FIFOTYPE, "")):
+        for name, kind, target in (("lib/up", tarfile.SYMTYPE, "../../outside"), ("lib/abs", tarfile.SYMTYPE, "/etc/passwd"),
+                                   ("pipe", tarfile.FIFOTYPE, ""), ("lib/none", tarfile.LNKTYPE, "lib/missing"),
+                                   ("lib/n\0ul", tarfile.REGTYPE, "")):
             with self.subTest(name=name):
                 archive = self.tmp / f"{TAG}-Linux-x86_64.tar.gz"
                 with tarfile.open(archive, "w:gz") as tar:
-                    member = tarfile.TarInfo(name)
-                    member.type, member.linkname = kind, target
+                    member = tarfile.TarInfo("member")
+                    member.type, member.linkname, member.pax_headers = kind, target, {"path": name}
                     tar.addfile(member)
                 with self.assertRaisesRegex(builds.BuildError, "could not unpack"):
                     kyty.Runtime(self.tmp / "kytyps5").install(archive, verify=False)
@@ -84,7 +91,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(self.runtime.current(), TAG)
         build = self.runtime.root / TAG
         self.assertTrue(os.access(build / kyty.LAUNCHER, os.X_OK))
-        self.assertEqual(json.loads((build / builds.BUILD_RECORD).read_text())["published"], "2026-11-02T08:00:00Z")
+        self.assertEqual(json.loads((build / builds.BUILD_RECORD).read_text()), {"tag": TAG, "sha256": builds.sha256(self.archives[TAG])})
         self.assertFalse(self.runtime.downloads.exists())
         self.assertEqual(self.runtime.install(), TAG)
         self.assertEqual(len(self.downloads), 1)
@@ -121,6 +128,9 @@ class RuntimeTests(unittest.TestCase):
             with self.assertRaisesRegex(builds.BuildError, "could not download .*connection reset"):
                 self.runtime.install()
         self.assertIsNone(self.runtime.current())
+        with mock.patch("nonsteamapps.builds.net.download", side_effect=OSError(errno.ENOSPC, "No space left on device")):
+            with self.assertRaisesRegex(builds.BuildError, r"could not download \S+: the disk is full$"):
+                self.runtime.install()
 
     def test_updates_keep_the_build_before_for_a_rollback_and_prune_older_ones(self):
         self.releases = [_fakes.kyty_release(self.archives[OLDER], OLDER, "2026-10-30T08:00:00Z")]
@@ -136,6 +146,32 @@ class RuntimeTests(unittest.TestCase):
         self.releases = [_fakes.kyty_release(self.archives[third], third, "2026-11-03T08:00:00Z")]
         self.assertEqual(self.runtime.update(), third)
         self.assertEqual(self.runtime.versions(), [third, TAG])
+
+    def test_a_rollback_leads_back_from_the_build_installed_last_whichever_that_is(self):
+        self.runtime.install()
+        long_ago = time.time() - 3600
+        for archive, last, before in ((self.archives[OLDER], OLDER, TAG), (None, TAG, OLDER), (self.archives[OLDER], OLDER, TAG)):
+            for tag in self.runtime.versions():
+                os.utime(self.runtime.root / tag / builds.BUILD_RECORD, (long_ago, long_ago))
+            self.assertEqual(self.runtime.install(archive, verify=archive is None), last)
+            self.assertEqual((self.runtime.current(), self.runtime.versions()), (last, [last, before]))
+            self.assertEqual((self.runtime.rollback(), self.runtime.current()), (before, before))
+        self.assertEqual(len(self.downloads), 1)
+
+    def test_an_install_waits_for_another_and_clears_what_an_interrupted_one_left(self):
+        left = self.runtime.root / ".unpack.0123"
+        left.mkdir(parents=True)
+        (left / "half").write_bytes(b"unpacked")
+        waiting = threading.Event()
+        with mock.patch("nonsteamapps.builds.ui.info", side_effect=lambda message: "Waiting" in message and waiting.set()), \
+                ThreadPoolExecutor(1) as pool, open(self.runtime.root / ".lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            install = pool.submit(self.runtime.install)
+            self.assertTrue(waiting.wait(10))
+            self.assertEqual((self.downloads, left.is_dir()), ([], True))
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            self.assertEqual(install.result(10), TAG)
+        self.assertEqual(sorted(path.name for path in self.runtime.root.iterdir()), [".lock", TAG, "current"])
 
     def test_an_archive_is_checked_against_github_unless_told_not_to(self):
         self.assertEqual(self.runtime.install(self.archives[TAG]), TAG)

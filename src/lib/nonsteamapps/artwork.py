@@ -8,8 +8,8 @@ Helium's release, the one KytyPS5's or Lichii's project keeps with the build ins
 Helium, the icon the site names. So no app's own icon is in NonSteamApps' repository.
 
 NonSteamApps' own Helium draws it, headless, driven through the DevTools protocol on a pipe (:class:`Browser`).
-Artwork is made again only once the icon or NonSteamApps' version changes; an app whose icon cannot be had, or is too
-small, keeps the shipped artwork.
+Artwork is made again only once the icon, the project's own artwork or this design (:data:`VERSION`) changes; an app
+whose icon cannot be had, or is too small, keeps the shipped artwork.
 """
 
 from __future__ import annotations
@@ -17,7 +17,6 @@ from __future__ import annotations
 import base64
 import codecs
 import hashlib
-import http.client
 import json
 import os
 import re
@@ -27,12 +26,11 @@ import subprocess
 import tempfile
 import time
 import urllib.parse
-import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
-from . import devtools, net
+from . import devtools, net, ui
 from .fsutil import atomic_write_bytes, atomic_write_json, read_json
 
 VERSION = 1
@@ -368,12 +366,15 @@ class Browser:
         return session
 
     def load(self, session: str, url: str, width: int, height: int, transparent: bool = True, timeout: Optional[float] = None) -> bool:
-        """Show ``url`` at ``width`` by ``height`` pixels; return whether it finished loading in time."""
+        """Show ``url`` at ``width`` by ``height`` pixels; return whether it finished loading in time. One that cannot be reached is an
+        :class:`ArtworkError`."""
         self.call("Emulation.setDeviceMetricsOverride", {"width": width, "height": height, "deviceScaleFactor": 1, "mobile": False}, session)
         background = {"color": {"r": 0, "g": 0, "b": 0, "a": 0}} if transparent else {}
         self.call("Emulation.setDefaultBackgroundColorOverride", background, session)
         self._events = [event for event in self._events if event.get("sessionId") != session]
-        self.call("Page.navigate", {"url": url}, session)
+        reason = self.call("Page.navigate", {"url": url}, session).get("errorText")
+        if reason:
+            raise ArtworkError(f"could not load {url.partition('?')[0]}: {reason}")
         return self.wait_for("Page.loadEventFired", session, timeout) is not None
 
     def evaluate(self, session: str, expression: str, timeout: Optional[float] = None) -> object:
@@ -397,10 +398,9 @@ def fetch(url: str) -> bytes:
     if urllib.parse.urlsplit(url).scheme != "https":
         raise ArtworkError(f"{url} is not an https address")
     try:
-        with urllib.request.urlopen(net.request(url), timeout=net.TIMEOUT) as response:
-            data = response.read(MAX_ICON + 1)
-    except (OSError, ValueError, http.client.HTTPException) as exc:
-        raise ArtworkError(f"could not download {url}: {exc}") from exc
+        data = net.fetch_bytes(url, most=MAX_ICON + 1)
+    except (OSError, ValueError) as exc:
+        raise ArtworkError(f"could not download {url}: {ui.reason(exc)}") from exc
     if len(data) > MAX_ICON:
         raise ArtworkError(f"{url} is larger than an icon")
     return data
@@ -494,7 +494,10 @@ class Studio:
         return found if self._record(app_id).get("version") == VERSION and all(path.is_file() for path in found.values()) else {}
 
     def _record(self, app_id: str) -> dict:
-        return read_json(self.folder / app_id / RECORD)
+        """What was drawn for ``app_id`` last, with its project's own artwork, by slot, as ``official``."""
+        record = read_json(self.folder / app_id / RECORD)
+        official = record.get("official") if isinstance(record.get("official"), dict) else {}
+        return {**record, "official": {slot: entry for slot, entry in official.items() if isinstance(entry, dict)}}
 
     def origin(self, app_id: str) -> str:
         """Where the icon of the artwork made for ``app_id`` came from, and which slots its project's own artwork fills, as
@@ -504,8 +507,8 @@ class Studio:
         record = self._record(app_id)
         kind, _, location = str(record.get("source", "")).partition(":")
         icon = f"the icon {urllib.parse.urlsplit(location).netloc} names" if kind == "site" else location
-        official = sorted(record.get("official") or {})
-        return icon + (f"; its project's own library artwork for the {', '.join(official)}" if official else "")
+        official = ", ".join(sorted(record["official"]))
+        return icon + (f"; its project's own library artwork for the {official}" if official else "")
 
     def forget(self, app_id: str) -> None:
         shutil.rmtree(self.folder / app_id, ignore_errors=True)
@@ -577,10 +580,9 @@ class Studio:
         address is the same, otherwise downloaded and checked. A slot whose artwork cannot be had, or is smaller than
         :data:`MIN_ART` pixels, is left out, and gets NonSteamApps' design.
         """
-        known = record.get("official") or {}
         found: Dict[str, Tuple[Path, str, str]] = {}
         for slot, url in sorted(official.items()):
-            entry = known.get(slot) if isinstance(known.get(slot), dict) else {}
+            entry = record["official"].get(slot, {})
             kept = self.folder / app_id / str(entry.get("file", ""))
             if not refresh and entry.get("url") == url and entry.get("file") and kept.is_file():
                 found[slot] = (kept, str(entry.get("sha256", "")), url)
@@ -614,8 +616,7 @@ class Studio:
         official = dict(official or {})
         record = self._record(app_id)
         complete = bool(self.files(app_id))
-        known = record.get("official") or {}
-        same_art = official == {slot: entry.get("url") for slot, entry in known.items() if isinstance(entry, dict)}
+        same_art = official == {slot: entry.get("url") for slot, entry in record["official"].items()}
         if complete and same_art and record.get("source") == source.key and source.kind != "file" and not refresh:
             return "kept"
         if complete and same_art and source.kind == "file" and record.get("source") == source.key:
@@ -627,7 +628,7 @@ class Studio:
                 return "kept"
         icon, digest = self._fetch(app_id, source)
         art = self._official(app_id, official, record, refresh)
-        drawn_art = {slot: entry.get("sha256") for slot, entry in known.items() if isinstance(entry, dict)}
+        drawn_art = {slot: entry.get("sha256") for slot, entry in record["official"].items()}
         entries = {slot: {"url": url, "sha256": sha, "file": path.name} for slot, (path, sha, url) in art.items()}
         updated = {"version": VERSION, "source": source.key, "icon": digest, "official": entries}
         if complete and digest == record.get("icon") and {slot: sha for slot, (_, sha, _) in art.items()} == drawn_art:

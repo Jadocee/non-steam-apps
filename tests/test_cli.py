@@ -30,7 +30,7 @@ PSN_LOGIN = ("https://auth.api.sonyentertainmentnetwork.com/2.0/oauth/authorize?
              f"&client_id=c&redirect_uri={apps.PSN_SIGN_IN_ENDS}&scope=psn:clientapp referenceDataService:countryConfig.read&duid=d&")
 
 
-class Exec(Exception):
+class Exec(BaseException):
     """Raised instead of replacing the test process."""
 
 
@@ -433,6 +433,9 @@ class InstallTests(CliTestCase):
         self.assertRegex(self.errors, r"^error: This terminal runs inside Steam.* Switch to Desktop Mode .*, then run: \S+ install youtube --yes --no-auto-update\n$")
         self.assertFalse(steam.shortcuts_path(self.root, ALPHA).exists())
         self.assertEqual(self.steam_command.calls(), [])
+        with self.steam_in_game_mode():
+            self.assertEqual(self.run_cli("install", "Prime Video", "--yes"), 1)
+        self.assertTrue(self.errors.endswith(" install 'Prime Video' --yes\n"), self.errors)
 
     def test_update_timer_runs_the_launcher_weekly(self):
         timer, service = (self.paths.systemd / f"nonsteamapps-update.{kind}" for kind in ("timer", "service"))
@@ -1035,6 +1038,7 @@ os.execvp("sh", ["sh", "-c", "echo the app; exit 7"])
         self.assertEqual(self.log.read_text(), "the launcher\na warning\nthe app\n")
         self.assertEqual(self.log.with_name("youtube.log.1").read_text(), "the launcher\na warning\nthe app\nthe first start\n")
 
+    @_fakes.not_emulated
     def test_the_app_starts_with_no_room_for_a_line_and_with_no_folder_for_the_log(self):
         with _fakes.full_disk():
             self.start()
@@ -1067,8 +1071,7 @@ class CollectionTests(CollectionCase):
             for key, original in _fakes.USER_COLLECTIONS:
                 self.assertEqual(stored[key], original)
             self.assertNotIn("user-collections.nonsteamapps", stored)
-        self.assertIn('Put YouTube (VacuumTube), ', self.errors)
-        self.assertIn(f'in the "{label}" collection', self.errors)
+        self.assertIn(f'Put YouTube, Jellyfin and LocalSend in the "{label}" collection', self.errors)
         youtube = steam.to_unsigned32(self.entries(ALPHA)["YouTube"].get("appid"))
         self.assertEqual(self.run_cli("remove", "youtube", "--yes"), 0, self.errors)
         self.assertNotIn(youtube, collection.members(self.storage(ALPHA), cli._collection_id()))
@@ -1195,6 +1198,15 @@ class FirewallTests(CliTestCase):
         self.assertEqual(self.run_cli("remove", "localsend", "--yes"), 0, self.errors)
         self.assertEqual((self.wall.ports(), self.wall.ports(permanent=False)), ([], []))
         self.assertIn("Closed port 53317 (TCP and UDP), which NonSteamApps opened for LocalSend", self.errors)
+
+    def test_a_stop_at_the_next_question_leaves_the_port_known_so_that_the_uninstall_closes_it(self):
+        self.wall.set(running=True)
+        (self.paths.program / "lib" / "nonsteamapps" / "__init__.py").touch()
+        with mock.patch("nonsteamapps.cli._add_polkit_actions", side_effect=KeyboardInterrupt):
+            self.assertEqual(self.run_cli("install", "localsend", "bitwarden", "--yes"), 130, self.errors)
+        self.assertEqual(self.wall.ports(), ["53317/tcp", "53317/udp"])
+        self.assertEqual(self.run_cli("uninstall", "--yes"), 0, self.errors)
+        self.assertEqual((self.wall.ports(), self.wall.ports(permanent=False)), ([], []))
 
     def test_nothing_is_opened_without_a_running_firewall_or_for_other_apps(self):
         self.install("localsend")
@@ -1387,6 +1399,7 @@ class ChooseToRemoveTests(CliTestCase):
                                             "Answer no to choose apps to remove instead")
         self.assertEqual(self.run_cli("uninstall", "--keep-apps", "--yes"), 0, self.errors)
         self.assertIn("rocks.shy.VacuumTube", self.flatpak.installed())
+        self.assertFalse(self.paths.program.exists())
 
     def test_nothing_chosen_removes_nothing(self):
         self.install("youtube")
@@ -1465,6 +1478,44 @@ class CommandOnPathTests(CliTestCase):
         self.assertEqual(link.read_text(), "#!/bin/sh\n")
 
 
+class AroundTheAppsTests(CliTestCase):
+    """What no app needs to run, where its folder cannot be written to, which here is a file."""
+
+    def setUp(self):
+        super().setUp()
+        for folder in (self.home / ".local/bin", self.paths.systemd):
+            folder.parent.mkdir(parents=True, exist_ok=True)
+            folder.touch()
+        self.command = (f"warning: The nonsteamapps command could not be added, so run NonSteamApps as {self.paths.launcher}: "
+                        f"{self.home / '.local/bin'}: file exists\n")
+
+    def test_the_apps_are_installed_and_in_steam_and_the_summary_says_what_failed(self):
+        self.assertEqual(self.run_cli("install", "youtube", "--yes"), 1, self.errors)
+        self.assertEqual(sorted(self.entries(ALPHA)), ["YouTube"])
+        self.assertIn("==> Installed, with something left to do\n", self.errors)
+        weekly = f"warning: The weekly update could not be set up: {self.paths.systemd}: file exists\n"
+        self.assertTrue(self.errors.endswith(self.command + weekly), self.errors)
+
+    def test_an_update_goes_on_to_steam(self):
+        self.assertEqual(self.run_cli("install", "youtube", "--yes"), 1, self.errors)
+        path = steam.shortcuts_path(self.root, ALPHA)
+        shortcuts = steam.ShortcutsFile.load(path)
+        shortcuts.find(str(self.paths.app_link("youtube")))[0].set("StartDir", '"/somewhere/else"')
+        shortcuts.save()
+        self.assertEqual(self.run_cli("update", "--yes"), 0, self.errors)
+        self.assertIn(self.command, self.errors)
+        self.assertEqual(self.entries(ALPHA)["YouTube"].get("StartDir"), f'"{self.paths.program}"')
+
+    def test_a_bashrc_that_has_become_read_only_does_not_keep_nonsteamapps_installed(self):
+        (self.home / ".local/bin").unlink()
+        self.install("youtube")
+        denied = PermissionError(errno.EACCES, "Permission denied", "/store/bashrc")
+        with mock.patch("nonsteamapps.onpath.atomic_write_bytes", side_effect=denied):
+            self.assertEqual(self.run_cli("uninstall", "--yes"), 0, self.errors)
+        self.assertIn("warning: The nonsteamapps command could not be taken off your PATH: /store/bashrc: permission denied\n", self.errors)
+        self.assertFalse(self.paths.program.exists())
+
+
 class RemovalTests(CliTestCase):
     def test_remove_with_purge_deletes_only_per_account_data(self):
         self.install("youtube", "element")
@@ -1498,6 +1549,53 @@ class RemovalTests(CliTestCase):
         with mock.patch("nonsteamapps.ui.confirm", return_value=False):
             self.assertEqual(self.run_cli("remove", "youtube", "--purge"), 1)
         self.assertEqual(sorted(self.entries(ALPHA)), ["YouTube"])
+
+    def test_a_removal_that_cannot_change_steams_list_leaves_the_artwork_too(self):
+        self.install("youtube")
+        hero, _ = self.customise()
+        held = {path.name: path.read_bytes() for path in hero.parent.iterdir()}
+        with mock.patch("nonsteamapps.steam.ShortcutsFile.save", side_effect=OSError(errno.ENOSPC, "No space left on device")):
+            self.assertEqual(self.run_cli("remove", "youtube", "--yes"), 1)
+        self.assertIn("the disk is full", self.errors)
+        self.assertEqual({path.name: path.read_bytes() for path in hero.parent.iterdir()}, held)
+        self.assertEqual(self.run_cli("remove", "youtube", "--yes"), 0, self.errors)
+        self.assertEqual((self.entries(ALPHA), list(hero.parent.iterdir())), ({}, []))
+
+    def test_a_removal_cut_short_is_finished_by_the_next(self):
+        folder = _fakes.add_controller_templates(self.root)
+        self.install("youtube")
+        self.assertTrue(list(folder.glob("*nonsteamapps*")))
+        with mock.patch("nonsteamapps.cli.compat.clear", side_effect=lambda *args, **options: os._exit(9)):
+            pid = os.fork()
+            if pid == 0:
+                try:
+                    self.run_cli("remove", "youtube", "--yes")
+                finally:
+                    os._exit(1)
+        self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), 9)
+        self.assertEqual(self.run_cli("remove", "youtube", "--yes"), 0, self.errors)
+        self.assertEqual((self.entries(ALPHA), self.entries(BETA), list(folder.glob("*nonsteamapps*"))), ({}, {}, []))
+
+    def test_what_fails_beside_the_shortcuts_does_not_keep_them(self):
+        self.install("youtube")
+        denied = PermissionError(errno.EACCES, "Permission denied", "/steam/config.vdf")
+        with mock.patch("nonsteamapps.cli.compat.clear", side_effect=denied):
+            self.assertEqual(self.run_cli("remove", "youtube", "--yes"), 1)
+        self.assertTrue(self.errors.endswith("error: /steam/config.vdf: permission denied\n"), self.errors)
+        self.assertEqual((self.entries(ALPHA), self.entries(BETA)), ({}, {}))
+        self.assertEqual(self.run_cli("remove", "youtube", "--yes"), 0, self.errors)
+
+    def test_an_account_whose_list_cannot_be_read_keeps_neither_a_removal_nor_the_uninstall_from_its_end(self):
+        self.install("youtube", "element")
+        path = steam.shortcuts_path(self.root, ALPHA)
+        damaged = path.read_bytes()[:-40]
+        path.write_bytes(damaged)
+        self.assertEqual(self.run_cli("remove", "youtube", "--yes"), 0, self.errors)
+        self.assertIn(f"warning: Steam account P{ALPHA} ({ALPHA}): its library cannot be read, so it stays as it is: {path} is not a valid "
+                      "shortcuts file: ", self.errors)
+        self.assertEqual((list(self.entries(BETA)), list(self.fake.apps())), (["Element"], ["im.riot.Riot"]))
+        self.assertEqual(self.run_cli("uninstall", "--yes"), 0, self.errors)
+        self.assertEqual((self.entries(BETA), self.paths.program.exists(), path.read_bytes()), ({}, False, damaged))
 
     def test_keep_app_only_removes_the_shortcut(self):
         self.install("jellyfin")
@@ -1568,6 +1666,14 @@ class InformationTests(CliTestCase):
         self.assertEqual(self.run_cli("doctor", "--all"), 0)
         self.assertIn("youtube", self.output)
         self.assertIn('in the library as "YouTube"', self.output)
+
+    def test_a_reader_that_has_seen_enough_ends_the_list_without_a_word(self):
+        reader, writer = os.pipe()
+        os.close(reader)
+        errors = io.StringIO()
+        with open(writer, "w", buffering=1) as output, contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+            self.assertEqual(cli.main(["list"], self.paths, self.flatpak), 1)
+        self.assertEqual(errors.getvalue(), "")
 
     def test_doctor_in_a_file_holds_no_colour_codes(self):
         with mock.patch.object(ui, "_COLOUR", True):
@@ -1726,14 +1832,16 @@ class ProblemTests(CliTestCase):
             self.assertIn(" 1. The TV remote's keys can stay pressed: NonSteamApps' keyboard, which lets each go at once, does not run.\n"
                           f"    To start it, run: {self.paths.command} update\n    To see why it stopped, run: {self.paths.command} remote-log", self.problems())
 
-    def test_an_apps_details_end_with_the_last_lines_of_its_log(self):
+    def test_an_apps_details_end_with_its_log_a_long_one_without_its_middle(self):
         self.install("youtube")
         log = self.paths.log("youtube")
         log.parent.mkdir(parents=True, exist_ok=True)
-        log.write_bytes(b"".join(b"line %d\n" % number for number in range(1, 10)) + b"\xff\n")
-        self.problems("youtube")
-        shown = self.output[self.output.index(f"last launch log ({log}):\n"):self.output.index("\n\n")].splitlines()[1:]
-        self.assertEqual([line.strip() for line in shown], [*(f"line {number}" for number in range(3, 10)), "\ufffd"])
+        for count, shown in ((24, [*range(1, 24)]), (25, [*range(1, 16), "… 2 more lines …", *range(18, 25)])):
+            with self.subTest(count):
+                log.write_bytes(b"".join(b"line %d\n" % number for number in range(1, count)) + b"\xff\n")
+                self.problems("youtube")
+                lines = self.output[self.output.index(f"last launch log ({log}):\n"):self.output.index("\n\n")].splitlines()[1:]
+                self.assertEqual([line.strip() for line in lines], [*(line if isinstance(line, str) else f"line {line}" for line in shown), "\ufffd"])
 
     def test_one_apps_details_come_without_the_systems(self):
         self.install("youtube", "vlc")
@@ -1770,12 +1878,24 @@ class CannotStartTests(CliTestCase):
         self.notice.assert_called_once_with("Netflix cannot start", "Helium, the browser Netflix runs in, is not installed.",
                                             "To install it again, open Konsole and run:", "    nonsteamapps update")
 
-    def test_another_error_leads_to_doctor(self):
+    def test_another_error_leads_to_doctor_with_the_whole_of_an_unexpected_one_in_the_log(self):
         self.install("youtube")
-        with mock.patch("nonsteamapps.apps.App.run_options", side_effect=OSError("the data cannot be read")):
-            self.assertEqual(self.start("youtube", game_mode=False), 1)
-        self.notice.assert_called_once_with("YouTube cannot start", "the data cannot be read", "To see more, open Konsole and run:",
-                                            "    nonsteamapps doctor youtube")
+        for error, whole in ((OSError("the data cannot be read"), False), (TypeError("'int' object is not iterable"), True)):
+            with self.subTest(error), mock.patch("nonsteamapps.apps.App.run_options", side_effect=error):
+                self.notice.reset_mock()
+                self.assertEqual(self.start("youtube", game_mode=False), 1)
+                self.notice.assert_called_once_with("YouTube cannot start", str(error), "To see more, open Konsole and run:",
+                                                    "    nonsteamapps doctor youtube")
+                self.assertIn(f"error: {error}\n", self.errors)
+                self.assertEqual("Traceback (most recent call last):" in self.errors, whole)
+
+    def test_the_window_for_an_app_without_a_build_is_the_systems_and_not_the_steam_runtimes(self):
+        shown = []
+        self.notice.side_effect = lambda *_: shown.append((os.environ.get("LD_PRELOAD"), os.environ["PATH"]))
+        steams = {"LD_PRELOAD": "/steam/gameoverlayrenderer.so", "PATH": "/steam-runtime/usr/bin:/usr/bin", "SYSTEM_PATH": "/usr/bin"}
+        with _paths.on_device("steam-frame"), mock.patch.dict(os.environ, steams):
+            self.assertEqual(self.start("discord"), 1)
+        self.assertEqual(shown, [(None, "/usr/bin")])
 
     def test_a_start_from_a_terminal_shows_no_window(self):
         self.install("youtube")
@@ -2848,8 +2968,8 @@ class ArtworkTests(CliTestCase):
         self.downloads[site] = self.PNG + b"netflix"
         with mock.patch.dict(os.environ, {"FAKE_DEVTOOLS_SITE_ICONS": json.dumps([{"url": site, "sizes": "512x512", "kind": "manifest"}])}):
             self.install("youtube", "files", "netflix", "helium", "jellyfin")
-        self.assertIn("Drew Steam artwork around each app's own icon: YouTube, Files, Netflix, Helium\n", self.errors)
-        self.assertIn("Kept NonSteamApps' artwork where no icon of the app's own was found: Jellyfin\n", self.errors)
+        self.assertIn("Drew Steam artwork for 4 apps around each app's own icon\n", self.errors)
+        self.assertIn("Jellyfin keeps NonSteamApps' artwork, as no icon of its own was found\n", self.errors)
         for account in (ALPHA, BETA):
             self.assertEqual(self.grid("youtube", account=account).read_bytes(), self.drawn("capsule", youtube))
         self.assertEqual(self.grid("youtube", "_hero.jpg").read_bytes(), self.drawn("hero", youtube, "jpeg"))
@@ -2873,7 +2993,7 @@ class ArtworkTests(CliTestCase):
             self.assertIn("The Steam library is up to date", self.errors)
             icon.write_bytes(self.PNG + b"two")
             self.assertEqual(self.run_cli("update"), 0, self.errors)
-        self.assertIn("Drew Steam artwork around each app's own icon: YouTube\n", self.errors)
+        self.assertIn("Drew Steam artwork for YouTube around its own icon\n", self.errors)
         self.assertEqual(self.grid("youtube").read_bytes(), self.drawn("capsule", self.PNG + b"two"))
 
     def test_with_app_icons_off_or_without_helium_the_apps_get_nonsteamapps_artwork(self):
@@ -2901,7 +3021,7 @@ class ArtworkTests(CliTestCase):
         with mock.patch("nonsteamapps.builds.net.fetch_text", return_value=releases), \
                 mock.patch("nonsteamapps.builds.net.download", side_effect=lambda url, target, progress=None: shutil.copyfile(newer, target)):
             self.assertEqual(self.run_cli("update"), 0, self.errors)
-        self.assertIn("Drew Steam artwork around each app's own icon: Lichii\n", self.errors)
+        self.assertIn("Drew Steam artwork for Lichii around its own icon\n", self.errors)
         for slot, suffix in (("capsule", "p.png"), ("wide", ".png"), ("logo", "_logo.png")):
             self.assertEqual(self.grid("lichii", suffix).read_bytes(), self.drawn(slot, art[slot]), slot)
         self.assertEqual(self.grid("lichii", "_hero.jpg").read_bytes(), self.drawn("hero", art["icon"], "jpeg"))
@@ -2917,7 +3037,7 @@ class ArtworkTests(CliTestCase):
         files = {"capsule": "steam_portrait.png", "wide": "steam_landscape.png", "hero": "steam_hero.png", "logo": "steam_logo.png"}
         self.downloads.update({f"{base}/{files[slot]}": data for slot, data in art.items()})
         self.install("chiaki", "helium")
-        self.assertIn("Drew Steam artwork around each app's own icon: chiaki-ng", self.errors)
+        self.assertIn("Drew Steam artwork for chiaki-ng", self.errors)
         for slot, suffix in (("capsule", "p.png"), ("wide", ".png"), ("logo", "_logo.png")):
             self.assertEqual(self.grid("chiaki", suffix).read_bytes(), self.drawn(slot, art[slot]), slot)
         self.assertEqual(self.grid("chiaki", "_hero.jpg").read_bytes(), self.drawn("hero", art["hero"], "jpeg"))
@@ -3044,6 +3164,14 @@ class SteamFrameTests(CliTestCase):
         self.assertEqual(self.run_cli("doctor", "youtube"), 0, self.errors)
         self.assertNotIn("resolution on a TV", self.output)
 
+    def test_the_progress_bar_names_no_tv_remote(self):
+        status, text = self.run_on_terminal("install", "vlc", "--yes", "--no-auto-update")
+        self.assertEqual(status, 0, text)
+        self.assertEqual(self.steps(text), ["1 of 3 · VLC", "2 of 3 · Desktop Mode and updates", "3 of 3 · Steam library"])
+        status, text = self.run_on_terminal("update", "--yes")
+        self.assertEqual(status, 0, text)
+        self.assertEqual(self.steps(text)[-2:], ["3 of 4 · Settings and Desktop Mode", "4 of 4 · Steam library"])
+
     def test_an_install_leaves_them_out_and_refuses_them_alone(self):
         self.assertEqual(self.run_cli("install", "youtube", "discord", "vlc", "--yes", "--no-auto-update"), 0, self.errors)
         self.assertIn("warning: Left out: Discord has no build for this Steam Frame's ARM64 processor", self.errors)
@@ -3060,6 +3188,22 @@ class SteamFrameTests(CliTestCase):
         self.assertEqual((self.library(), self.steam_command.calls()), ({}, []))
         self.assertEqual(self.run_cli("steam", "add", "--yes"), 0, self.errors)
         self.assertEqual(sorted(self.library()), ["Signal", "YouTube"])
+
+    def test_inside_steam_the_artwork_is_drawn_once_and_not_again_after_the_summary_or_in_the_service(self):
+        with self.steam_in_game_mode(), mock.patch("nonsteamapps.cli._draw_artwork") as draw:
+            self.assertEqual(self.run_cli("install", "youtube", "--yes", "--no-auto-update"), 0, self.errors)
+            draw.assert_called_once()
+        with mock.patch("nonsteamapps.steamclient.handed_over", return_value=True), mock.patch("nonsteamapps.cli._draw_artwork") as draw:
+            self.assertEqual(self.run_cli("steam", "add", "--yes"), 0, self.errors)
+            draw.assert_not_called()
+
+    def test_inside_steam_an_install_that_may_not_close_it_says_that_the_apps_are_not_in_the_library(self):
+        answers = mock.patch("nonsteamapps.ui.confirm", side_effect=lambda question, **options: "Steam must close" not in question)
+        with self.steam_in_game_mode(), answers:
+            self.assertEqual(self.run_cli("install", "youtube", "--no-auto-update"), 1, self.errors)
+        self.handed_over.assert_not_called()
+        self.assertIn("==> Installed, with something left to do\n    Apps:      YouTube\n", self.errors)
+        self.assertRegex(self.errors, r"warning: Steam was left running, .* Once Steam may close, run: \S+ steam add\n$")
 
     def test_inside_steam_a_removal_is_left_to_a_service_whole(self):
         self.install("youtube", "vlc")
@@ -3161,15 +3305,15 @@ class UpdateTests(CliTestCase):
 
     def test_update_closes_steam_only_when_a_shortcut_must_change(self):
         self.install("localsend")
-        with mock.patch("nonsteamapps.steamclient.stop", return_value=None) as stop:
+        with mock.patch("nonsteamapps.steamclient.settle", return_value=False) as settle:
             self.assertEqual(self.run_cli("update", "--yes"), 0, self.errors)
-            stop.assert_not_called()
+            settle.assert_not_called()
             path = steam.shortcuts_path(self.root, BETA)
             shortcuts = steam.ShortcutsFile.load(path)
             shortcuts.find(str(self.paths.app_link("localsend")))[0].set("StartDir", '"/somewhere/else"')
             shortcuts.save()
             self.assertEqual(self.run_cli("update", "--yes"), 0, self.errors)
-            stop.assert_called_once()
+            settle.assert_called_once()
         self.assertEqual(self.entries(BETA)["LocalSend"].get("StartDir"), f'"{self.paths.program}"')
         self.assertIn(f'Steam account P{BETA} ({BETA}): updated LocalSend\n', self.errors)
         self.assertNotIn(f"P{ALPHA}", self.errors)
@@ -3573,6 +3717,17 @@ class StoppedTests(CliTestCase):
         with mock.patch.object(cli.Flatpak, "update", side_effect=KeyboardInterrupt):
             self.assertEqual(self.run_cli("update", "--yes"), 130)
         self.assertTrue(self.errors.endswith(f"==> Stopped. To go on, run: {self.paths.command} update --yes\n"), self.errors)
+
+
+class EntryTests(unittest.TestCase):
+    def test_ctrl_c_before_the_command_has_begun_ends_it_without_a_traceback(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        shutil.copy(_paths.LIB / "nonsteamapps-cli", folder)
+        (folder / "nonsteamapps").mkdir()
+        (folder / "nonsteamapps" / "cli.py").write_text("raise KeyboardInterrupt\n")
+        command = [sys.executable, "-I", "-S", str(folder / "nonsteamapps-cli"), "update"]
+        result = subprocess.run(command, capture_output=True, text=True, check=False)
+        self.assertEqual((result.returncode, result.stderr), (130, ""))
 
 
 class UpdateRecordTests(CliTestCase):

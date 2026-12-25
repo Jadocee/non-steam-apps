@@ -379,7 +379,8 @@ class Remote:
     def take_over(self) -> bool:
         """Make a keyboard with the keys ``cecd`` maps, then silence ``cecd``'s; return whether the keys are now NonSteamApps'.
 
-        Where ``cecd`` does not take the fragment, it is removed again and the keys stay ``cecd``'s.
+        What ``cecd`` received before it answers the reload, it has typed itself. Where it does not take the fragment, that is
+        removed again and the keys stay ``cecd``'s.
         """
         mapping = {pressed: key for pressed, key in (cecwatch.mappings(self.connection) or {}).items() if key}
         if not mapping:
@@ -397,6 +398,7 @@ class Remote:
             return False
         try:
             self.reload()
+            self.connection.pending = [message for message in self.connection.pending if not cecwatch.received(message)]
             silenced = cecwatch.mappings(self.connection)
         except (OSError, *appmenu.UNREADABLE) as exc:
             self.log(f"cecd could not read NonSteamApps' fragment: {exc}")

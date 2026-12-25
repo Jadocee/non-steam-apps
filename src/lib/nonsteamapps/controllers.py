@@ -67,9 +67,13 @@ def find_templates(root: Path, title: str) -> Dict[str, str]:
 
 def _load(path: Path) -> vdf.KeyValues:
     try:
-        return vdf.loads_text(path.read_text(encoding="utf-8", errors="replace"))
+        return vdf.loads_text(path.read_text(encoding="utf-8", errors="surrogateescape"))
     except FileNotFoundError:
         return vdf.KeyValues()
+
+
+def _save(path: Path, data: vdf.KeyValues) -> None:
+    atomic_write_bytes(path, vdf.dumps_text(data).encode("utf-8", "surrogateescape"))
 
 
 def _section(root: vdf.KeyValues) -> vdf.KeyValues:
@@ -112,7 +116,7 @@ def assign(root: Path, account: int, wanted: Mapping[str, Mapping[str, str]], fo
         if stale:
             changed.append(kind)
             if not dry_run:
-                atomic_write_bytes(path, vdf.dumps_text(data).encode("utf-8"))
+                _save(path, data)
     return changed
 
 
@@ -130,6 +134,6 @@ def release(root: Path, account: int, titles: Iterable[str]) -> List[str]:
         for name in ours:
             section.remove(name)
         if ours:
-            atomic_write_bytes(path, vdf.dumps_text(data).encode("utf-8"))
+            _save(path, data)
             released.append(path.stem[len("configset_"):])
     return released

@@ -197,6 +197,14 @@ class StudioTests(unittest.TestCase):
         with self.assertRaisesRegex(artwork.ArtworkError, "www.disneyplus.com names no icon"):
             self.studio.make("disneyplus", "Disney+", artwork.Source("site", "https://www.disneyplus.com/"))
 
+    def test_a_site_that_cannot_be_reached_is_not_said_to_name_no_icon(self):
+        self.environment["FAKE_DEVTOOLS_OFFLINE"] = "1"
+        with self.assertRaisesRegex(artwork.ArtworkError, "^could not load https://www.netflix.com/: net::ERR_INTERNET_DISCONNECTED$"):
+            self.studio.make("netflix", "Netflix", artwork.Source("site", "https://www.netflix.com/"))
+        youtube = self.dir / "youtube.png"
+        youtube.write_bytes(png(4, 4))
+        self.assertEqual(self.studio.make("youtube", "YouTube", artwork.Source("file", str(youtube))), "made")
+
     def test_a_site_answering_with_cloudflares_check_is_reported_and_nothing_is_downloaded(self):
         self.environment["FAKE_DEVTOOLS_SITE_ICONS"] = "null"
         self.downloads = {"https://www.nexusmods.com/apple-touch-icon.png": png(4, 4)}
@@ -273,6 +281,18 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(files["wide"].read_bytes(), drawn("icon").replace(b" icon ", b" wide "))
         self.assertEqual(files["capsule"].read_bytes(), drawn("capsule"))
         self.assertNotIn("wide", json.loads((self.dir / "made/lichii" / artwork.RECORD).read_text())["official"])
+
+    def test_a_damaged_record_counts_as_none_of_the_projects_artwork(self):
+        source = artwork.Source("url", "https://example.com/icon.png")
+        art = {"wide": "https://example.com/wide.png"}
+        self.downloads = {source.location: png(9, 9), art["wide"]: png(8, 8)}
+        self.studio.make("lichii", "Lichii", source, official=art)
+        record = self.dir / "made/lichii" / artwork.RECORD
+        for damaged in (None, 3, ["wide"], {"wide": "x"}):
+            record.write_text(json.dumps({**json.loads(record.read_text()), "official": damaged}))
+            self.assertEqual(self.studio.origin("lichii"), source.location)
+            self.assertEqual(self.studio.make("lichii", "Lichii", source, official=art), "made")
+            self.assertIn("artwork for the wide", self.studio.origin("lichii"))
 
     def test_a_browser_that_ends_at_once_is_reported_with_the_reason_its_log_gives(self):
         fatal = "[7:7:1225/080000.000000:FATAL:content/browser/zygote_host/zygote_host_impl_linux.cc:144] No usable sandbox!"

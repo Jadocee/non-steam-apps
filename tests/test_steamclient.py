@@ -228,6 +228,26 @@ class SteamClosedTests(unittest.TestCase):
             with steamclient.closed("nonsteamapps update"):
                 self.assertAlmostEqual(desk.now - before, desk.closes, delta=0.2)
 
+    def test_a_steam_that_starts_itself_afresh_in_that_minute_is_the_one_closed_a_minute_later(self):
+        with Desk("steam-launcher.service", age=20)() as desk:
+            again = desk.now + 11
+            desk.ends[100], desk.born[150], desk.tree[150] = again - 1, again, 1
+            with steamclient.closed("nonsteamapps update"):
+                self.assertFalse(desk.alive(150))
+            self.assertAlmostEqual(desk.ends[150] - desk.closes - again, steamclient.SHORT_SESSION, delta=0.1)
+            self.assertEqual(desk.started_programs, [self.CLOSE])
+
+    def test_a_steam_that_ended_while_the_question_was_open_is_neither_closed_nor_started(self):
+        for unit in (*steamclient.SERVICES, steamclient.AUTOSTART):
+            with self.subTest(unit), Desk(unit)() as desk:
+                def answered(*args, **options):
+                    desk.ends[100] = desk.now
+                    return True
+
+                with mock.patch("nonsteamapps.ui.confirm", side_effect=answered), steamclient.closed("nonsteamapps update"):
+                    pass
+                self.assertEqual((desk.started_programs, desk.calls), ([], []))
+
     def test_left_closed_when_asked(self):
         with Desk(steamclient.AUTOSTART)() as desk:
             with steamclient.closed("nonsteamapps update", restart=False):
@@ -250,7 +270,7 @@ class SteamClosedTests(unittest.TestCase):
     def test_a_no_leaves_steam_running_and_names_the_command_for_later(self):
         with Desk()(answer=False) as desk:
             with self.assertRaisesRegex(ui.Abort, "Steam was left running.* run: nonsteamapps remove youtube$"):
-                steamclient.stop("nonsteamapps remove youtube")
+                steamclient.settle("nonsteamapps remove youtube")
             self.assertEqual(desk.started_programs, [])
             self.assertIn("a game that runs in it closes too", desk.questions[0])
 
@@ -261,6 +281,37 @@ class SteamClosedTests(unittest.TestCase):
                 signal.raise_signal(signal.SIGHUP)
             self.assertEqual(desk.calls[-1][0], "start")
         self.assertEqual(signal.getsignal(signal.SIGHUP), before)
+
+    def test_ctrl_c_waits_until_steam_has_started_again(self):
+        before = signal.getsignal(signal.SIGINT)
+        for unit in (steamclient.AUTOSTART, steamclient.FRAME_SERVICE):
+            for moment in ("as it closes", "in the block", "as it starts"):
+                with self.subTest(unit=unit, moment=moment), Desk(unit)() as desk:
+                    pressed, done = [], []
+
+                    def press(when, real):
+                        def pressing(*args, **kwargs):
+                            if moment == when and not pressed:
+                                pressed.append(when)
+                                signal.raise_signal(signal.SIGINT)
+                            return real(*args, **kwargs)
+                        return pressing
+
+                    with mock.patch("nonsteamapps.steamclient.command", side_effect=press("as it closes", lambda: "/usr/bin/steam")), \
+                            mock.patch("nonsteamapps.steamclient._count_afresh", side_effect=press("as it closes", lambda: None)), \
+                            mock.patch("nonsteamapps.steamclient.start", side_effect=press("as it starts", steamclient.start)), \
+                            self.assertRaises(KeyboardInterrupt), steamclient.closed("nonsteamapps update"):
+                        press("in the block", lambda: None)()
+                        self.assertFalse(steamclient.running())
+                        done.append(True)
+                    self.assertEqual((pressed, done, desk.calls[-1][0]), ([moment], [True], "start"))
+                    self.assertEqual(signal.getsignal(signal.SIGINT), before)
+
+    def test_ctrl_c_at_the_question_leaves_steam_alone(self):
+        with Desk()() as desk, mock.patch("nonsteamapps.ui.confirm", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            with steamclient.closed("nonsteamapps update"):
+                self.fail("the block ran")
+        self.assertEqual((desk.started_programs, desk.calls), ([], []))
 
 
 class SteamFrameTests(unittest.TestCase):
@@ -320,11 +371,19 @@ class SteamFrameTests(unittest.TestCase):
                 self.assertEqual((desk.calls, desk.started_programs), ([], []))
                 self.assertIn("this window and a game that runs in it close too", desk.questions[0])
 
+    def test_a_second_command_meanwhile_is_told_that_the_first_is_still_at_work(self):
+        name, options, environ = self.INSIDE[0]
+        at_work = mock.patch.multiple(steamclient.systemd, run_apart=lambda *args: f"Unit {steamclient.LIBRARY_SERVICE} was already loaded",
+                                      succeeds=lambda *args: args == ("is-active", "--quiet", steamclient.LIBRARY_SERVICE))
+        with Desk(steamclient.FRAME_SERVICE, **options)(environ=environ), at_work, \
+                self.assertRaisesRegex(ui.Abort, "^An earlier command is still at work, .* run: nonsteamapps steam add$"):
+            steamclient.settle("nonsteamapps steam add")
+
     def test_steam_starts_again_in_its_own_unit_however_that_service_ends(self):
         for unit, then in ((steamclient.AUTOSTART, steamclient.AUTOSTART), ("app-steam-0123.scope", ""), ("", "")):
             with self.subTest(unit), Desk(unit, parents={Desk.SHELL: 100})(environ={"XDG_CURRENT_DESKTOP": "KDE"}) as desk:
                 with self.assertRaises(steamclient.HandedOver):
-                    steamclient.stop("nonsteamapps steam add")
+                    steamclient.settle("nonsteamapps steam add")
                 self.assertEqual([service[2] for service in desk.services], [then])
 
     def test_the_count_of_steamvrs_failed_starts_is_at_zero_as_its_steam_stops_and_starts(self):
@@ -356,7 +415,7 @@ class SteamFrameTests(unittest.TestCase):
             with Desk(steamclient.FRAME_SERVICE, **options)(environ=environ) as desk:
                 steamclient.refuse_inside("nonsteamapps steam add")
                 with self.assertRaises(steamclient.HandedOver):
-                    steamclient.stop("nonsteamapps steam add")
+                    steamclient.settle("nonsteamapps steam add")
                 self.assertEqual(len(desk.services), 1)
             with Desk(steamclient.AUTOSTART, autostart=False)() as desk:
                 with steamclient.closed("nonsteamapps update"):
@@ -375,12 +434,12 @@ class SteamFrameTests(unittest.TestCase):
         name, options, environ = self.INSIDE[0]
         with Desk(steamclient.FRAME_SERVICE, **options)(answer=False, environ=environ) as desk:
             with self.assertRaisesRegex(ui.Abort, "Steam was left running"):
-                steamclient.stop("nonsteamapps steam add")
+                steamclient.settle("nonsteamapps steam add")
             self.assertEqual(desk.services, [])
         with Desk(steamclient.FRAME_SERVICE, stops=False, **options)(environ=environ) as desk:
             with self.assertRaisesRegex(ui.Abort, r"\(Failed to connect to bus\)\. Connect over SSH, then run: nonsteamapps steam add$"):
-                steamclient.stop("nonsteamapps steam add")
-            self.assertEqual(desk.calls, [])
+                steamclient.settle("nonsteamapps steam add")
+            self.assertNotIn(self.STOP, desk.calls)
 
 
 class InsideSteamTests(unittest.TestCase):
@@ -393,13 +452,13 @@ class InsideSteamTests(unittest.TestCase):
         for name, options, environ in inside:
             with self.subTest(name), Desk("steam-launcher.service", **options)(environ=environ) as desk:
                 with self.assertRaisesRegex(ui.Abort, "^This terminal runs inside Steam.* Switch to Desktop.* run: nonsteamapps update$"):
-                    steamclient.stop("nonsteamapps update")
+                    steamclient.settle("nonsteamapps update")
                 self.assertEqual((desk.questions, desk.started_programs), ([], []))
 
     def test_a_desktop_of_its_own_and_ssh_may_close_steam(self):
         for environ in ({}, {"XDG_CURRENT_DESKTOP": "KDE", "GAMESCOPE_WAYLAND_DISPLAY": "gamescope-0"}):
             with self.subTest(environ), Desk(steamclient.AUTOSTART)(environ=environ):
-                self.assertEqual(steamclient.stop("nonsteamapps update"), steamclient.AUTOSTART)
+                self.assertTrue(steamclient.settle("nonsteamapps update"))
 
     def test_inside_steam_only_counts_while_steam_runs(self):
         desk = Desk()
@@ -442,13 +501,15 @@ class AgreedTests(unittest.TestCase):
     def test_a_no_leaves_steam_running_without_asking_again(self):
         with Desk()(answer=True) as desk:
             with self.assertRaisesRegex(ui.Abort, "Steam was left running.* run: nonsteamapps steam add$"):
-                steamclient.stop("nonsteamapps steam add", agreed=False)
+                steamclient.settle("nonsteamapps steam add", agreed=False)
             self.assertEqual((desk.questions, desk.started_programs), ([], []))
 
     def test_a_game_is_known_by_steams_own_process_above_it(self):
         lines = {7: ["/home/deck/.local/share/Steam/ubuntu12_32/reaper", "SteamLaunch", "AppId=620", "--", "portal2"], 8: ["reaper", "--other"]}
-        for pids, wanted in (([], False), ([8], False), ([7, 8], True)):
-            with mock.patch.multiple("nonsteamapps.proctree", named=lambda name: pids if name == "reaper" else [], command_line=lines.get):
+        for pids, above, wanted in (([], 1, False), ([8], 1, False), ([7, 8], 1, True), ([7, 8], 7, False)):
+            processes = mock.patch.multiple("nonsteamapps.proctree", named=lambda name: pids if name == "reaper" else [],
+                                            command_line=lines.get, parents=lambda: {os.getpid(): above})
+            with self.subTest(pids=pids, above=above), processes:
                 self.assertEqual(steamclient.game_running(), wanted)
 
 
@@ -460,16 +521,17 @@ class SteamStopTests(unittest.TestCase):
                 mock.patch("nonsteamapps.steamclient._detach") as detach, \
                 mock.patch.object(steamclient.ui, "assume_yes", False):
             with self.assertRaises(steamclient.ui.Abort) as raised:
-                steamclient.stop("nonsteamapps update")
+                steamclient.settle("nonsteamapps update")
         self.assertIn("Steam was left running", str(raised.exception))
         detach.assert_not_called()
         with mock.patch("nonsteamapps.steamclient.clients", return_value={4242: "1"}), \
                 mock.patch("nonsteamapps.steamclient.in_game_mode", return_value=False), \
                 mock.patch("nonsteamapps.steamclient.command", return_value="/usr/bin/steam"), \
                 mock.patch("nonsteamapps.steamclient._detach") as detach, \
-                mock.patch("nonsteamapps.proctree.started", return_value=None), \
+                mock.patch("nonsteamapps.proctree.started", side_effect=["1", None]), \
                 mock.patch("nonsteamapps.proctree.unit", return_value=""), \
                 mock.patch("nonsteamapps.steamclient.ui.log"), \
                 mock.patch.object(steamclient.ui, "assume_yes", True):
+            self.assertTrue(steamclient.settle("nonsteamapps update"))
             self.assertEqual(steamclient.stop("nonsteamapps update"), "")
         detach.assert_called_once_with(["/usr/bin/steam", "-shutdown"])
