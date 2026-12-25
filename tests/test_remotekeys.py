@@ -16,7 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 import _fakes
-from nonsteamapps import appmenu, cecwatch, remote, remotekeys
+from nonsteamapps import appmenu, cecwatch, inputs, remote, remotekeys, remotelog
 
 DEVICE_PATH = "/com/steampowered/CecDaemon1/Devices/cec0"
 MANAGER = "com.steampowered.SteamOSManager1"
@@ -183,7 +183,6 @@ class KeysTests(unittest.TestCase):
         self.assertEqual((times, self.keyboard.typed), ([0, 450, 500], [108, 108, 28]))
 
     def test_a_held_ok_or_back_is_typed_once(self):
-        self.keys.release()
         for pressed, key in ((b"\x00", 28), (b"\x0d", 1)):
             with self.subTest(key=key):
                 self.keyboard.typed.clear()
@@ -195,15 +194,33 @@ class KeysTests(unittest.TestCase):
                 self.keys.release()
                 self.assertEqual(self.keyboard.typed, [key, key])
 
-    def test_on_a_tv_that_never_sends_a_release_each_press_of_ok_is_typed(self):
-        self.assertEqual(self.play([(0, b"\x00"), (300, b"\x00")]), [0, 300])
+    def test_on_measured_tvs_a_held_arrow_steps_on_and_a_held_ok_is_one_press(self):
+        """When each TV sent its press again for a button held, and when the button was let go, in milliseconds."""
+        for tv, presses, release, lifted, steps, late in (
+                ("Samsung EU50NU7405", range(0, 961, 160), 1066, 1066, 9, 0), ("LG OLED55BX", (0, 262, 651, 1050), 1540, 1540, 11, 0),
+                ("Philips 47PFL4007K", (0, 465, 928, 1385, 1844, 2305, 2767, 3224, 3686, 4146), None, 4300, 42, 4),
+                ("Google TV", (0, *range(395, 2000, 300)), 2000, 2000, 17, 0)):
+            for pressed, wanted in ((b"\x01", steps), (b"\x00", 1)):
+                with self.subTest(tv=tv, pressed=pressed):
+                    times = self.play([(at, pressed) for at in presses] + ([(release, None)] if release else []))
+                    self.assertEqual((len(times), sum(at > lifted for at in times)), (wanted, late if wanted > 1 else 0))
+
+    def test_the_end_of_a_held_arrow_says_how_often_it_was_typed(self):
+        for at in (0, 200, 400):
+            self.keys.press(b"\x01", at * MS, at * MS)
+        self.assertEqual(self.keys.step(505 * MS), "")
+        self.assertEqual(self.keys.release(), "key 103 typed 4 times in all")
+        self.assertEqual(self.keys.release(), "")
+        self.play([])
+        for at in (5000, 5400):
+            self.keys.press(b"\x01", at * MS, at * MS)
+        self.assertEqual(self.keys.step(5950 * MS), "key 103 typed 2 times in all")
 
     def test_the_volume_changes_with_each_of_the_tvs_presses(self):
         self.keys.mapping[b"\x41"] = 115
         self.assertEqual(self.play([(at, b"\x41") for at in range(0, 1000, 200)]), [0, 200, 400, 600, 800])
 
     def test_the_same_button_much_later_is_a_press_of_its_own_even_without_a_release(self):
-        self.keys.release()
         self.keys.press(b"\x00", 1000 * MS, 1003 * MS)
         self.assertEqual(self.keys.press(b"\x00", 1551 * MS, 1553 * MS), "typed key 28")
 
@@ -216,7 +233,6 @@ class KeysTests(unittest.TestCase):
         self.assertEqual(self.keyboard.typed, [103, 103])
 
     def test_a_button_without_a_key_types_nothing_and_ends_the_one_before(self):
-        self.keys.release()
         self.keys.press(b"\x00", 1000 * MS, 1001 * MS)
         self.assertEqual(self.keys.press(b"\x09", 1100 * MS, 1101 * MS), "no key")
         self.assertEqual(self.keys.press(b"\x00", 1200 * MS, 1201 * MS), "typed key 28")
@@ -229,6 +245,26 @@ class KeysTests(unittest.TestCase):
         self.assertEqual(self.keys.press(b"\x60", 1100 * MS, 1101 * MS), "typed key 207")
         self.assertEqual(remotekeys.command_name(b"\x60\x24"), "play-function 24")
         self.assertEqual(remotekeys.command_name(b"\x99"), "99")
+
+    def test_the_first_press_after_a_pause_or_a_sleep_says_so_with_the_keys_held_down(self):
+        service = remotekeys.Remote(None, Path(), Path(), FakeKeyboard, Path(), print)
+        service.keys, service.heard, service.slept = self.keys, 0, 0
+        seconds = 1000 * MS
+        with mock.patch("nonsteamapps.inputs.held", return_value="no key held down"), \
+                mock.patch("nonsteamapps.remotekeys.slept", side_effect=[0, 0, 7800 * seconds, 7800 * seconds]):
+            lines = [service.received(0, sent * seconds, b"\x44\x01", sent * seconds) for sent in (59, 200, 1400, 1401)]
+        self.assertEqual([line.partition("typed key 103")[2] for line in lines],
+                         ["", "; the first for 2 min; no key held down",
+                          "; the first for 2 h 30 min, of which the machine slept 2 h 10 min; no key held down", ""])
+
+    def test_the_log_says_when_the_keyboards_move_from_steam_to_the_app(self):
+        lines = []
+        service = remotekeys.Remote(None, Path(), Path(), FakeKeyboard, Path(), lines.append)
+        steam, app = "Steam is in front, and the keyboards type on display :0", "app 3000000001 is in front, and the keyboards type on display :1"
+        for seen in ([steam, app], [steam, steam], [""]):
+            with mock.patch("nonsteamapps.inputs.focus", side_effect=seen), mock.patch("nonsteamapps.remotekeys.time.sleep"):
+                service._note_the_focus()
+        self.assertEqual(lines, [f"{steam}; 2 s later, {app}", steam])
 
     def test_only_buttons_that_move_or_change_something_step_by_step_repeat(self):
         self.assertEqual([remotekeys.COMMANDS[command][0] for command in sorted(remotekeys.MOVING)],
@@ -284,6 +320,22 @@ class KeyboardTests(unittest.TestCase):
             devices.write_text(DEVICES.replace("001e", "0003"))
             self.assertEqual(remotekeys.cecd_keyboard(devices), (remotekeys.FALLBACK_NAME, (0x1E, 0, 0, 0)))
             self.assertEqual(remotekeys.cecd_keyboard(Path(folder) / "missing"), (remotekeys.FALLBACK_NAME, (0x1E, 0, 0, 0)))
+
+    def test_a_key_held_down_on_any_keyboard_is_named_with_the_keyboards_that_may_not_be_read(self):
+        with tempfile.TemporaryDirectory() as folder:
+            devices, events = Path(folder) / "devices", Path(folder) / "input"
+            events.mkdir()
+            (events / "event9").touch()
+            devices.write_text(DEVICES + '\nI: Bus=0019 Vendor=0000 Product=0001 Version=0000\nN: Name="Power Button"\nH: Handlers=event1\n')
+            self.assertEqual([(keyboard.name, keyboard.event) for keyboard in inputs.keyboards(devices)],
+                             [("Logitech USB Receiver", "event3"), ("cecd DP-1", "event9")])
+            keys = bytearray(inputs.KEY_BYTES)
+            with mock.patch("nonsteamapps.inputs.fcntl.ioctl", return_value=keys):
+                self.assertEqual(inputs.held(devices, events), "no key held down, as far as can be told without Logitech USB Receiver")
+                keys[106 // 8] |= 1 << 106 % 8
+                self.assertEqual(inputs.held(devices, events), "held down: key 106 of cecd DP-1, as far as can be told without Logitech USB Receiver")
+            self.assertEqual(inputs.held(devices, events), "no key held down, as far as can be told without Logitech USB Receiver, cecd DP-1")
+            self.assertEqual(inputs.held(Path(folder) / "missing", events), "no key held down")
 
     def test_a_button_mapped_to_key_0_presses_no_key(self):
         reply = appmenu.Message(appmenu.METHOD_RETURN, 0, 1, {}, mappings({b"\x00": 0, b"\x01": 103}), "<")
@@ -533,7 +585,7 @@ class ServiceTests(unittest.TestCase):
         service = subprocess.Popen([sys.executable, "-c", program], env=environ, stdout=subprocess.PIPE, text=True)
         self.addCleanup(service.stdout.close)
         self.addCleanup(service.kill)
-        self.assertIn("typing the TV remote's buttons", service.stdout.readline())
+        self.assertIn("types the TV remote's buttons", service.stdout.readline())
         self.assertTrue(self.link.is_symlink())
         service.send_signal(signal.SIGTERM)
         self.assertEqual(service.wait(10), 0)
@@ -568,7 +620,7 @@ class UnitTests(unittest.TestCase):
         if args[0] == "is-active":
             active = self.cecd_running if remotekeys.CECD_UNIT in args else (Path(self.tmp.name) / "active").exists()
             return subprocess.CompletedProcess(args, 0 if active else 3, "active\n" if active else "inactive\n", "")
-        return subprocess.CompletedProcess(args, 0, "", "")
+        return subprocess.CompletedProcess(args, 0, "ActiveEnterTimestamp=Fri 2026-12-25 21:00:00 AEDT\nNRestarts=2\n" if args[0] == "show" else "", "")
 
     def test_the_service_starts_with_cecd_and_afresh_with_each_install(self):
         unit = self.paths.systemd / f"{remotekeys.UNIT}.service"
@@ -598,14 +650,39 @@ class UnitTests(unittest.TestCase):
             self.assertIsNone(remotekeys.install(self.paths))
         self.assertFalse((self.paths.systemd / f"{remotekeys.UNIT}.service").exists())
 
+    def test_the_log_starts_with_what_this_device_runs_and_what_is_in_front(self):
+        runtime = Path(self.tmp.name) / "run"
+        runtime.mkdir()
+        (runtime / "gamescope-environment").write_text("DISPLAY=:0\nHOME=/home/deck\n")
+        said = {"pacman": "gamescope 3.16.30.2-2\ncecd 0.3.0-2\n",
+                "xprop": "GAMESCOPE_FOCUSED_APP(CARDINAL) = 769\nGAMESCOPE_KEYBOARD_FOCUS_DISPLAY(CARDINAL) = 12346, 0, 0\n"}
+        ran = []
+
+        def answer(command, **kwargs):
+            ran.append(command)
+            return subprocess.CompletedProcess(command, 0, said[command[0]], "")
+
+        with mock.patch("subprocess.run", side_effect=answer), mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(runtime)}), \
+                mock.patch("nonsteamapps.device.release", return_value={"PRETTY_NAME": "SteamOS 3.9.10", "BUILD_ID": "20261218.1"}), \
+                mock.patch("nonsteamapps.inputs.held", return_value="no key held down"):
+            lines = remotelog.report(self.paths)
+            said["xprop"] = 'xprop:  unable to open display ":0"\n'
+            self.assertEqual(inputs.focus(runtime), "")
+            self.assertEqual(inputs.focus(runtime / "missing"), "")
+        self.assertRegex(lines[0], r"^NonSteamApps [\d.]+, SteamOS 3\.9\.10 \(20261218\.1\), kernel ")
+        self.assertEqual(lines[1:], ["gamescope 3.16.30.2-2, cecd 0.3.0-2",
+                                     "REMOTE_KEYBOARD=on: cecd's keyboard, last started Fri 2026-12-25 21:00:00 AEDT, started again by itself 2 times",
+                                     "Now: no key held down", "Steam is in front, and the keyboards type on display :0"])
+        self.assertIn(["xprop", "-root", "-display", ":0"], [list(command[:4]) for command in ran])
+
     def test_the_log_shows_cecd_and_the_service_together(self):
-        self.assertEqual(remotekeys.log_command("1h", False),
+        self.assertEqual(remotelog.command("1h", False),
                          ["journalctl", "--user", "--no-pager", "--output=short-precise", "--unit=cecd.service",
                           "--unit=nonsteamapps-remote.service", "--since=-1h"])
-        self.assertEqual(remotekeys.log_command("21:30", True)[-2:], ["--since=21:30", "--follow"])
+        self.assertEqual(remotelog.command("21:30", True)[-2:], ["--since=21:30", "--follow"])
         for value, wanted in (("1h", "-1h"), ("10min", "-10min"), ("2 days", "-2 days"), ("today", "today"), ("-5min", "-5min"),
                               ("2026-11-30 21:30", "2026-11-30 21:30")):
-            self.assertEqual(remotekeys.since(value), wanted)
+            self.assertEqual(remotelog.since(value), wanted)
 
 
 if __name__ == "__main__":

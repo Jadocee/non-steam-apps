@@ -182,7 +182,7 @@ def parse_settings(text: str) -> Dict[str, str]:
 
 def read_settings(path: Path) -> Dict[str, str]:
     try:
-        return parse_settings(Path(path).read_text(encoding="utf-8"))
+        return parse_settings(Path(path).read_text(encoding="utf-8", errors="replace"))
     except OSError:
         return {}
 

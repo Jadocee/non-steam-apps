@@ -1,11 +1,11 @@
 """Follow the TV's HDMI-CEC messages while an app runs: let go of a remote key the TV leaves pressed, and pause the
 app when the TV switches away from the Steam Machine or turns off.
 
-Valve's ``cecd`` holds a key of its virtual keyboard down from each ``<User Control Pressed>`` until the TV's
-``<User Control Released>`` or its next press, however long that takes (see :mod:`remote`). A TV repeats the press
-while a button is held, and Linux's own CEC input lets a key go 550 milliseconds after the last press. A TV that opens
-its own Home or Assistant can leave a press without its release; Steam then repeats the key, with its navigation
-sound, until something resets it. So while an app runs in Game Mode, a helper follows ``cecd``'s
+Where NonSteamApps' own keyboard does not type the remote's buttons (see :mod:`remotekeys`), Valve's ``cecd`` does, and
+holds a key of its keyboard down from each ``<User Control Pressed>`` until the TV's ``<User Control Released>`` or its
+next press, however long that takes. A TV repeats the press while a button is held, and Linux's own CEC input lets a key
+go 550 milliseconds after the last press. Many TVs send no release after a button was held, and an app that repeats a
+held key by itself then goes on with it. So while an app runs in Game Mode, a helper follows ``cecd``'s
 ``UserControlPressed`` and ``UserControlReleased`` signals on the session bus. When a key stays pressed for
 :data:`TIMEOUT`, well past those 550 milliseconds, with neither a repeat nor a release, and ``cecd`` presses a key of
 its keyboard for it, the helper has ``cecd`` reload, which makes its keyboard again, so that the held key is let go.

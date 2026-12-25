@@ -28,15 +28,15 @@ from __future__ import annotations
 
 import fcntl
 import os
-import re
 import select
 import signal
 import struct
+import threading
 import time
 from pathlib import Path
-from typing import Callable, Dict, Iterable, List, Mapping, Optional, Tuple
+from typing import Callable, Dict, Iterable, Mapping, Optional, Tuple
 
-from . import appmenu, cecwatch, systemd
+from . import __version__, appmenu, cecwatch, inputs, systemd
 from .config import Paths, xdg_dir
 from .fsutil import atomic_write_bytes
 
@@ -44,15 +44,15 @@ UNIT = "nonsteamapps-remote"
 CECD_UNIT = "cecd.service"
 SETTING = "REMOTE_KEYBOARD"
 HELD_WITHIN = 550_000_000
-STEPS_AFTER = 400_000_000
+STEPS_AFTER = 350_000_000
 STEP = 105_000_000
 SOONEST_END = 150_000_000
 TAP_GAP = 0.02
+PAUSE = 60_000_000_000
+FOCUS_MOVES = 2.0
 FRAGMENT = Path("cecd") / "config.d" / "999-nonsteamapps-keyboard.toml"
 RUNTIME_FILE = Path("nonsteamapps") / "cecd-keyboard.toml"
-INPUT_DEVICES = Path("/proc/bus/input/devices")
 UINPUT = Path("/dev/uinput")
-LOG = "remote-log.txt"
 DAEMON = "com.steampowered.CecDaemon1.Daemon1"
 MONITORING = "org.freedesktop.DBus.Monitoring"
 PROPERTIES_MATCH = (f"type='signal',sender='{cecwatch.SERVICE}',interface='{cecwatch.PROPERTIES}',member='PropertiesChanged',"
@@ -131,16 +131,15 @@ def _milliseconds(nanoseconds: int) -> int:
 class Keys:
     """The TV remote's buttons, typed on ``keyboard`` as whole presses, none of which is ever left down.
 
-    While a button is held, a TV sends its press again every 100 to 570 milliseconds, and some send no release after
-    it. The same button within :data:`HELD_WITHIN` of its last press, with no release between, is therefore one that is
+    While a button is held, a TV sends its press again every 80 to 570 milliseconds, and many send no release after it.
+    The same button within :data:`HELD_WITHIN` of its last press, with no release between, is therefore one that is
     held, as Linux's own CEC input counts it. What a held button types depends on what it does:
 
     - one of :data:`MOVING`, the arrows and the like, types its key with each of the TV's presses and, once it is held
       for :data:`STEPS_AFTER`, by itself every :data:`STEP`, as a key held on a keyboard would. That lasts until its
       release, another button, or a silence longer than the TV's own pace, whichever comes first;
     - one of :data:`COUNTED`, for the volume and the channel, types its key with each of the TV's presses;
-    - any other, such as OK or Back, types its key once, except on a TV that has sent no release at all, where a second
-      press cannot be told from a held button.
+    - any other, such as OK or Back, types its key once.
 
     A repeat that ``cecd`` passes on too late is of a button let go long ago, and types nothing. Times are nanoseconds
     of the monotonic clock, by which the kernel times CEC messages.
@@ -149,9 +148,8 @@ class Keys:
     def __init__(self, keyboard, mapping: Mapping[bytes, int]) -> None:
         self.keyboard, self.mapping = keyboard, dict(mapping)
         self.enabled = True
-        self.releases = False
         self.last: Optional[Tuple[bytes, int]] = None
-        self.since = 0
+        self.since = self.typed = 0
         self.stepping: Optional[int] = None
         self.next = self.until = 0
 
@@ -162,41 +160,52 @@ class Keys:
         held = 0 <= pace <= HELD_WITHIN
         late = held and now - sent > HELD_WITHIN
         self.last = (pressed, sent)
+        if not held or late or not self.enabled:
+            self.stepping = None
         if not held:
-            self.since = sent
-        if not held or late:
-            self.stepping = None
+            self.since, self.typed = sent, 0
         if not self.enabled:
-            self.stepping = None
             return "not typed, as SteamOS's setting leaves the remote's keys off"
         key = self.mapping.get(pressed)
         if not key:
             return "no key"
         if late:
             return "a repeat that came too late, so not typed"
-        if held and pressed[0] not in MOVING | COUNTED and self.releases:
+        if held and pressed[0] not in MOVING | COUNTED:
             return "still held, so not typed again"
         if held and pressed[0] in MOVING and sent - self.since >= STEPS_AFTER:
             self.until = sent + min(HELD_WITHIN, max(SOONEST_END, pace * 13 // 10))
             if self.stepping is None:
                 self.stepping, self.next = key, now + STEP
-                self.keyboard.tap(key)
+                self._tap(key)
             return f"still held, so typing key {key} until it is let go"
-        self.keyboard.tap(key)
+        self._tap(key)
         return f"typed key {key}"
 
-    def release(self) -> None:
-        self.releases, self.last, self.stepping = True, None, None
+    def _tap(self, key: int) -> None:
+        self.keyboard.tap(key)
+        self.typed += 1
 
-    def step(self, now: int) -> None:
-        """Type the key of the button held again, when it is time to, or stop once the TV has fallen silent."""
+    def _stop(self) -> str:
+        """Stop typing the key of a held button by itself; return how often it was typed in all, for the log, or nothing."""
+        key, self.stepping = self.stepping, None
+        return "" if key is None else f"key {key} typed {self.typed} times in all"
+
+    def release(self) -> str:
+        """The TV's button is up again: return what :meth:`_stop` says."""
+        self.last = None
+        return self._stop()
+
+    def step(self, now: int) -> str:
+        """Type the key of the button held again, when it is time to, or stop once the TV has fallen silent and return
+        what :meth:`_stop` says."""
         if self.stepping is None or now < min(self.next, self.until):
-            return
+            return ""
         if now >= self.until:
-            self.stepping = None
-            return
+            return self._stop()
         self.next = now + STEP
-        self.keyboard.tap(self.stepping)
+        self._tap(self.stepping)
+        return ""
 
     def wait(self, now: int) -> Optional[float]:
         """The seconds until :meth:`step` has something to do, or ``None`` while no button is held."""
@@ -247,26 +256,12 @@ class Keyboard:
         os.close(self.fd)
 
 
-def cecd_keyboard(devices: Path = INPUT_DEVICES) -> Tuple[str, Tuple[int, int, int, int]]:
-    """The name and IDs of ``cecd``'s keyboard, from the kernel's list of input devices, for NonSteamApps' own to copy,
-    so that what tells the remote's keyboard by them still does."""
-    try:
-        text = Path(devices).read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        text = ""
-    for block in text.split("\n\n"):
-        name, ids = "", None
-        for line in block.splitlines():
-            if line.startswith("I: "):
-                fields = dict(part.split("=", 1) for part in line[3:].split() if "=" in part)
-                try:
-                    ids = tuple(int(fields[key], 16) for key in ("Bus", "Vendor", "Product", "Version"))
-                except (KeyError, ValueError):
-                    ids = None
-            elif line.startswith('N: Name="'):
-                name = line[len('N: Name="'):].rstrip().removesuffix('"')
-        if name.startswith("cecd ") and ids is not None and ids[0] == BUS_CEC:
-            return name, ids
+def cecd_keyboard(devices: Path = inputs.DEVICES) -> Tuple[str, Tuple[int, int, int, int]]:
+    """The name and IDs of ``cecd``'s keyboard, for NonSteamApps' own to copy, so that what tells the remote's keyboard
+    by them still does."""
+    for keyboard in inputs.keyboards(devices):
+        if keyboard.name.startswith("cecd ") and keyboard.ids[0] == BUS_CEC:
+            return keyboard.name, keyboard.ids
     return FALLBACK_NAME, (BUS_CEC, 0, 0, 0)
 
 
@@ -370,6 +365,7 @@ class Remote:
         self.keyboard = None
         self.keys: Optional[Keys] = None
         self.recheck = False
+        self.heard, self.slept = time.monotonic_ns(), slept()
 
     def reload(self) -> None:
         _call(self.connection, "Reload")
@@ -411,7 +407,7 @@ class Remote:
             self.keyboard.close()
         self.keyboard, self.keys = keyboard, Keys(keyboard, mapping)
         self.keys.enabled = self._switched_on()
-        self.log(f"typing the TV remote's buttons on {name!r}, each pressed and let go at once; cecd's keyboard types nothing meanwhile"
+        self.log(f"NonSteamApps {__version__} types the TV remote's buttons on {name!r}, each pressed and let go at once; cecd's keyboard types nothing meanwhile"
                  + ("" if self.keys.enabled else ", and while SteamOS's setting leaves the remote's keys off, neither does this one"))
         return True
 
@@ -487,11 +483,45 @@ class Remote:
         late = f"{_milliseconds(now - sent)} ms on the way"
         opcode = data[0]
         if opcode == PRESSED and len(data) > 1:
-            return f"{_sender(initiator)} pressed {command_name(button(data[1:]))} ({data.hex(' ')}), {late}: {self.keys.press(data[1:], sent, now)}"
+            done = self.keys.press(data[1:], sent, now)
+            return f"{_sender(initiator)} pressed {command_name(button(data[1:]))} ({data.hex(' ')}), {late}: {done}{self._after_a_pause(sent)}"
         if opcode in (RELEASED, VENDOR_RELEASED):
-            self.keys.release()
-            return f"{_sender(initiator)} let go ({data.hex(' ')}), {late}"
+            ended = self.keys.release()
+            return f"{_sender(initiator)} let go ({data.hex(' ')}), {late}" + (f": {ended}" if ended else "")
         return f"{_sender(initiator)} sent {OPCODES.get(opcode, 'a message')} ({data.hex(' ')}), {late}"
+
+    def _after_a_pause(self, sent: int) -> str:
+        """For the log, about a press at ``sent`` that may wake the screen: how long the last one is ago, how long the
+        machine slept meanwhile, and which keys are down on any keyboard then, as that of the Steam Machine itself can
+        keep one down after a sleep."""
+        sleeping = slept()
+        asleep, pause = sleeping - self.slept, sent - self.heard + sleeping - self.slept
+        self.heard, self.slept = sent, sleeping
+        if pause < PAUSE:
+            return ""
+        threading.Thread(target=self._note_the_focus, daemon=True).start()
+        return (f"; the first for {span(pause)}" + (f", of which the machine slept {span(asleep)}" if asleep > 1_000_000_000 else "")
+                + f"; {inputs.held()}")
+
+    def _note_the_focus(self) -> None:
+        """Log what the keyboards type in just after a press that may end the screensaver, and once it is gone: Steam's
+        own windows and an app's are on different displays, and gamescope moves the keyboards from one to the other."""
+        before = inputs.focus(self.runtime)
+        if before:
+            time.sleep(FOCUS_MOVES)
+            after = inputs.focus(self.runtime)
+            self.log(before if after == before else f"{before}; {FOCUS_MOVES:.0f} s later, {after}")
+
+
+def slept() -> int:
+    """How long the machine has slept since it started, in nanoseconds."""
+    return time.clock_gettime_ns(time.CLOCK_BOOTTIME) - time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+
+
+def span(nanoseconds: int) -> str:
+    minutes, seconds = divmod(nanoseconds // 1_000_000_000, 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours} h {minutes} min" if hours else f"{minutes} min" if minutes else f"{seconds} s"
 
 
 def _print(line: str) -> None:
@@ -499,7 +529,7 @@ def _print(line: str) -> None:
 
 
 def serve(stop: int, environ: Mapping[str, str] = os.environ, log: Callable[[str], None] = _print,
-          make_keyboard: Callable[..., object] = Keyboard, devices: Path = INPUT_DEVICES, ready: Callable[[], None] = lambda: None) -> int:
+          make_keyboard: Callable[..., object] = Keyboard, devices: Path = inputs.DEVICES, ready: Callable[[], None] = lambda: None) -> int:
     """Type the TV remote's keys until the file descriptor ``stop`` has something to read; return the service's exit status.
 
     Where it cannot take the keys over, it leaves them to ``cecd`` and returns 0, so that systemd does not start it
@@ -535,7 +565,9 @@ def serve(stop: int, environ: Mapping[str, str] = os.environ, log: Callable[[str
             if connection.pending or connection.socket in readable:
                 for message in connection.messages():
                     remote.handle(message, time.monotonic_ns())
-            remote.keys.step(time.monotonic_ns())
+            ended = remote.keys.step(time.monotonic_ns())
+            if ended:
+                log(f"the TV sent no more: {ended}")
             if watcher and watcher.socket in readable:
                 try:
                     lines = [line for line in map(called, watcher.messages()) if line]
@@ -641,17 +673,3 @@ def status(paths: Paths) -> str:
     if state == "active":
         return f"NonSteamApps' keyboard, each button pressed and let go at once ({UNIT}.service)"
     return f"cecd's keyboard ({UNIT}.service {state or 'unknown'})"
-
-
-def since(value: str) -> str:
-    """When the log starts, as ``journalctl`` takes it: a time ago, such as ``10min`` or ``2h``, becomes ``-10min`` or
-    ``-2h``; a time such as ``21:30``, or ``today``, stays as it is."""
-    value = value.strip()
-    return f"-{value}" if re.fullmatch(r"\d+ ?(s|sec|m|min|h|hours?|d|days?)", value) else value
-
-
-def log_command(start: str, follow: bool) -> List[str]:
-    """The ``journalctl`` command that shows ``cecd``'s log and the service's together, in the order they happened."""
-    command = ["journalctl", "--user", "--no-pager", "--output=short-precise", f"--unit={CECD_UNIT}", f"--unit={UNIT}.service",
-               f"--since={since(start)}"]
-    return command + ["--follow"] if follow else command

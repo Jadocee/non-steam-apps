@@ -16,7 +16,7 @@ from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Uni
 
 from . import (
     __version__, appmenu, apps, artwork, browser, cecwatch, collection, compat, config, controllers, desktop, device, devtools, display,
-    hdmiaudio, jellyfin, kyty, layouts, lichii, links, nx2, onpath, polkit, presence, remote, remotekeys, selfupdate, signin, sleepwatch, steam,
+    hdmiaudio, jellyfin, kyty, layouts, lichii, links, nx2, onpath, polkit, presence, remote, remotekeys, remotelog, selfupdate, signin, sleepwatch, steam,
     steamclient, timer, ui, x11,
 )
 from . import account as accounts
@@ -1980,32 +1980,39 @@ def cmd_remote_keys(args, paths: Paths, flatpak: Flatpak) -> int:
 
 
 def cmd_remote_log(args, paths: Paths, flatpak: Flatpak) -> int:
-    """Show ``cecd``'s log and what NonSteamApps' keyboard wrote, together, and keep a copy in the state folder."""
+    """Show what this device runs, ``cecd``'s log and what NonSteamApps' keyboard wrote, and keep a copy in the state folder."""
     if not shutil.which("journalctl"):
         raise ui.Abort("journalctl is not available, so there is no log to show")
-    saved = paths.state / remotekeys.LOG
-    saved.parent.mkdir(parents=True, exist_ok=True)
-    ui.info(f"What the TV's remote sent, since {remotekeys.since(args.since)}: lines from {remotekeys.UNIT} give each message, how long it took "
-            "to arrive and the key typed for it; cecd's say when it woke the TV. A copy goes to " + str(saved))
     if not remote.cecd_present():
         ui.warn("cecd is not installed here, so there is nothing to show")
     elif not remotekeys.running(paths):
         ui.warn(f"{remotekeys.UNIT}.service is not running, so only cecd's own lines are shown")
-    process = subprocess.Popen(remotekeys.log_command(args.since, args.follow), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                               text=True, errors="replace")
+    ui.info(f"What the TV's remote sent, since {remotelog.since(args.since)}: lines from {remotekeys.UNIT} give each message, how long it took "
+            "to arrive and the key typed for it; cecd's say when it woke the TV")
+    log = paths.state / remotelog.FILE
+    log.parent.mkdir(parents=True, exist_ok=True)
+    process = subprocess.Popen(remotelog.command(args.since, args.follow), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True, errors="replace")
+    header = [f"{line}\n" for line in remotelog.report(paths)]
+    sys.stdout.writelines(header)
+    copy = None
     try:
-        with saved.open("w", encoding="utf-8") as copy:
-            for line in process.stdout:
-                sys.stdout.write(line)
-                sys.stdout.flush()
-                copy.write(line)
-                copy.flush()
+        for line in process.stdout:
+            sys.stdout.write(line)
+            sys.stdout.flush()
+            if copy is None:
+                copy = log.open("w", encoding="utf-8")
+                copy.writelines(header)
+            copy.write(line)
+            copy.flush()
     except KeyboardInterrupt:
         process.terminate()
     finally:
         process.stdout.close()
         status = process.wait()
-    ui.info(f"Saved to {saved}")
+        if copy is not None:
+            copy.close()
+    if copy is not None:
+        ui.info(f"Saved to {log}")
     return 0 if status in (0, -signal.SIGTERM, -signal.SIGINT) else EXIT_ERROR
 
 

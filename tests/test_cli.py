@@ -17,7 +17,7 @@ import _fakes
 import _paths
 from _fakes import ALPHA, BETA
 from nonsteamapps import (
-    __version__, apps, artwork, browser, cli, collection, compat, config, desktop, device, lichii, onpath, nx2, presence, remote, remotekeys, selfupdate,
+    __version__, apps, artwork, browser, cli, collection, compat, config, desktop, device, lichii, onpath, nx2, presence, remote, remotekeys, remotelog, selfupdate,
     steam, ui, vdf,
 )
 from nonsteamapps.builds import Build, BuildError
@@ -1537,18 +1537,27 @@ class SteamPlayTests(CliTestCase):
         bin_dir.mkdir()
         arguments = Path(self.tmp.name) / "journalctl.args"
         line = "Nov 30 21:30:00.000123 steamdeck nonsteamapps[42]: TV pressed up (44 01), 3 ms on the way: typed key 103"
-        (bin_dir / "journalctl").write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{arguments}"\necho "{line}"\n')
+        (bin_dir / "journalctl").write_text(f'''#!/bin/sh
+printf "%s\\n" "$@" > "{arguments}"
+case "$*" in *banana*) echo "Failed to parse timestamp: banana" >&2; exit 1 ;; esac
+echo "{line}"
+''')
         (bin_dir / "journalctl").chmod(0o755)
         self.units.mkdir()
         (self.units / remote.CECD_UNIT).write_text("[Unit]\n")
-        with mock.patch.dict(os.environ, {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}):
+        report, saved = f"NonSteamApps {__version__} on a test machine", self.paths.state / remotelog.FILE
+        with mock.patch.dict(os.environ, {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}), \
+                mock.patch("nonsteamapps.cli.remotelog.report", return_value=[report]):
             self.assertEqual(self.run_cli("remote-log", "--since", "10min"), 0, self.errors)
-        self.assertEqual(self.output, line + "\n")
-        self.assertEqual((self.paths.state / remotekeys.LOG).read_text(), line + "\n")
-        self.assertEqual(arguments.read_text().split(), ["--user", "--no-pager", "--output=short-precise", "--unit=cecd.service",
-                                                         "--unit=nonsteamapps-remote.service", "--since=-10min"])
-        self.assertIn("nonsteamapps-remote.service is not running, so only cecd's own lines are shown", self.errors)
-        self.assertIn(f"Saved to {self.paths.state / remotekeys.LOG}", self.errors)
+            self.assertEqual(self.output, f"{report}\n{line}\n")
+            self.assertEqual(saved.read_text(), self.output)
+            self.assertEqual(arguments.read_text().split(), ["--user", "--no-pager", "--output=short-precise", "--unit=cecd.service",
+                                                             "--unit=nonsteamapps-remote.service", "--since=-10min"])
+            self.assertIn("nonsteamapps-remote.service is not running, so only cecd's own lines are shown", self.errors)
+            self.assertIn(f"Saved to {saved}", self.errors)
+            self.assertEqual(self.run_cli("remote-log", "--since", "banana"), 1)
+        self.assertEqual(saved.read_text(), f"{report}\n{line}\n")
+        self.assertNotIn("Saved to", self.errors)
 
     def test_an_update_also_runs_every_app_natively_and_without_steams_overlay(self):
         self.install("localsend")

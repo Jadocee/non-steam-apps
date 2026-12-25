@@ -106,12 +106,20 @@ class ChannelTests(unittest.TestCase):
         self.assertEqual(links.serve(child, self.fd, SCHEMES, print, print), 128 + 15)
 
     def test_stop_ends_a_browser_with_the_processes_it_started_and_waits_for_it(self):
-        browser = subprocess.Popen(["sh", "-c", "sleep 30 & sleep 30"], start_new_session=True)
+        def running() -> list:
+            """The browser's processes, without those that have ended and only wait for a container's first process to clear them."""
+            return subprocess.run(["pgrep", "--runstates", "D,R,S,T", "-g", str(browser.pid)], capture_output=True, text=True).stdout.split()
+
+        browser = subprocess.Popen(["sh", "-c", "sleep 30 & echo; sleep 30"], stdout=subprocess.PIPE, start_new_session=True)
+        self.addCleanup(browser.stdout.close)
+        browser.stdout.readline()
+        self.assertGreater(len(running()), 1)
         links.stop([browser])
         self.assertEqual(browser.returncode, -signal.SIGTERM)
-        time.sleep(0.2)
-        group = subprocess.run(["pgrep", "--runstates", "D,R,S,T", "-g", str(browser.pid)], capture_output=True, text=True)
-        self.assertEqual(group.stdout.strip(), "")
+        deadline = time.monotonic() + 5
+        while running() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(running(), [])
 
     def test_reap_waits_for_each_process_until_its_deadline(self):
         relay = subprocess.Popen(["true"])
