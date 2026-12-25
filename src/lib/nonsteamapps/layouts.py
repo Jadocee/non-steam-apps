@@ -61,8 +61,8 @@ layouts give the first Escape and the second Tab. :data:`MENU` and :data:`VIEW` 
   still scrolls, which over the video changes the volume.
 - **Bottles** is the emulator layout, with its own title, for Windows games: a gamepad for the game, with the
   right trackpad's press a left click, and View held for the windows of Bottles and the programs it runs.
-- **Jellyfin** starts from Web Browser and sends Jellyfin Desktop's keys, as Jellyfin maps only a few controllers,
-  by name: the D-pad and the left stick move (arrow keys), A selects (Enter), B goes back
+- **Jellyfin** starts from Web Browser and sends Jellyfin Desktop's keys, as none of Jellyfin's controller maps knows
+  Steam's virtual gamepad: the D-pad and the left stick move (arrow keys), A selects (Enter), B goes back
   (Escape) and, held, home (H), Y searches (Ctrl+F), the bumpers rewind and fast forward (Page Up and Page
   Down), Menu plays or pauses (Space), held, quits (Ctrl+Q), and View goes home. B's short press waits for
   its release, as Jellyfin quits when Escape is held for half a second; Valve's View, Ctrl+W, would quit at once.

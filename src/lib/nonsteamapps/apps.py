@@ -705,9 +705,6 @@ class PortableProfile(FolderProfile):
 class JellyfinProfile:
     """Jellyfin Desktop's named profiles, which must exist before ``--profile`` can select one."""
 
-    data: str = "data/jellyfin-desktop"
-    cache: str = "cache/jellyfin-desktop"
-
     @staticmethod
     def name(account: int) -> str:
         return f"steam-{account}"
@@ -746,7 +743,7 @@ class JellyfinProfile:
     def profiles(self, app_home: Path) -> Dict[str, Path]:
         """Map profile names to their folders, as Jellyfin Desktop records them."""
         found: Dict[str, Path] = {}
-        directory = Path(app_home) / self.data / "profiles"
+        directory = Path(app_home) / "data/jellyfin-desktop/profiles"
         if not directory.is_dir():
             return found
         for folder in sorted(directory.iterdir()):
@@ -767,7 +764,7 @@ class JellyfinProfile:
         for name, folder in self.profiles(app_home).items():
             if _STEAM_PROFILE.match(name):
                 folders.append(folder)
-                cache = Path(app_home) / self.cache / "profiles" / folder.name
+                cache = Path(app_home) / "cache/jellyfin-desktop/profiles" / folder.name
                 if cache.is_dir():
                     folders.append(cache)
         return folders
@@ -786,7 +783,6 @@ class SettingsProfile:
     file: str
     shared: str
     settings: IniSettings
-    argument: str = "--profile=steam-{account}"
 
     def path(self, app_home: Path, account: int) -> Path:
         return Path(app_home) / self.file.format(account=account)
@@ -800,7 +796,7 @@ class SettingsProfile:
             self._settings(path).apply(path.parent)
 
     def arguments(self, app_home: Path, account: int) -> List[str]:
-        return [self.argument.format(account=account)]
+        return [f"--profile=steam-{account}"]
 
     def data_folder(self, app_home: Path, account: Optional[int]) -> Optional[Path]:
         return None
@@ -1004,20 +1000,18 @@ class DesktopEntry:
 class Library:
     """The artwork for Steam's library that a Flathub app's project keeps in its repository on GitHub, ``repo``.
 
-    ``files`` pair a slot of :data:`artwork.SLOTS` with a file's path there, read at the tag ``tag`` names for the
-    version of the app installed, so that the artwork is the one released with it.
+    ``files`` pair a slot of :data:`artwork.SLOTS` with a file's path there, read at the tag of the version of the
+    app installed, so that the artwork is the one released with it.
     """
 
     repo: str
     files: Tuple[Tuple[str, str], ...]
-    tag: str = "v{version}"
 
     def urls(self, version: str) -> Dict[str, str]:
         """Where each file is for ``version``, by slot; nothing without a version."""
         if not version:
             return {}
-        tag = self.tag.format(version=version)
-        return {slot: f"https://raw.githubusercontent.com/{self.repo}/{tag}/{file}" for slot, file in self.files}
+        return {slot: f"https://raw.githubusercontent.com/{self.repo}/v{version}/{file}" for slot, file in self.files}
 
 
 @dataclass(frozen=True)
@@ -1056,7 +1050,7 @@ class App:
     browsers, which the Helium app installs while this app is installed (see :func:`browser.offer_extensions`), and
     ``native_host`` how that extension reaches the app (see :func:`browser.offer_native_hosts`).
     A ``qt_window`` app's first window is given the screen's size in Game Mode with ``-qwindowgeometry``:
-    gamescope sizes only full-screen windows to the screen, and before 3.17.1 ignores requests to maximise. In
+    before 3.17.1, in SteamOS 3.10, gamescope sizes only full-screen windows to the screen. In
     Game Mode, the windows of ``fullscreen_class`` (their ``WM_CLASS``) are asked to be full screen instead (see
     :attr:`window_names` and :mod:`x11`), and a ``hide_menu_bar`` app runs with NonSteamApps standing in for the desktop's global
     menu, which its sandbox may then talk to, so that Electron draws no menu bar in its window (see
@@ -1267,6 +1261,12 @@ itself for the programs it knows by name, as Element's."""
 FRAME_VULKAN = (("VK_LOADER_DRIVERS_DISABLE", "lvp_icd*"),)
 """On a Steam Frame, the Flatpak runtime's software renderer is out of the way of an emulator that takes the first Vulkan
 device it finds, sorted by name."""
+
+def _site(app_id: str, name: str, summary: str, url: str, plays_media: bool = False, **browser) -> App:
+    """An app that is one site, full screen in Helium."""
+    return App(id=app_id, name=name, client="Helium", summary=f"{summary}, full screen in Helium", plays_media=plays_media,
+               browser=Browser(url=url, kiosk=True, **browser), controller=BROWSER.title)
+
 
 APPS: Tuple[App, ...] = (
     App(
@@ -1634,125 +1634,27 @@ APPS: Tuple[App, ...] = (
         controller=BROWSER.title,
         desktop=DesktopEntry(generic="Web Browser", categories=("Network", "WebBrowser"), own="helium.desktop", icon="product_logo_256.png"),
     ),
-    App(
-        id="primevideo",
-        plays_media=True,
-        name="Prime Video",
-        client="Helium",
-        summary="Prime Video's films and series, full screen in Helium",
-        browser=Browser(url="https://www.primevideo.com/", kiosk=True, drm=("primevideo.com", "amazon.com")),
-        controller=BROWSER.title,
-    ),
-    App(
-        id="hbomax",
-        plays_media=True,
-        name="HBO Max",
-        client="Helium",
-        summary="HBO Max's series and films, full screen in Helium",
-        browser=Browser(url="https://www.hbomax.com/", kiosk=True, drm=("hbomax.com", "max.com")),
-        controller=BROWSER.title,
-    ),
-    App(
-        id="netflix",
-        plays_media=True,
-        name="Netflix",
-        client="Helium",
-        summary="Netflix's series and films, full screen in Helium",
-        browser=Browser(url="https://www.netflix.com/", kiosk=True, manifest="https://www.netflix.com/site.webmanifest", drm=("netflix.com",)),
-        controller=BROWSER.title,
-    ),
-    App(
-        id="disneyplus",
-        plays_media=True,
-        name="Disney+",
-        client="Helium",
-        summary="Disney+'s films and series, full screen in Helium",
-        browser=Browser(url="https://www.disneyplus.com/", kiosk=True, drm=("disneyplus.com",)),
-        controller=BROWSER.title,
-    ),
-    App(
-        id="protondb",
-        name="ProtonDB",
-        client="Helium",
-        summary="Player reports on how well games run with Proton, full screen in Helium",
-        browser=Browser(
-            url="https://www.protondb.com/",
-            kiosk=True,
-            account_url="https://www.protondb.com/dashboard/{steam_id}?nonsteamapps=library",
-            extensions=("protondb",),
-        ),
-        controller=BROWSER.title,
-    ),
-    App(
-        id="steamdb",
-        name="SteamDB",
-        client="Helium",
-        summary="Steam's prices, sales, player counts and update history, full screen in Helium",
-        browser=Browser(
-            url="https://steamdb.info/",
-            kiosk=True,
-            account_url="https://steamdb.info/#nonsteamapps={steam_id}",
-            extensions=("steamdb",),
-            manifest="https://steamdb.info/steamdb.webmanifest",
-        ),
-        controller=BROWSER.title,
-    ),
-    App(
-        id="nexusmods",
-        name="Nexus Mods",
-        client="Helium",
-        summary="Mods for thousands of games, with their files, guides and collections, full screen in Helium",
-        browser=Browser(url="https://www.nexusmods.com/", kiosk=True, icon=NEXUS_MODS_ICON),
-        controller=BROWSER.title,
-    ),
-    App(
-        id="isthereanydeal",
-        name="IsThereAnyDeal",
-        client="Helium",
-        summary="Game deals and price history from dozens of PC stores, with a waitlist for the games you want, full screen in Helium",
-        browser=Browser(url="https://isthereanydeal.com/", kiosk=True),
-        controller=BROWSER.title,
-    ),
-    App(
-        id="ggdeals",
-        name="GG.deals",
-        client="Helium",
-        summary="Game prices compared across official stores and key shops, with their price history, full screen in Helium",
-        browser=Browser(url="https://gg.deals/", kiosk=True, icon=GG_DEALS_ICON),
-        controller=BROWSER.title,
-    ),
-    App(
-        id="opencritic",
-        name="OpenCritic",
-        client="Helium",
-        summary="Game reviews from the top critics in gaming, gathered with their scores, full screen in Helium",
-        browser=Browser(url="https://opencritic.com/", kiosk=True),
-        controller=BROWSER.title,
-    ),
-    App(
-        id="steamladder",
-        name="Steam Ladder",
-        client="Helium",
-        summary="Steam profiles ranked by level, games, playtime and badges, worldwide and by country, full screen in Helium",
-        browser=Browser(url="https://steamladder.com/", kiosk=True, icon=STEAM_LADDER_ICON),
-        controller=BROWSER.title,
-    ),
-    App(
-        id="protonmail",
-        name="Proton Mail",
-        client="Helium",
-        summary="Proton's end-to-end encrypted email, full screen in Helium",
-        browser=Browser(url="https://mail.proton.me/", kiosk=True, profile="proton"),
-        controller=BROWSER.title,
-    ),
-    App(
-        id="protoncalendar",
-        name="Proton Calendar",
-        client="Helium",
-        summary="Proton's end-to-end encrypted calendar, full screen in Helium",
-        browser=Browser(url="https://calendar.proton.me/", kiosk=True, profile="proton"),
-        controller=BROWSER.title,
-    ),
+    _site("primevideo", "Prime Video", "Prime Video's films and series", "https://www.primevideo.com/", plays_media=True,
+          drm=("primevideo.com", "amazon.com")),
+    _site("hbomax", "HBO Max", "HBO Max's series and films", "https://www.hbomax.com/", plays_media=True, drm=("hbomax.com", "max.com")),
+    _site("netflix", "Netflix", "Netflix's series and films", "https://www.netflix.com/", plays_media=True,
+          manifest="https://www.netflix.com/site.webmanifest", drm=("netflix.com",)),
+    _site("disneyplus", "Disney+", "Disney+'s films and series", "https://www.disneyplus.com/", plays_media=True, drm=("disneyplus.com",)),
+    _site("protondb", "ProtonDB", "Player reports on how well games run with Proton", "https://www.protondb.com/",
+          account_url="https://www.protondb.com/dashboard/{steam_id}?nonsteamapps=library", extensions=("protondb",)),
+    _site("steamdb", "SteamDB", "Steam's prices, sales, player counts and update history", "https://steamdb.info/",
+          account_url="https://steamdb.info/#nonsteamapps={steam_id}", extensions=("steamdb",), manifest="https://steamdb.info/steamdb.webmanifest"),
+    _site("nexusmods", "Nexus Mods", "Mods for thousands of games, with their files, guides and collections", "https://www.nexusmods.com/",
+          icon=NEXUS_MODS_ICON),
+    _site("isthereanydeal", "IsThereAnyDeal", "Game deals and price history from dozens of PC stores, with a waitlist for the games you want",
+          "https://isthereanydeal.com/"),
+    _site("ggdeals", "GG.deals", "Game prices compared across official stores and key shops, with their price history", "https://gg.deals/",
+          icon=GG_DEALS_ICON),
+    _site("opencritic", "OpenCritic", "Game reviews from the top critics in gaming, gathered with their scores", "https://opencritic.com/"),
+    _site("steamladder", "Steam Ladder", "Steam profiles ranked by level, games, playtime and badges, worldwide and by country",
+          "https://steamladder.com/", icon=STEAM_LADDER_ICON),
+    _site("protonmail", "Proton Mail", "Proton's end-to-end encrypted email", "https://mail.proton.me/", profile="proton"),
+    _site("protoncalendar", "Proton Calendar", "Proton's end-to-end encrypted calendar", "https://calendar.proton.me/", profile="proton"),
 )
 
 

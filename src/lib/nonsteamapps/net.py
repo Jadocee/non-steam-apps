@@ -1,4 +1,4 @@
-"""Downloads for Helium's and KytyPS5's releases, Eden-NX2's branch and NonSteamApps' own updates, sent with NonSteamApps' user agent."""
+"""What NonSteamApps itself fetches, its projects' releases, icons and its own updates, sent with its own user agent."""
 
 from __future__ import annotations
 

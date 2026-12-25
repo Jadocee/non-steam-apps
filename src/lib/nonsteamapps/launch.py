@@ -376,8 +376,8 @@ def _place_userstyles(paths: Paths, app: App, account: Optional[int]) -> None:
 
 def _tidy_window(app: App, ready: Optional[int] = None) -> None:
     """In Game Mode, before the app starts: ask for its windows to be full screen, and hide an Electron app's menu bar."""
-    from . import x11
     if app.window_names:
+        from . import x11
         x11.watch(app.window_names, os.getpid())
     if app.hide_menu_bar:
         if select.select([ready], [], [], 2)[0] and os.read(ready, 1):
@@ -445,22 +445,22 @@ def _serve_links(paths: Paths, app: App, account: Optional[int], command: List[s
     def open_web(url: str) -> None:
         ends = signin.starts(url, app.sign_in_ends)
         profile = _sign_in_profile(paths, app, account) if ends else paths.profile(app.id, account)
-        browser.prepare(profile, services, False, runtime.widevine, handheld)
-        signing_in = ends or bool(browser.allow_callbacks(profile, url, app.callbacks))
-        print(f"  opening {'the sign-in page at ' if signing_in else ''}{urllib.parse.urlsplit(url).netloc} in Helium")
         name = f"nonsteamapps-{app.id}"
         arguments = browser.flags(profile, url, False, game_mode, factor, name, display.window_size(factor), [paths.focus_extension], handheld)
-        if not ends:
-            browsers.append(subprocess.Popen([str(runtime.executable), *arguments], env=environment, start_new_session=True))
-        else:
-            try:
+        try:
+            browser.prepare(profile, services, False, runtime.widevine, handheld)
+            signing_in = ends or bool(browser.allow_callbacks(profile, url, app.callbacks))
+            print(f"  opening {'the sign-in page at ' if signing_in else ''}{urllib.parse.urlsplit(url).netloc} in Helium")
+            if ends:
                 started, reader, writer = devtools.spawn(runtime.executable, [devtools.SWITCH, *arguments], environment)
-            except OSError as exc:
-                print(f"  could not start Helium: {exc}")
-                return
-            browsers.append(started)
-            sources.append(signin.Watch(reader, writer, app.sign_in_ends, signed_in))
-        x11.watch((name,), browsers[-1].pid)
+                sources.append(signin.Watch(reader, writer, app.sign_in_ends, signed_in))
+            else:
+                started = subprocess.Popen([str(runtime.executable), *arguments], env=environment, start_new_session=True)
+        except OSError as exc:
+            print(f"  could not start Helium: {exc}")
+            return
+        browsers.append(started)
+        x11.watch((name,), started.pid)
 
     def deliver(url: str) -> None:
         print(f"  handing the sign-in back to {app.client}")
@@ -503,7 +503,6 @@ def _libraries(app: App) -> List[str]:
 
 
 def _launch_helium(paths: Paths, app: App, account: Optional[int], settings: Dict[str, str], game_mode: bool, extra: Sequence[str]) -> NoReturn:
-    from . import x11
     runtime = _runtime(paths)
     if not runtime.current():
         raise ui.Abort(f"Helium is not installed; run: {paths.command} install {app.id}")
@@ -529,6 +528,7 @@ def _launch_helium(paths: Paths, app: App, account: Optional[int], settings: Dic
     if browser.single_keystrokes(os.environ):
         print(f"  typing through GTK's simple input method, as {browser.STEAM_INPUT_METHOD}'s types each key twice in Helium")
     if window:
+        from . import x11
         x11.watch((name,), os.getpid())
     _become(app, command, what=f"Helium {runtime.current()}: ")
 
@@ -672,9 +672,9 @@ def _launch_system(paths: Paths, app: App, settings: Dict[str, str], game_mode: 
     _become(app, [command, *app.args, *scale, *_qt_window(app, game_mode, factor), *extra], variables, game_mode)
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Optional[Sequence[str]] = None, paths: Optional[Paths] = None, flatpak: Optional[Flatpak] = None) -> int:
     try:
-        return cmd_launch(sys.argv[2:] if argv is None else argv, Paths.detect(), Flatpak())
+        return cmd_launch(sys.argv[2:] if argv is None else argv, paths or Paths.detect(), flatpak or Flatpak())
     except (ui.Abort, steam.SteamError, FlatpakError, RuntimeError, OSError) as exc:
         ui.error(str(exc))
     except KeyboardInterrupt:

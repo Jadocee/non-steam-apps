@@ -1,4 +1,4 @@
-"""Small filesystem helpers shared by the Steam and profile modules."""
+"""Files read and written so that a crash, a full disk or a damaged file costs no more than the change at hand."""
 
 from __future__ import annotations
 

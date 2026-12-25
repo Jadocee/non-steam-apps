@@ -8,8 +8,8 @@ Helium's release, the one KytyPS5's or Lichii's project keeps with the build ins
 Helium, the icon the site names. So no app's own icon is in NonSteamApps' repository.
 
 NonSteamApps' own Helium draws it, headless, driven through the DevTools protocol on a pipe (:class:`Browser`).
-Artwork is made again only when the icon or the template changes; an app whose icon cannot be had, or is too small,
-keeps the shipped artwork.
+Artwork is made again only once the icon or NonSteamApps' version changes; an app whose icon cannot be had, or is too
+small, keeps the shipped artwork.
 """
 
 from __future__ import annotations

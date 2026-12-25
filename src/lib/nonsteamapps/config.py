@@ -127,7 +127,7 @@ class Paths:
 
     @property
     def profiles(self) -> Path:
-        """Helium profiles, one folder per app; kept when NonSteamApps is uninstalled without --purge."""
+        """The data of the Helium apps, Files, KytyPS5 and Lichii, one folder per app, which an uninstall without --purge keeps."""
         return self.program / "profiles"
 
     def profile(self, app_id: str, account: Optional[int]) -> Path:

@@ -27,7 +27,7 @@ from .flatpak import Flatpak, FlatpakError, Installed
 from .fsutil import atomic_write_json
 from .launch import (
     EXIT_ERROR, HELIUM_SERVICES, PER_ACCOUNT, WIDEVINE_RECORD, _app_home, _choose, _installed_version, _kyty, _lichii, _link_hosts,
-    _listing, _names, _no_build, _runtime, _scale_setting, _widevine_answer, cmd_launch,
+    _listing, _names, _no_build, _runtime, _scale_setting, _widevine_answer,
 )
 
 EXIT_INTERRUPTED = 130
@@ -1548,17 +1548,13 @@ def main(argv: Optional[Sequence[str]] = None, paths: Optional[Paths] = None, fl
     paths = paths or Paths.detect()
     flatpak = flatpak or Flatpak()
     try:
-        if argv and argv[0] == "launch":
-            return cmd_launch(argv[1:], paths, flatpak)
         args = build_parser().parse_args(argv)
         ui.quiet = getattr(args, "quiet", False)
         ui.assume_yes = getattr(args, "yes", False)
         return args.func(args, paths, flatpak)
     except steamclient.HandedOver:
         return 0
-    except ui.Abort as exc:
-        ui.error(str(exc))
-    except (steam.SteamError, FlatpakError, BuildError, OSError) as exc:
+    except (ui.Abort, steam.SteamError, FlatpakError, BuildError, OSError) as exc:
         ui.error(str(exc))
     except KeyboardInterrupt:
         return EXIT_INTERRUPTED

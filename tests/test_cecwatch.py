@@ -6,6 +6,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import _fakes
 from _fakes import cec_mappings, cec_message, wait_for
@@ -17,8 +18,8 @@ YOUTUBE = "org.mpris.MediaPlayer2.chromium.instance2"
 VLC = "org.mpris.MediaPlayer2.vlc"
 
 
-def message(member, body, order="<", kind=appmenu.SIGNAL, interface=cecwatch.DEVICE):
-    return appmenu.Message(kind, 0, 1, {appmenu.INTERFACE: interface, appmenu.MEMBER: member}, body, order)
+def message(member, body, kind=appmenu.SIGNAL, interface=cecwatch.DEVICE):
+    return appmenu.Message(kind, 0, 1, {appmenu.INTERFACE: interface, appmenu.MEMBER: member}, body)
 
 
 def pressed(button, initiator=0):
@@ -29,26 +30,37 @@ def boolean(value):
     return b"\x01b\x00\x00" + struct.pack("<I", int(value))
 
 
+class Bus(appmenu.Connection):
+    """Answers a ``Get`` with ``body``."""
+
+    def __init__(self, body):
+        self.body = body
+
+    def call(self, *values, **options):
+        return message("", self.body, kind=appmenu.METHOD_RETURN)
+
+
 class WireTests(unittest.TestCase):
     def test_what_cecd_maps_is_read_from_its_mappings(self):
-        self.assertEqual(cecwatch.mapped_buttons(message("", cec_mappings(MAPPED), kind=appmenu.METHOD_RETURN)), {b"\x00", b"\x0d", b"\x44"})
-        self.assertEqual(cecwatch.mapped_buttons(message("", cec_mappings([(b"\x60\x05", 207)]), kind=appmenu.METHOD_RETURN)), {b"\x60\x05"})
-        self.assertEqual(cecwatch.mapped_buttons(message("", cec_mappings([]), kind=appmenu.METHOD_RETURN)), frozenset())
-        self.assertIsNone(cecwatch.mapped_buttons(message("", boolean(True), kind=appmenu.METHOD_RETURN)))
+        self.assertEqual(cecwatch.mappings(Bus(cec_mappings(MAPPED))), dict(MAPPED))
+        self.assertEqual(cecwatch.mappings(Bus(cec_mappings([(b"\x60\x05", 207)]))), {b"\x60\x05": 207})
+        self.assertEqual(cecwatch.mappings(Bus(cec_mappings([]))), {})
+        self.assertIsNone(cecwatch.mappings(Bus(boolean(True))))
         with self.assertRaises(struct.error):
-            cecwatch.mapped_buttons(message("", cec_mappings(MAPPED)[:-3], kind=appmenu.METHOD_RETURN))
+            cecwatch.mappings(Bus(cec_mappings(MAPPED)[:-3]))
 
     def test_whether_cecd_has_its_keyboard_is_read(self):
-        self.assertIs(cecwatch.switched_on(message("", boolean(True))), True)
-        self.assertIs(cecwatch.switched_on(message("", boolean(False))), False)
-        self.assertIsNone(cecwatch.switched_on(message("", cec_mappings(MAPPED))))
+        self.assertEqual([cecwatch.switched_on(Bus(body)) for body in (boolean(True), boolean(False), cec_mappings(MAPPED))], [True, False, None])
 
-    def test_what_the_tv_sends_reads_as_a_line_for_the_log(self):
-        self.assertEqual(cecwatch.describe(message("ReceivedMessage", cec_message(0, 4, 12_345_678_901, b"\x44\x0d"))), "  CEC 12.346 0>4: 44 0d")
-        self.assertEqual(cecwatch.describe(message("ReceivedMessage", cec_message(0, 15, 2_000_000, b"\x36", ">"), ">")), "  CEC 0.002 0>f: 36")
-        self.assertIsNone(cecwatch.describe(message("UserControlPressed", pressed(b"\x00"))))
-        with self.assertRaises(struct.error):
-            cecwatch.describe(message("ReceivedMessage", cec_message(0, 4, 1, b"\x44\x0d")[:-1]))
+    def test_a_button_mapped_to_key_0_presses_no_key(self):
+        bus = Bus(cec_mappings([(b"\x00", 0), (b"\x01", 103)]))
+        with mock.patch("nonsteamapps.cecwatch.switched_on", return_value=True):
+            self.assertEqual([cecwatch._presses_key(bus, button) for button in (b"\x00", b"\x01", b"\x02")], [False, True, False])
+
+    def test_what_the_tv_sends_is_read(self):
+        self.assertEqual(cecwatch.received(message("ReceivedMessage", cec_message(0, 4, 12_345_678_901, b"\x44\x0d"))), (0, 4, 12_345_678_901, b"\x44\x0d"))
+        self.assertIsNone(cecwatch.received(message("UserControlPressed", pressed(b"\x00"))))
+        self.assertIsNone(cecwatch.received(message("ReceivedMessage", cec_message(0, 4, 1, b"\x44\x0d")[:-1])))
 
     def test_a_key_is_due_once_it_is_held_without_a_repeat_or_a_release(self):
         follower = cecwatch.Follower(2.0)
@@ -260,7 +272,7 @@ class BusTests(unittest.TestCase):
         time.sleep(self.timeout * 2)
         self.assertEqual(stop(), [(True, 0)])
         self.assertEqual(fake.reloads, 0)
-        self.assertEqual(lines[:3], ["  following the TV remote's keys, to let go of one the TV leaves pressed", "  CEC 1.000 0>4: 44 00", "  CEC 1.050 0>4: 44 00"])
+        self.assertEqual(lines[:3], ["  following the TV remote's messages", "  CEC 1.000 0>4: 44 00", "  CEC 1.050 0>4: 44 00"])
 
     def test_a_key_the_tv_leaves_pressed_is_let_go_once(self):
         fake = self.cecd()
@@ -314,7 +326,7 @@ class BusTests(unittest.TestCase):
         self.assertEqual(stop(), [(True, 0)])
         self.assertEqual(_fakes.paused(self.folder), [YOUTUBE])
         self.assertEqual(lines, [
-            "  following the TV remote's keys, to let go of one the TV leaves pressed",
+            "  following the TV remote's messages",
             "  following the TV's input, to pause YouTube when the TV switches away or turns off",
             "  CEC 3.000 0>f: 80 20 00 10 00",
             "  CEC 3.000 0>f: 80 10 00 20 00",
@@ -355,9 +367,7 @@ class BusClientTests(unittest.TestCase):
         listener, sender = appmenu.Connection(address), appmenu.Connection(address)
         self.addCleanup(listener.close)
         self.addCleanup(sender.close)
-        listener.bus("Hello")
-        sender.bus("Hello")
-        listener.bus("AddMatch", "s", bytes(appmenu.Writer().string("type='signal',interface='org.example.Test'").data))
+        listener.bus("AddMatch", "s", "type='signal',interface='org.example.Test'")
         listener.pending.clear()
         sender.send(appmenu.SIGNAL, {appmenu.PATH: "/org/example", appmenu.INTERFACE: "org.example.Test", appmenu.MEMBER: "Ping"})
         sender.bus("GetId")

@@ -10,24 +10,20 @@ to pause only while it says it plays, so a second reason to pause changes nothin
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Callable, List, Optional
 
 from . import appmenu
-from .proctree import PROC, descends, parents
+from .proctree import descends, parents
 
 PREFIX = "org.mpris.MediaPlayer2."
 OBJECT = "/org/mpris/MediaPlayer2"
 PLAYER = "org.mpris.MediaPlayer2.Player"
-PROPERTIES = "org.freedesktop.DBus.Properties"
 
 
 def status(connection: appmenu.Connection, name: str) -> Optional[str]:
     """What player ``name`` says it does, ``Playing``, ``Paused`` or ``Stopped``, or ``None`` when it does not say."""
-    body = bytes(appmenu.Writer().string(PLAYER).string("PlaybackStatus").data)
     try:
-        reply = connection.call(name, OBJECT, PROPERTIES, "Get", "ss", body, appmenu.NO_AUTO_START)
-        reader = appmenu.Reader.of(reply).variant("s")
+        reader = connection.read_property(name, OBJECT, PLAYER, "PlaybackStatus", "s")
         return None if reader is None else reader.string()
     except (OSError, *appmenu.UNREADABLE):
         return None
@@ -36,17 +32,17 @@ def status(connection: appmenu.Connection, name: str) -> Optional[str]:
 class Players:
     """The media players of the app that process ``pid`` became, called ``client``, which :meth:`pause` pauses."""
 
-    def __init__(self, pid: int, client: str, proc: Path = PROC) -> None:
-        self.pid, self.client, self.proc = pid, client, proc
+    def __init__(self, pid: int, client: str) -> None:
+        self.pid, self.client = pid, client
 
     def names(self, connection: appmenu.Connection) -> List[str]:
         """The bus names of the app's players, those whose process descends from the launcher's."""
-        listed = appmenu.Reader.of(connection.bus("ListNames")).strings()
-        tree = parents(self.proc)
+        listed = appmenu.Reader(connection.bus("ListNames").body).strings()
+        tree = parents()
         found = []
         for name in sorted(name for name in listed if name.startswith(PREFIX)):
             try:
-                owner = appmenu.uint32(connection.bus("GetConnectionUnixProcessID", "s", bytes(appmenu.Writer().string(name).data)))
+                owner = appmenu.uint32(connection.bus("GetConnectionUnixProcessID", "s", name))
             except (OSError, *appmenu.UNREADABLE):
                 continue
             if descends(owner, self.pid, tree):

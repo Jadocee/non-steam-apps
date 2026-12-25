@@ -61,7 +61,7 @@ If nothing changes in any file, the value is probably in Steam Cloud storage or 
 
 ## Step 2: implement
 
-1. **VDF:** `vdf.loads_text` already parses text VDF. Add `dumps_text`, which writes keys in their original order with Steam's quoting and escaping. Test it by round-tripping a real `localconfig.vdf` from a Deck byte for byte.
+1. **VDF:** `vdf.loads_text` and `vdf.dumps_text` already read and write text VDF, with the keys in their order and Steam's quoting and escaping. Test them by round-tripping a real `localconfig.vdf` from a Deck byte for byte.
 2. **Write the key:** add `steam.set_resolution_override(root, account, appid, value)`. It writes to a temporary file in the same folder, parses the result back, keeps one backup and only then replaces the original. It leaves every other key untouched. Mark the entry as ours, as Steam ROM Manager does with `srmAppId`, so that removal never deletes a value the user chose.
 3. **Every account:** reuse `steam.account_ids` and the existing loop over `--user all|auto|ID`. Run only while Steam is closed, inside the same stop and restart window as the shortcut update.
 4. **Setting:** give each `App` in `apps.py` a `resolution` (`native` for YouTube and Jellyfin), and add `GAME_RESOLUTION=auto|keep` to `nonsteamapps.conf`, where `auto` applies each app's value and `keep` never touches the key. Add an internal-display setting only if Step 1 shows that the toggle is stored separately.

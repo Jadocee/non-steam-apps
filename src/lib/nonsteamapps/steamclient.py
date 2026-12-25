@@ -23,7 +23,6 @@ import shutil
 import signal
 import subprocess
 import time
-import uuid
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Dict, Iterator, List, MutableMapping, Optional, Sequence
@@ -137,7 +136,7 @@ def _as_steam(args: Sequence[str]) -> List[str]:
     systemd_run = _systemd_run()
     if not systemd_run:
         return list(args)
-    unit = f"app-steam-{uuid.uuid4().hex}.scope"
+    unit = f"app-steam-{os.urandom(16).hex()}.scope"
     return [systemd_run, "--user", "--scope", "--quiet", f"--unit={unit}", "--slice=app.slice", "--", *args]
 
 

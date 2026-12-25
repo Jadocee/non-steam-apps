@@ -8,6 +8,8 @@
 #   artwork     every app's artwork draws with Chromium, in a copy of the repository
 #   keyring     SteamOS's KWallet and its default wallet still behave as the README's "Protecting your data" says
 #   e2e         a real install of LocalSend from Flathub, and its removal (needs the internet; not in docker compose up)
+#   windows     the names of Element's, Signal's, Discord's, Bitwarden's and VLC's windows, by which NonSteamApps fills the screen
+#               with them, on the apps Flathub has now (needs the internet and about 3 GB; not in docker compose up)
 #   frame       unit tests on the Steam Frame's ARM64 packages, through QEMU elsewhere (about half an hour; not in docker compose up)
 #
 # The repository is mounted read-only, so no service changes it. STEAMOS chooses the SteamOS release the SteamOS
@@ -86,6 +88,15 @@ services:
       - apparmor=unconfined
       - systempaths=unconfined
     command: tests/containers/steamos/e2e.sh
+  windows:
+    <<: *steamos
+    profiles: [windows]
+    security_opt:
+      - seccomp=unconfined
+      - apparmor=unconfined
+      - systempaths=unconfined
+    shm_size: 1gb
+    command: tests/containers/steamos/windows.sh
   frame:
     <<: *frame
     profiles: [frame]

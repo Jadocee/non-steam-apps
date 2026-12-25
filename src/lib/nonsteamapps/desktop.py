@@ -16,7 +16,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import struct
 from pathlib import Path
 from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
@@ -181,25 +180,18 @@ def _through_plasma(name: str, add: bool, environ: Mapping[str, str]) -> Tuple[b
         return False, None
     try:
         connection = appmenu.Connection(address, timeout=10.0)
-    except (OSError, ValueError):
+    except (OSError, *appmenu.UNREADABLE):
         return False, None
     try:
-        connection.bus("Hello")
-        if not appmenu.uint32(connection.bus("NameHasOwner", "s", bytes(appmenu.Writer().string(PLASMA).data))):
+        if not appmenu.uint32(connection.bus("NameHasOwner", "s", PLASMA)):
             return False, None
-        body = bytes(appmenu.Writer().string(script(name, add)).data)
-        reply = connection.call(PLASMA, "/PlasmaShell", "org.kde.PlasmaShell", "evaluateScript", "s", body)
-        printed = _string(reply).strip()
+        reply = connection.call(PLASMA, "/PlasmaShell", "org.kde.PlasmaShell", "evaluateScript", "s", script(name, add))
+        printed = appmenu.Reader(reply.body).string().strip()
         return True, printed.isdigit() and int(printed) > 0
-    except (OSError, EOFError, ValueError, struct.error):
+    except (OSError, *appmenu.UNREADABLE):
         return True, None
     finally:
         connection.close()
-
-
-def _string(message: appmenu.Message) -> str:
-    length = struct.unpack_from(message.order + "I", message.body)[0]
-    return message.body[4:4 + length].decode("utf-8", "replace")
 
 
 def plasma_running() -> bool:

@@ -88,9 +88,8 @@ class BusService(threading.Thread):
     def __init__(self, address: str, *names: str, unix_fds: bool = False) -> None:
         super().__init__(daemon=True)
         self.connection = appmenu.Connection(address, unix_fds=unix_fds)
-        self.connection.bus("Hello")
         for name in names:
-            reply = self.connection.bus("RequestName", "su", bytes(appmenu.Writer().string(name).uint32(appmenu.DO_NOT_QUEUE).data))
+            reply = self.connection.bus("RequestName", "su", name, appmenu.DO_NOT_QUEUE)
             assert appmenu.uint32(reply) == appmenu.PRIMARY_OWNER
         self.outbox, self.stopping = queue.Queue(), threading.Event()
 
@@ -123,9 +122,9 @@ class BusService(threading.Thread):
         self.connection.send(appmenu.ERROR, {**fields, appmenu.ERROR_NAME: "org.freedesktop.DBus.Error.UnknownMethod"})
 
 
-def cec_message(initiator: int, destination: int, nanoseconds: int, data: bytes, order: str = "<") -> bytes:
+def cec_message(initiator: int, destination: int, nanoseconds: int, data: bytes) -> bytes:
     """The body of cecd's ``ReceivedMessage`` signal."""
-    return bytes((initiator, destination)) + bytes(6) + struct.pack(order + "QI", nanoseconds, len(data)) + data
+    return bytes((initiator, destination)) + bytes(6) + struct.pack("<QI", nanoseconds, len(data)) + data
 
 
 def cec_mappings(entries) -> bytes:
@@ -180,9 +179,8 @@ from nonsteamapps import appmenu
 address, folder = sys.argv[2], sys.argv[3]
 statuses = dict(entry.split("=", 1) for entry in sys.argv[4:])
 connection = appmenu.Connection(address)
-connection.bus("Hello")
 for name in statuses:
-    connection.bus("RequestName", "su", bytes(appmenu.Writer().string(name).uint32(appmenu.DO_NOT_QUEUE).data))
+    connection.bus("RequestName", "su", name, appmenu.DO_NOT_QUEUE)
 open(os.path.join(folder, sys.argv[4].split("=", 1)[0] + ".ready"), "w").close()
 while True:
     if not connection.pending and not select.select([connection.socket], [], [], 1)[0]:

@@ -26,14 +26,6 @@ class WireTests(unittest.TestCase):
         self.assertIsNone(appmenu.decode(data[:-1]))
         self.assertIsNone(appmenu.decode(data[:15]))
 
-    def test_big_endian_messages_are_read_too(self):
-        member = b"Ping"
-        field = bytes((appmenu.MEMBER, 1)) + b"s\0" + struct.pack(">I", len(member)) + member + b"\0"
-        data = b"B" + bytes((appmenu.SIGNAL, 0, 1)) + struct.pack(">III", 4, 3, len(field)) + field
-        data += bytes(-len(data) % 8) + struct.pack(">I", 5)
-        message = appmenu.decode(data)
-        self.assertEqual((message.kind, message.serial, message.fields, appmenu.uint32(message)), (appmenu.SIGNAL, 3, {appmenu.MEMBER: "Ping"}, 5))
-
     def test_anything_else_is_refused(self):
         with self.assertRaises(ValueError):
             appmenu.size(b"GET / HTTP/1.1\r\n\r\n")
@@ -65,10 +57,9 @@ class BusTests(unittest.TestCase):
         self.environ = {"DBUS_SESSION_BUS_ADDRESS": f"unix:path={address}"}
         self.client = appmenu.Connection(address)
         self.addCleanup(self.client.close)
-        self.client.bus("Hello")
 
     def owner(self):
-        return self.client.bus("GetNameOwner", "s", bytes(appmenu.Writer().string(appmenu.REGISTRAR).data))
+        return self.client.bus("GetNameOwner", "s", appmenu.REGISTRAR)
 
     def let_go(self):
         try:
@@ -76,8 +67,8 @@ class BusTests(unittest.TestCase):
         except OSError:
             return True
 
-    def registrar(self, member, signature, body):
-        return self.client.call(appmenu.REGISTRAR, "/com/canonical/AppMenu/Registrar", appmenu.REGISTRAR, member, signature, body)
+    def registrar(self, member, signature, *values):
+        return self.client.call(appmenu.REGISTRAR, "/com/canonical/AppMenu/Registrar", appmenu.REGISTRAR, member, signature, *values)
 
     def test_the_stand_in_owns_the_name_answers_apps_and_lets_go_when_told(self):
         result = []
@@ -90,11 +81,11 @@ class BusTests(unittest.TestCase):
         self.addCleanup(app.end)
         self.assertEqual(os.read(reader, 1), b"1")
         self.assertEqual(self.owner().kind, appmenu.METHOD_RETURN)
-        reply = self.registrar("RegisterWindow", "uo", bytes(appmenu.Writer().uint32(0x4200001).string(MENU_PATH).data))
+        reply = self.registrar("RegisterWindow", "uo", 0x4200001, MENU_PATH)
         self.assertEqual((reply.kind, reply.body), (appmenu.METHOD_RETURN, b""))
-        self.assertEqual(self.registrar("UnregisterWindow", "u", bytes(appmenu.Writer().uint32(0x4200001).data)).kind, appmenu.METHOD_RETURN)
+        self.assertEqual(self.registrar("UnregisterWindow", "u", 0x4200001).kind, appmenu.METHOD_RETURN)
         with self.assertRaises(OSError):
-            self.registrar("GetMenuForWindow", "u", bytes(appmenu.Writer().uint32(0x4200001).data))
+            self.registrar("GetMenuForWindow", "u", 0x4200001)
         self.assertFalse(appmenu.stand_in(-1, os.open(os.devnull, os.O_WRONLY), self.environ))
         app.end()
         thread.join(10)

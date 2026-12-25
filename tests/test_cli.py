@@ -149,7 +149,8 @@ class CliTestCase(unittest.TestCase):
     def run_cli(self, *argv):
         output, errors = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
-            status = cli.main(list(argv), self.paths, self.flatpak)
+            main, argv = (launch.main, argv[1:]) if argv[0] == "launch" else (cli.main, argv)
+            status = main(list(argv), self.paths, self.flatpak)
         self.output, self.errors = output.getvalue(), errors.getvalue()
         return status
 
@@ -208,7 +209,7 @@ class CliTestCase(unittest.TestCase):
                 mock.patch("nonsteamapps.launch._redirect") as redirect, \
                 contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaises(Exec) as raised:
-                cli.main(["launch", *argv], self.paths, self.flatpak)
+                launch.main([*argv], self.paths, self.flatpak)
         return raised.exception.args[0], redirect
 
 
@@ -1800,7 +1801,7 @@ class HeliumAppTests(CliTestCase):
         with mock.patch("nonsteamapps.launch.os.execvp", side_effect=fake_exec), mock.patch("nonsteamapps.launch.os.execv", side_effect=fake_exec), \
                 mock.patch("nonsteamapps.launch._redirect"), contextlib.redirect_stdout(io.StringIO()) as output:
             with self.assertRaises(Exec):
-                cli.main(["launch", "netflix", "--steam-account", str(BETA)], self.paths, self.flatpak)
+                launch.main(["netflix", "--steam-account", str(BETA)], self.paths, self.flatpak)
         self.assertIn(f"Netflix plays no protected video until Widevine's terms are accepted: run {self.paths.command} install netflix",
                       output.getvalue())
         profile = self.paths.profiles / "netflix" / str(BETA)
@@ -2088,7 +2089,7 @@ class HeliumAppTests(CliTestCase):
         self.install("bitwarden")
         with mock.patch("nonsteamapps.launch._redirect"), contextlib.redirect_stdout(io.StringIO()) as output, \
                 mock.patch("nonsteamapps.launch.os.execv", side_effect=fake_exec), self.assertRaises(Exec):
-            cli.main(["launch", "helium", "--steam-account", str(ALPHA)], self.paths, self.flatpak)
+            launch.main(["helium", "--steam-account", str(ALPHA)], self.paths, self.flatpak)
         self.assertEqual(json.loads(offered.read_text()), {"external_update_url": "https://clients2.google.com/service/update2/crx"})
         preferences = json.loads((self.paths.profile("helium", ALPHA) / "Default" / "Preferences").read_text())
         self.assertEqual(preferences["extensions"]["pinned_extensions"], [extension])
@@ -2104,7 +2105,7 @@ class HeliumAppTests(CliTestCase):
         self.paths.settings.write_text("HELIUM_SERVICES=0\n")
         with mock.patch("nonsteamapps.launch._redirect"), contextlib.redirect_stdout(io.StringIO()) as output, \
                 mock.patch("nonsteamapps.launch.os.execv", side_effect=fake_exec), self.assertRaises(Exec):
-            cli.main(["launch", "helium", "--steam-account", str(ALPHA)], self.paths, self.flatpak)
+            launch.main(["helium", "--steam-account", str(ALPHA)], self.paths, self.flatpak)
         self.assertIn("Helium cannot download Bitwarden's extension while its services are off (HELIUM_SERVICES=0)", output.getvalue())
 
     def test_game_mode_scales_the_pages_for_the_tv(self):
@@ -2895,7 +2896,7 @@ class SignInTests(CliTestCase):
 
         with mock.patch.dict(os.environ, variables), mock.patch("nonsteamapps.launch._redirect"), mock.patch("subprocess.Popen", Recorded), \
                 contextlib.redirect_stdout(io.StringIO()) as output:
-            status = cli.main(["launch", app_id, "--steam-account", str(ALPHA)], self.paths, self.flatpak)
+            status = launch.main([app_id, "--steam-account", str(ALPHA)], self.paths, self.flatpak)
         self.assertEqual([process.args for process in started if process.returncode is None], [], "started and never waited for")
         return status, output.getvalue(), runtime
 
@@ -2935,6 +2936,18 @@ class SignInTests(CliTestCase):
         self.assertIn(f"--env=BITWARDEN_APPDATA_DIR={folder}", relay)
         self.assertEqual(relay, [*app, "bitwarden://sso-callback?code=c&state=s"])
         self.assertIn("opening the sign-in page at vault.bitwarden.com in Helium", output)
+
+    def test_a_link_whose_helium_cannot_start_leaves_the_app_running(self):
+        self.install("element", "helium")
+
+        def remove_helium(*args):
+            (self.paths.helium / "current" / "helium-wrapper").unlink()
+            (self.tmp / "signed-in").touch()
+
+        with mock.patch("nonsteamapps.browser.prepare", side_effect=remove_helium):
+            status, output, _ = self.sign_in("element", "https://example.org/", "")
+        self.assertEqual(status, 0, output + self.errors)
+        self.assertIn("opening example.org in Helium\n  could not start Helium: ", output)
 
     def psn(self, *installed):
         """Sign chiaki-ng in to PSN in Game Mode, with the apps ``installed``; return the status, the output, Helium's arguments, the

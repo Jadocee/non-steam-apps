@@ -1,9 +1,15 @@
 [Unit]
 Description=Update the apps NonSteamApps installed
 Documentation=https://github.com/Jadocee/non-steam-apps
+StartLimitIntervalSec=1d
+StartLimitBurst=8
 
 [Service]
 Type=oneshot
 ExecStart="@LAUNCHER@" update --quiet --apps-only
+Restart=on-failure
+RestartSec=2min
+RestartSteps=5
+RestartMaxDelaySec=2h
 Nice=10
 IOSchedulingClass=idle

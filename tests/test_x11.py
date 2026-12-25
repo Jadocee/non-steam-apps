@@ -134,10 +134,12 @@ class XServerTests(unittest.TestCase):
         thread.start()
 
         def end():
-            os.close(ending)
-            thread.join(10)
+            if thread.is_alive():
+                os.close(ending)
+                thread.join(10)
             return result
 
+        self.addCleanup(end)
         return end
 
     def atoms(self):
@@ -222,6 +224,15 @@ class XServerTests(unittest.TestCase):
         self.assertEqual((end(), self.requests()), ([1], []))
         state, fullscreen = self.atoms()
         self.assertEqual(request, [(browser, state, 32, [x11.ADD, fullscreen, 0, x11.FROM_APPLICATION])])
+
+    def test_a_window_named_only_once_it_is_shown_is_made_full_screen_too(self):
+        self.listen()
+        end = self.keep_fullscreen("vlc")
+        window = self.make_window("", "")
+        time.sleep(0.2)
+        LIB.XSetClassHint(self.display, window, ctypes.byref(SetClassHint(b"vlc", b"vlc")))
+        self.assertEqual([found[0] for found in self.requests(1)], [window])
+        self.assertEqual(end(), [1])
 
     def test_what_shows_instead_is_reported_once_when_no_window_has_the_apps_name(self):
         self.listen()

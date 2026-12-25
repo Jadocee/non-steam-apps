@@ -22,10 +22,9 @@ class WireTests(unittest.TestCase):
         self.assertEqual(appmenu.Reader(struct.pack("<I", len(array)) + array).strings(), [name.decode() for name in names])
         self.assertEqual(appmenu.Reader(struct.pack("<I", 0)).strings(), [])
         status = b"\x01s\x00\x00" + struct.pack("<I", 7) + b"Playing\0"
-        self.assertEqual(appmenu.Reader(status).variant("s").string(), "Playing")
-        self.assertIsNone(appmenu.Reader(status).variant("q"))
+        self.assertEqual((reader := appmenu.Reader(status)).signature() + reader.string(), "sPlaying")
         with self.assertRaises(appmenu.UNREADABLE):
-            appmenu.Reader(status[:-1]).variant("s").string()
+            (reader := appmenu.Reader(status[:-1])).signature(), reader.string()
 
 
 class PlayersTests(unittest.TestCase):
@@ -34,7 +33,6 @@ class PlayersTests(unittest.TestCase):
         self.address = _fakes.bus(self, self.folder)
         self.connection = appmenu.Connection(self.address)
         self.addCleanup(self.connection.close)
-        self.connection.bus("Hello")
         self.lines = []
 
     def media(self, *players, wrapped=False):

@@ -1,16 +1,16 @@
 """Ask for an app's windows to be full screen, which gamescope needs before it gives a window the whole screen.
 
-In Game Mode, gamescope gives a window that Steam started the screen's size only when the window is full screen.
-Any other window keeps the size it asked for, and is scaled to fit with black bars; gamescope ignores requests to
-maximise before 3.17.1. Chromium makes a window one pixel smaller than the screen size it is given, but a full-screen request
-from another program makes it fill the screen while it keeps its tabs and address bar. This sends that request,
-as a desktop's window list would, to the windows one app may name in their ``WM_CLASS``, through libX11 with
-ctypes. Dialogs, windows that are transient for another shown window, keep their own size.
+In Game Mode, gamescope gives a window that Steam started the screen's size only when the window is full screen or, from
+gamescope 3.17.1 on, in SteamOS 3.10, maximised. Any other window keeps the size it asked for, and is scaled to fit with
+black bars; the older ones, such as the 3.16.30 of SteamOS 3.9 and of the Steam Frame, ignore requests to maximise.
+Chromium makes a window one pixel smaller than the screen size it is given, but a full-screen request from another
+program makes it fill the screen while it keeps its tabs and address bar. This sends that request, as a desktop's window
+list would, to the windows one app may name in their ``WM_CLASS``, through libX11 with ctypes. Dialogs, windows that are
+transient for another shown window, keep their own size.
 
 A window that leaves full screen, as VLC's does when its video leaves it, is asked again where the window manager
-records the state in the window's ``_NET_WM_STATE``, as gamescope does from 3.17.1 on, in SteamOS 3.10: it also
-gives such a window back the size it asked for. gamescope 3.16, in SteamOS 3.9, neither records the state nor changes
-the size, so there each window is asked once, and one that leaves full screen keeps the screen's size.
+records the state in the window's ``_NET_WM_STATE``, as gamescope does from 3.17.1 on. Before that nothing is recorded,
+so there each window is asked once, and one that leaves full screen keeps the screen's size.
 
 :class:`Selection` holds text on the clipboard, X11's ``CLIPBOARD`` selection, for another program to paste, as
 the program that copied it would (see :mod:`signin`).
@@ -365,7 +365,10 @@ def keep_fullscreen(names: Collection[str], app: int, display: Optional[str] = N
                     missing: Callable[[List[str]], None] = lambda shown: None, patience: float = PATIENCE) -> int:
     """Make each new window called one of ``names`` full screen until the pidfd ``app`` says the app has ended, and again one
     that leaves it (see :func:`left_fullscreen`); return how many windows were. When none has shown after ``patience``
-    seconds, ``missing`` is given what the windows shown then are called."""
+    seconds, ``missing`` is given what the windows shown then are called.
+
+    Until then, the windows are also listed four times a second, as nothing tells of one that is named only once it is shown.
+    """
     lib = library()
     if lib is None:
         return 0
@@ -384,14 +387,13 @@ def keep_fullscreen(names: Collection[str], app: int, display: Optional[str] = N
                     done.add(window)
                 for window in left_fullscreen(windows, done, seen, connection.is_fullscreen):
                     connection.fullscreen(window)
-                while not lib.XPending(connection.handle):
-                    left = None if done or deadline is None else max(0.0, deadline - time.monotonic())
-                    ready = select.select([app, lib.XConnectionNumber(connection.handle)], [], [], left)[0]
-                    if app in ready:
-                        return len(done)
-                    if not ready:
+                if deadline and (done or time.monotonic() > deadline):
+                    if not done:
                         missing(sorted({kind or name for _, name, kind, shown, _ in windows if shown}))
-                        deadline = None
+                    deadline = None
+                if not lib.XPending(connection.handle) and app in select.select(
+                        [app, lib.XConnectionNumber(connection.handle)], [], [], 0.25 if deadline else None)[0]:
+                    return len(done)
                 while lib.XPending(connection.handle):
                     lib.XNextEvent(connection.handle, ctypes.byref(event))
     except OSError:

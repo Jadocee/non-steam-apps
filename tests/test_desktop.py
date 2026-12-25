@@ -19,7 +19,7 @@ LAYOUT = (
 
 
 def reply(body: bytes) -> appmenu.Message:
-    return appmenu.Message(appmenu.METHOD_RETURN, 0, 1, {}, body, "<")
+    return appmenu.Message(appmenu.METHOD_RETURN, 0, 1, {}, body)
 
 
 class EntryTests(unittest.TestCase):
@@ -149,8 +149,8 @@ class TaskbarTests(unittest.TestCase):
             def __init__(self, address, timeout):
                 calls.append(("connect", address))
 
-            def bus(self, member, signature="", body=b""):
-                calls.append((member, body))
+            def bus(self, member, signature="", *values):
+                calls.append((member, *values))
                 return reply(struct.pack("<I", 1) if member == "NameHasOwner" else b"")
 
             def call(self, destination, path, interface, member, signature, body):
@@ -163,8 +163,8 @@ class TaskbarTests(unittest.TestCase):
         with mock.patch("nonsteamapps.desktop.appmenu.Connection", Bus):
             self.assertEqual(desktop._through_plasma(ENTRY, True, {"DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/bus"}), (True, True))
         self.assertEqual(calls[0], ("connect", "/run/bus"))
-        self.assertEqual(calls[2], ("NameHasOwner", bytes(appmenu.Writer().string("org.kde.plasmashell").data)))
-        self.assertEqual(calls[3][:5], ("org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell", "evaluateScript", "s"))
-        self.assertEqual(calls[3][5], bytes(appmenu.Writer().string(desktop.script(ENTRY, True)).data))
+        self.assertEqual(calls[1], ("NameHasOwner", "org.kde.plasmashell"))
+        self.assertEqual(calls[2][:5], ("org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell", "evaluateScript", "s"))
+        self.assertEqual(calls[2][5], desktop.script(ENTRY, True))
         self.assertEqual(calls[-1], ("close",))
         self.assertEqual(desktop._through_plasma(ENTRY, True, {}), (False, None))

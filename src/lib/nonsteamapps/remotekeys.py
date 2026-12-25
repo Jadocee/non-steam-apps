@@ -57,7 +57,7 @@ RUNTIME_FILE = Path("nonsteamapps") / "cecd-keyboard.toml"
 UINPUT = Path("/dev/uinput")
 DAEMON = "com.steampowered.CecDaemon1.Daemon1"
 MONITORING = "org.freedesktop.DBus.Monitoring"
-PROPERTIES_MATCH = (f"type='signal',sender='{cecwatch.SERVICE}',interface='{cecwatch.PROPERTIES}',member='PropertiesChanged',"
+PROPERTIES_MATCH = (f"type='signal',sender='{cecwatch.SERVICE}',interface='{appmenu.PROPERTIES}',member='PropertiesChanged',"
                     f"path='{cecwatch.DAEMON_PATH}'")
 MONITORED = ("type='method_call',member='MakeActive'", f"type='method_call',interface='{DAEMON}',member='Wake'")
 EV_SYN, EV_KEY, SYN_REPORT = 0, 1, 0
@@ -66,7 +66,6 @@ BUS_CEC = 0x1E
 FALLBACK_NAME = "cecd remote"
 EVENT = struct.Struct("llHHi")
 SETUP = struct.Struct("HHHH80sI")
-UNREADABLE = appmenu.UNREADABLE
 PRESSED, RELEASED, VENDOR_RELEASED = 0x44, 0x45, 0x8B
 COMMANDS: Dict[int, Tuple[str, ...]] = {
     0x00: ("select", "ok"), 0x01: ("up",), 0x02: ("down",), 0x03: ("left",), 0x04: ("right",), 0x05: ("right-up",),
@@ -92,16 +91,11 @@ COMMANDS: Dict[int, Tuple[str, ...]] = {
 MOVING = frozenset({*range(0x01, 0x09), 0x37, 0x38, 0x48, 0x49})
 COUNTED = frozenset({0x30, 0x31, 0x41, 0x42})
 WITH_OPERANDS = frozenset({0x56, 0x57, 0x60, 0x67, 0x68, 0x69, 0x6A})
-LOGGED = frozenset({PRESSED, RELEASED, VENDOR_RELEASED, 0x04, 0x36, 0x80, 0x81, 0x82, 0x85, 0x86, 0x8A, 0x9D})
 OPCODES = {
-    0x00: "Feature Abort", 0x04: "Image View On", 0x0D: "Text View On", 0x36: "Standby", 0x46: "Give OSD Name",
-    0x47: "Set OSD Name", 0x72: "Set System Audio Mode", 0x7A: "Report Audio Status", 0x7E: "System Audio Mode Status",
-    0x80: "Routing Change", 0x81: "Routing Information", 0x82: "Active Source", 0x83: "Give Physical Address",
-    0x84: "Report Physical Address", 0x85: "Request Active Source", 0x86: "Set Stream Path", 0x87: "Device Vendor ID",
-    0x89: "Vendor Command", 0x8A: "Vendor Remote Button Down", 0x8B: "Vendor Remote Button Up", 0x8C: "Give Device Vendor ID",
-    0x8D: "Menu Request", 0x8E: "Menu Status", 0x8F: "Give Device Power Status", 0x90: "Report Power Status",
-    0x9D: "Inactive Source", 0x9E: "CEC Version", 0x9F: "Get CEC Version", 0xA0: "Vendor Command With ID",
+    0x04: "Image View On", 0x36: "Standby", 0x80: "Routing Change", 0x81: "Routing Information", 0x82: "Active Source",
+    0x85: "Request Active Source", 0x86: "Set Stream Path", 0x8A: "Vendor Remote Button Down", 0x9D: "Inactive Source",
 }
+LOGGED = frozenset({PRESSED, RELEASED, VENDOR_RELEASED, *OPCODES})
 
 
 def fragment() -> str:
@@ -330,28 +324,18 @@ def _call(connection: appmenu.Connection, member: str) -> appmenu.Message:
     return connection.call(cecwatch.SERVICE, cecwatch.DAEMON_PATH, cecwatch.CONFIG, member, flags=appmenu.NO_AUTO_START)
 
 
-def _rules(rules: Iterable[str]) -> bytes:
-    inner = appmenu.Writer()
-    for rule in rules:
-        inner.string(rule)
-    body = appmenu.Writer().uint32(len(inner.data))
-    body.data += inner.data
-    return bytes(body.uint32(0).data)
-
-
 def monitor(address: str, log: Callable[[str], None]) -> Optional[appmenu.Connection]:
     """A connection that sees the ``MakeActive`` and ``Wake`` calls on the bus at ``address``, or ``None`` where the bus
     lets this program watch no calls."""
     try:
         connection = appmenu.Connection(address)
-    except (OSError, ValueError) as exc:
+    except (OSError, *appmenu.UNREADABLE) as exc:
         log(f"cannot follow MakeActive and Wake calls: {exc}")
         return None
     try:
-        connection.bus("Hello")
-        connection.call(appmenu.BUS, appmenu.BUS_PATH, MONITORING, "BecomeMonitor", "asu", _rules(MONITORED))
+        connection.call(appmenu.BUS, appmenu.BUS_PATH, MONITORING, "BecomeMonitor", "asu", MONITORED, 0)
         return connection
-    except (OSError, EOFError, *UNREADABLE) as exc:
+    except (OSError, *appmenu.UNREADABLE) as exc:
         log(f"cannot follow MakeActive and Wake calls: {exc}")
         connection.close()
         return None
@@ -372,15 +356,12 @@ class Remote:
     def reload(self) -> None:
         _call(self.connection, "Reload")
 
-    def _mapping(self) -> Optional[Dict[bytes, int]]:
-        return cecwatch.mappings(cecwatch.config_property(self.connection, "Mappings"))
-
     def take_over(self) -> bool:
         """Make a keyboard with the keys ``cecd`` maps, then silence ``cecd``'s; return whether the keys are now NonSteamApps'.
 
         Where ``cecd`` does not take the fragment, it is removed again and the keys stay ``cecd``'s.
         """
-        mapping = {pressed: key for pressed, key in (self._mapping() or {}).items() if key}
+        mapping = {pressed: key for pressed, key in (cecwatch.mappings(self.connection) or {}).items() if key}
         if not mapping:
             self.log("cecd maps no button of the TV's remote to a key, so there is nothing to type")
             return False
@@ -396,8 +377,8 @@ class Remote:
             return False
         try:
             self.reload()
-            silenced = self._mapping()
-        except (OSError, *UNREADABLE) as exc:
+            silenced = cecwatch.mappings(self.connection)
+        except (OSError, *appmenu.UNREADABLE) as exc:
             self.log(f"cecd could not read NonSteamApps' fragment: {exc}")
             silenced = None
         if not silenced or any(silenced.values()):
@@ -415,8 +396,8 @@ class Remote:
 
     def _switched_on(self) -> bool:
         try:
-            return cecwatch.switched_on(cecwatch.config_property(self.connection, "Uinput")) is not False
-        except (OSError, *UNREADABLE):
+            return cecwatch.switched_on(self.connection) is not False
+        except (OSError, *appmenu.UNREADABLE):
             return True
 
     def check(self) -> bool:
@@ -424,8 +405,8 @@ class Remote:
         which are taken over afresh; return ``False`` once the keys are ``cecd``'s again."""
         self.recheck = False
         try:
-            mapping = self._mapping()
-        except (OSError, *UNREADABLE):
+            mapping = cecwatch.mappings(self.connection)
+        except (OSError, *appmenu.UNREADABLE):
             return True
         if mapping and any(mapping.values()):
             self.log("cecd types the remote's keys itself again, as its configuration changed; taking them over afresh")
@@ -443,7 +424,7 @@ class Remote:
         if unsilence(self.home) and reload:
             try:
                 self.reload()
-            except (OSError, *UNREADABLE) as exc:
+            except (OSError, *appmenu.UNREADABLE) as exc:
                 self.log(f"cecd could not reload: {exc}")
 
     def close(self) -> None:
@@ -456,23 +437,14 @@ class Remote:
         if message.kind != appmenu.SIGNAL:
             return
         interface, member = message.fields.get(appmenu.INTERFACE), message.fields.get(appmenu.MEMBER)
-        if interface == cecwatch.PROPERTIES and member == "PropertiesChanged":
+        if interface == appmenu.PROPERTIES and member == "PropertiesChanged":
             try:
-                self.recheck = self.recheck or appmenu.Reader.of(message).string() == cecwatch.CONFIG
-            except UNREADABLE:
+                self.recheck = self.recheck or appmenu.Reader(message.body).string() == cecwatch.CONFIG
+            except appmenu.UNREADABLE:
                 pass
             return
-        if interface != cecwatch.DEVICE or member != "ReceivedMessage":
-            return
-        try:
-            reader = appmenu.Reader.of(message)
-            initiator = reader.byte()
-            reader.byte()
-            sent = reader.uint64()
-            data = reader.byte_array()
-        except UNREADABLE:
-            return
-        line = self.received(initiator, sent, data, now)
+        found = cecwatch.received(message)
+        line = self.received(found[0], found[2], found[3], now) if found else None
         if line:
             self.log(line)
 
@@ -540,15 +512,14 @@ def serve(stop: int, environ: Mapping[str, str] = os.environ, log: Callable[[str
         return 0
     try:
         connection = appmenu.Connection(address, timeout=5.0)
-    except (OSError, ValueError) as exc:
+    except (OSError, *appmenu.UNREADABLE) as exc:
         log(f"cannot reach the session bus: {exc}")
         return 1
     remote = Remote(connection, home, runtime, make_keyboard, devices, log)
     watcher: Optional[appmenu.Connection] = None
     try:
-        connection.bus("Hello")
         for rule in (cecwatch.MATCH, PROPERTIES_MATCH):
-            connection.bus("AddMatch", "s", bytes(appmenu.Writer().string(rule).data))
+            connection.bus("AddMatch", "s", rule)
         remote.give_back()
         if not remote.take_over():
             return 0
@@ -569,7 +540,7 @@ def serve(stop: int, environ: Mapping[str, str] = os.environ, log: Callable[[str
             if watcher and watcher.socket in readable:
                 try:
                     lines = [line for line in map(called, watcher.messages()) if line]
-                except (OSError, EOFError, *UNREADABLE) as exc:
+                except (OSError, *appmenu.UNREADABLE) as exc:
                     log(f"stopped following MakeActive and Wake calls: {exc}")
                     watcher.close()
                     watcher, lines = None, []
@@ -577,7 +548,7 @@ def serve(stop: int, environ: Mapping[str, str] = os.environ, log: Callable[[str
                     log(line)
             if remote.recheck and not remote.check():
                 return 0
-    except (OSError, EOFError, *UNREADABLE) as exc:
+    except (OSError, *appmenu.UNREADABLE) as exc:
         log(f"stopped typing the remote's keys: {exc}")
         return 1
     finally:
@@ -597,15 +568,14 @@ def restore(environ: Mapping[str, str] = os.environ, log: Callable[[str], None] 
     address = appmenu.session_bus(environ)
     try:
         connection = appmenu.Connection(address, timeout=5.0) if address else None
-    except (OSError, ValueError):
+    except (OSError, *appmenu.UNREADABLE):
         connection = None
     if connection is None:
         return 0
     try:
-        connection.bus("Hello")
         _call(connection, "Reload")
         log("cecd types the TV remote's keys again")
-    except (OSError, EOFError, *UNREADABLE) as exc:
+    except (OSError, *appmenu.UNREADABLE) as exc:
         log(f"cecd could not reload: {exc}")
     finally:
         connection.close()

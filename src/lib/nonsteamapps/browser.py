@@ -371,7 +371,7 @@ def offer_native_hosts(profile: Path, hosts: Mapping[str, dict], wanted: Collect
 def flags(profile: Path, url: str, kiosk: bool, game_mode: bool, factor: Optional[float], name: str, window: Optional[Tuple[int, int]] = None,
           extensions: Sequence[Path] = (), handheld: bool = False) -> List[str]:
     """Helium's arguments. ``window`` is the size, in device-independent pixels, that a browser window takes instead of
-    being maximised, which gamescope ignores before 3.17.1. ``extensions`` are folders of NonSteamApps' extensions, such as the
+    being maximised, which gamescope ignores before 3.17.1, in SteamOS 3.10. ``extensions`` are folders of NonSteamApps' extensions, such as the
     focus outline, each loaded when present. On a ``handheld`` Steam Deck, pages get overlay scrollbars.
     """
     arguments = [

@@ -17,6 +17,7 @@ import select
 import signal
 import subprocess
 import time
+import urllib.parse
 from pathlib import Path
 from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
@@ -44,11 +45,14 @@ def kind(url: str, schemes: Sequence[str]) -> Optional[str]:
     """``web`` for a web link, ``callback`` for a link in one of the app's ``schemes``, and ``None`` for anything else."""
     if not url or len(url) > MAX_URL or any(ord(character) < 32 or ord(character) == 127 for character in url):
         return None
-    scheme, separator, rest = url.partition(":")
+    scheme, separator, _ = url.partition(":")
     if not separator:
         return None
     if scheme.lower() in WEB_SCHEMES:
-        return "web" if rest.startswith("//") and len(rest) > 2 else None
+        try:
+            return "web" if urllib.parse.urlsplit(url).netloc else None
+        except ValueError:
+            return None
     return "callback" if scheme.lower() in {name.lower() for name in schemes} else None
 
 

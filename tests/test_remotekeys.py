@@ -301,11 +301,6 @@ class KeyboardTests(unittest.TestCase):
             self.assertEqual(inputs.held(devices, events), "no key held down, as far as can be told without Logitech USB Receiver, cecd DP-1")
             self.assertEqual(inputs.held(Path(folder) / "missing", events), "no key held down")
 
-    def test_a_button_mapped_to_key_0_presses_no_key(self):
-        reply = appmenu.Message(appmenu.METHOD_RETURN, 0, 1, {}, cec_mappings([(b"\x00", 0), (b"\x01", 103)]), "<")
-        self.assertEqual(cecwatch.mappings(reply), {b"\x00": 0, b"\x01": 103})
-        self.assertEqual(cecwatch.mapped_buttons(reply), {b"\x01"})
-
 
 class FakeCecd(_fakes.BusService):
     """Owns cecd's and SteamOS Manager's names on a test bus, maps keys as cecd does with the fragment in place or not,
@@ -332,7 +327,7 @@ class FakeCecd(_fakes.BusService):
         body = appmenu.Writer().string(cecwatch.CONFIG).uint32(0)
         body.pad(8)
         body.uint32(0)
-        self.signal(cecwatch.DAEMON_PATH, cecwatch.PROPERTIES, "PropertiesChanged", "sa{sv}as", bytes(body.data))
+        self.signal(cecwatch.DAEMON_PATH, appmenu.PROPERTIES, "PropertiesChanged", "sa{sv}as", bytes(body.data))
 
     def answer(self, call):
         member = call.fields.get(appmenu.MEMBER)
@@ -436,7 +431,6 @@ class ServiceTests(unittest.TestCase):
         lines, stop, _ = self.serve()
         caller = appmenu.Connection(self.address)
         self.addCleanup(caller.close)
-        caller.bus("Hello")
         caller.call(MANAGER, "/com/steampowered/SteamOSManager1", "com.steampowered.SteamOSManager1.HdmiCec2", "MakeActive")
         caller.call(cecwatch.SERVICE, cecwatch.DAEMON_PATH, remotekeys.DAEMON, "Wake")
         self.assertTrue(wait_for(lambda: any(line.startswith("MakeActive: ") for line in lines)

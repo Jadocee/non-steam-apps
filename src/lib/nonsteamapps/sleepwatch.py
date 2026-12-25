@@ -93,8 +93,7 @@ def target(pid: int, app_id: str, launcher: List[str], flatpak: str = "flatpak",
 
 def _lock(connection: appmenu.Connection, client: str) -> int:
     """A logind delay lock for sleep and shutdown, as the file descriptor that holds it."""
-    body = appmenu.Writer().string("sleep:shutdown").string("NonSteamApps").string(f"Closes {client} first").string("delay").data
-    reply = connection.call(LOGIN, LOGIN_PATH, MANAGER, "Inhibit", "ssss", bytes(body))
+    reply = connection.call(LOGIN, LOGIN_PATH, MANAGER, "Inhibit", "ssss", "sleep:shutdown", "NonSteamApps", f"Closes {client} first", "delay")
     fds = connection.take_fds()
     index = appmenu.uint32(reply)
     if index >= len(fds):
@@ -136,20 +135,19 @@ def close(app: int, quitting: Optional[int], client: str, grace: float = GRACE, 
 
 
 def follow(app: int, pid: int, app_id: str, client: str, launcher: List[str], environ: Mapping[str, str] = os.environ,
-           grace: float = GRACE, flatpak: str = "flatpak", log: Callable[[str], None] = print, proc: Path = PROC) -> bool:
+           grace: float = GRACE, flatpak: str = "flatpak", log: Callable[[str], None] = print) -> bool:
     """While ``pid`` runs, hold the lock and close the app when logind announces sleep or shutdown; return whether it did.
 
     ``app_id`` is the app's Flatpak, or empty for one that is not.
     """
     try:
         connection = appmenu.Connection(appmenu.system_bus(environ), unix_fds=True)
-    except OSError as exc:
+    except (OSError, *appmenu.UNREADABLE) as exc:
         log(f"  cannot close {client} before sleep: {exc}")
         return False
     lock = -1
     try:
-        connection.bus("Hello")
-        connection.bus("AddMatch", "s", bytes(appmenu.Writer().string(MATCH).data))
+        connection.bus("AddMatch", "s", MATCH)
         lock = _lock(connection, client)
         connection.socket.settimeout(None)
         while not ended(app):
@@ -159,9 +157,9 @@ def follow(app: int, pid: int, app_id: str, client: str, launcher: List[str], en
                 about = announcement(message)
                 if about:
                     log(f"  closing {client}: the {device.current().name} {about}")
-                    return close(app, target(pid, app_id, launcher, flatpak, proc), client, grace, log)
+                    return close(app, target(pid, app_id, launcher, flatpak), client, grace, log)
         return False
-    except (OSError, EOFError) as exc:
+    except OSError as exc:
         log(f"  cannot close {client} before sleep: {exc}")
         return False
     finally:

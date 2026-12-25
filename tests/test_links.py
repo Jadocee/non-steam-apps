@@ -22,7 +22,8 @@ class LinkKindTests(unittest.TestCase):
         self.assertEqual(links.kind("io.element.desktop:/vector/webapp/?no_universal_links=true#code=1", SCHEMES), "callback")
         self.assertEqual(links.kind("Element://vector/webapp/?element-desktop-ssoid=x", SCHEMES), "callback")
         for url in ("", "https:", "https:/x", "file:///etc/passwd", "mailto:a@b", "bitwarden://sso-callback", "/home/deck/a.pdf",
-                    "https://example.org/\nhttps://evil.example/", "https://example.org/\x7f", "https://example.org/" + "a" * links.MAX_URL):
+                    "https://example.org/\nhttps://evil.example/", "https://example.org/\x7f", "https://example.org/" + "a" * links.MAX_URL,
+                    "https://[broken", "https://?q"):
             with self.subTest(url=url[:40]):
                 self.assertIsNone(links.kind(url, SCHEMES))
 
