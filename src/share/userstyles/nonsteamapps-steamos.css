@@ -9,7 +9,8 @@
  * on a live stream included, so that blue ends at the playhead. A chapter already played is one before the
  * chapter that holds a part, the playhead's, whatever YouTube names it. YouTube fills such a chapter itself,
  * red while seeking, so it is painted blue rather than tinted, which keeps the colours of the segments
- * VacuumTube's SponsorBlock draws over it.
+ * VacuumTube's SponsorBlock draws over it. The ring's rule also names an id that nothing has, which makes it
+ * outrank YouTube's own colour for the ring, marked !important too.
  *
  * It changes colours only, and finds YouTube's parts by element names, the zylon-focus class YouTube gives
  * what is highlighted, named idomkey attributes, the order of a bar's parts and the page types on <body>,
@@ -33,7 +34,7 @@ body:not(.WEB_PAGE_TYPE_WATCH):not(.WEB_PAGE_TYPE_SHORTS) {
     background-image: linear-gradient(var(--nonsteamapps-background-top), var(--nonsteamapps-background)) !important;
 }
 
-ytlr-tile-renderer.zylon-focus ytlr-tile-header-renderer::after {
+:is(#nonsteamapps, ytlr-tile-renderer.zylon-focus) ytlr-tile-header-renderer::after {
     border-color: var(--nonsteamapps-focus) !important;
 }
 

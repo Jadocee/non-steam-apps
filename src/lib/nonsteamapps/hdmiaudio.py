@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, FrozenSet, Iterable, List, Optional, Sequence, Tuple
 
-from .fsutil import atomic_write_json
+from .fsutil import atomic_write_json, read_json
 
 ASOUND = Path("/proc/asound")
 RECORD = "sound-formats.json"
@@ -214,13 +214,7 @@ def plan(capabilities: Optional[Capabilities], sink: Optional[Sink]) -> Plan:
 
 
 def _record(path: Path) -> Dict[str, List[str]]:
-    try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    if not isinstance(data, dict):
-        return {}
-    return {name: [str(item) for item in formats] for name, formats in data.items() if isinstance(formats, list)}
+    return {name: [str(item) for item in formats] for name, formats in read_json(path).items() if isinstance(formats, list)}
 
 
 def allow(sink: Sink, formats: Iterable[str], record: Path, run: Optional[Run] = None) -> FrozenSet[str]:

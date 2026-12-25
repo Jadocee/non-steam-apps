@@ -4,10 +4,10 @@ SteamOS reads the remote with Valve's ``cecd``, which presses a key of its virtu
 ``<User Control Pressed>`` from the TV and lets it go on ``<User Control Released>``. It waits for that release
 however long it takes, where the kernel's own CEC input lets a key go 550 milliseconds after its last press.
 TVs send the commands of their own menus, such as Home's "device root menu", and then show that menu without
-sending the release, so the key stays down and repeats for whatever reads the keyboard. NonSteamApps gives
-``cecd`` its own key mappings without those menus, in ``cecd/config.d`` under ``$XDG_CONFIG_HOME``, where
-SteamOS Manager keeps its settings for ``cecd`` too, and asks the running ``cecd`` to read them again. A record of
-what was written lets a file the user has since changed or removed stay as they left it, until the next install.
+sending the release, so the key stays down. NonSteamApps gives ``cecd`` its own key mappings without those menus,
+in ``cecd/config.d`` under ``$XDG_CONFIG_HOME``, where SteamOS Manager keeps its settings for ``cecd`` too, and asks
+the running ``cecd`` to read them again. A record of what was written lets a file the user has since changed or
+removed stay as they left it, until the next install.
 
 SteamOS before SteamOS Manager 26.2, older than any SteamOS NonSteamApps supports, started KDE's Plasma Remote
 Controllers instead, and NonSteamApps up to 2.52.0 turned off its controller backends (``EnableJoystick`` and
@@ -17,13 +17,11 @@ Controllers instead, and NonSteamApps up to 2.52.0 turned off its controller bac
 from __future__ import annotations
 
 import hashlib
-import json
-import shutil
-import subprocess
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
-from .fsutil import atomic_write_bytes, atomic_write_json
+from . import systemd
+from .fsutil import atomic_write_bytes, atomic_write_json, read_json
 
 FILE = "plasma-remotecontrollersrc"
 GROUP = "General"
@@ -70,11 +68,7 @@ def _digest(text: str) -> str:
 
 
 def _recorded(record: Path) -> Optional[str]:
-    try:
-        kept = json.loads(Path(record).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return kept.get("sha256") if isinstance(kept, dict) and isinstance(kept.get("sha256"), str) else None
+    return read_json(record).get("sha256")
 
 
 def leave_out_tv_menus(config_home: Path, record: Path, force: bool) -> bool:
@@ -122,7 +116,7 @@ def restore_cecd(config_home: Path, record: Path) -> bool:
 
 def reload_cecd() -> bool:
     """Have a running ``cecd`` read its configuration again, as SteamOS Manager does; return whether ``systemctl`` succeeded."""
-    return _systemctl("try-reload-or-restart", CECD_UNIT)
+    return systemd.succeeds("try-reload-or-restart", CECD_UNIT)
 
 
 def restore(settings: Path, record: Path) -> bool:
@@ -147,16 +141,6 @@ def restore(settings: Path, record: Path) -> bool:
     return changed
 
 
-def _systemctl(action: str, unit: str) -> bool:
-    if not shutil.which("systemctl"):
-        return False
-    try:
-        return subprocess.run(["systemctl", "--user", action, unit], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL, check=False).returncode == 0
-    except OSError:
-        return False
-
-
 def _put_back(lines: List[str], key: str, value: Optional[str]) -> bool:
     """Set ``key`` in ``[General]`` back to ``value``, or remove it for ``None``, where it still reads ``false``."""
     group = None
@@ -176,10 +160,4 @@ def _put_back(lines: List[str], key: str, value: Optional[str]) -> bool:
 
 
 def _load(record: Path) -> Dict[str, Optional[str]]:
-    try:
-        kept = json.loads(Path(record).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    if not isinstance(kept, dict):
-        return {}
-    return {str(key): (value if isinstance(value, str) else None) for key, value in kept.items() if key in BACKENDS}
+    return {key: (value if isinstance(value, str) else None) for key, value in read_json(record).items() if key in BACKENDS}

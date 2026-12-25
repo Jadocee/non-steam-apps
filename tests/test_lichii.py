@@ -8,8 +8,8 @@ from pathlib import Path
 from unittest import mock
 
 import _fakes
-import _paths  # noqa: F401
-from nonsteamapps import builds, lichii
+import _paths
+from nonsteamapps import builds, device, lichii
 
 TAG = _fakes.LICHII_TAG
 
@@ -24,22 +24,36 @@ class ReleaseTests(unittest.TestCase):
         windows_only = {"tag_name": "build-90", "prerelease": True, "assets": [{"name": "lichii-windows-x86_64-pgo.zip"}]}
         releases = [{"draft": True, "tag_name": "build-91"}, {"tag_name": "nx2-20261031", "prerelease": True}, windows_only,
                     _fakes.lichii_release(self.appimage), _fakes.lichii_release(self.appimage, "build-82")]
-        build = lichii.newest_build(releases)
+        build = lichii.Runtime(Path()).newest(releases)
         self.assertEqual((build.tag, build.size, build.published), (TAG, self.appimage.stat().st_size, "2026-11-05T08:00:00Z"))
         self.assertEqual(build.url, f"https://github.com/zortos293/Lichii/releases/download/{TAG}/lichii-linux-x86_64-pgo.AppImage")
-        self.assertEqual((lichii.describe(TAG), lichii.describe("local-0123456789ab")), ("build 83", "local build 0123456789ab"))
+        self.assertEqual((lichii.Runtime(Path()).describe(TAG), lichii.Runtime(Path()).describe("local-0123456789ab")), ("build 83", "local build 0123456789ab"))
+
+    def test_each_processor_gets_its_own_appimage(self):
+        name, runtime = "lichii-linux-aarch64.AppImage", lichii.Runtime(Path())
+        release = _fakes.lichii_release(self.appimage)
+        with _paths.on_device("steam-frame"):
+            with self.assertRaisesRegex(builds.BuildError, "has a build"):
+                runtime.newest([release])
+            release["assets"].append({**release["assets"][1], "name": name})
+            release["assets"][-1]["browser_download_url"] = f"https://github.com/zortos293/Lichii/releases/download/{TAG}/{name}"
+            self.assertTrue(runtime.newest([release]).url.endswith(f"/{TAG}/{name}"))
+        self.assertTrue(runtime.newest([release]).url.endswith("/lichii-linux-x86_64-pgo.AppImage"))
+        with mock.patch("nonsteamapps.device.current", return_value=device.Device("", "riscv64")), \
+                self.assertRaisesRegex(builds.BuildError, "no build for this PC's riscv64 processor"):
+            runtime.newest([release])
 
     def test_a_build_without_githubs_checksum_or_from_elsewhere_is_refused(self):
         release = _fakes.lichii_release(self.appimage)
         release["assets"][1]["digest"] = None
-        with self.assertRaisesRegex(lichii.LichiiError, "no SHA-256"):
-            lichii.newest_build([release])
+        with self.assertRaisesRegex(builds.BuildError, "no SHA-256"):
+            lichii.Runtime(Path()).newest([release])
         release = _fakes.lichii_release(self.appimage)
         release["assets"][1]["browser_download_url"] = "https://example.org/lichii.AppImage"
-        with self.assertRaisesRegex(lichii.LichiiError, "not among"):
-            lichii.newest_build([release])
-        with self.assertRaisesRegex(lichii.LichiiError, "has lichii-linux-x86_64-pgo.AppImage"):
-            lichii.newest_build([])
+        with self.assertRaisesRegex(builds.BuildError, "not among"):
+            lichii.Runtime(Path()).newest([release])
+        with self.assertRaisesRegex(builds.BuildError, "has a build"):
+            lichii.Runtime(Path()).newest([])
 
     def test_only_a_file_carrying_the_appimage_mark_counts_as_one(self):
         self.assertTrue(lichii.is_appimage(self.appimage))
@@ -63,7 +77,6 @@ class RuntimeTests(unittest.TestCase):
         patches = [
             mock.patch("nonsteamapps.builds.net.fetch_text", side_effect=lambda url, accept="": json.dumps(self.releases)),
             mock.patch("nonsteamapps.builds.net.download", side_effect=self.download),
-            mock.patch("nonsteamapps.builds.platform.machine", return_value="x86_64"),
         ]
         for patch in patches:
             patch.start()
@@ -90,13 +103,13 @@ class RuntimeTests(unittest.TestCase):
 
     def test_a_download_that_does_not_match_githubs_checksum_or_is_no_appimage_is_not_installed(self):
         self.releases = [_fakes.lichii_release(self.appimages[TAG], digest="sha256:" + "f" * 64)]
-        with self.assertRaisesRegex(lichii.LichiiError, "does not match"):
+        with self.assertRaisesRegex(builds.BuildError, "failed its check: the download does not have"):
             self.runtime.install()
         page = self.dir / "page.html"
         page.write_text("<html>")
         self.appimages[TAG] = page
         self.releases = [_fakes.lichii_release(page)]
-        with self.assertRaisesRegex(lichii.LichiiError, "is not an AppImage"):
+        with self.assertRaisesRegex(builds.BuildError, "is not an AppImage"):
             self.runtime.install()
         self.assertIsNone(self.runtime.current())
         self.assertEqual(self.runtime.versions(), [])
@@ -117,14 +130,14 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(self.runtime.install(self.appimages[TAG]), TAG)
         self.assertEqual(self.downloads, [])
         self.assertTrue(self.appimages[TAG].is_file())
-        with self.assertRaisesRegex(lichii.LichiiError, "is not the lichii-linux-x86_64-pgo.AppImage of any"):
+        with self.assertRaisesRegex(builds.BuildError, "is not the lichii-linux-x86_64-pgo.AppImage of any"):
             self.runtime.install(self.appimages["build-9"])
         offline = lichii.Runtime(self.dir / "offline")
         tag = offline.install(self.appimages["build-9"], verify=False)
         self.assertEqual(tag, "local-" + builds.sha256(self.appimages["build-9"])[:12])
         self.assertEqual(offline.current(), tag)
-        self.assertIsNone(offline.icon_url())
-        self.assertEqual(self.runtime.icon_url(), f"https://raw.githubusercontent.com/zortos293/Lichii/{TAG}/dist/branding/lichii_icon.png")
+        self.assertEqual(offline.urls(), {})
+        self.assertEqual(self.runtime.urls()["icon"], f"https://raw.githubusercontent.com/zortos293/Lichii/{TAG}/dist/branding/lichii_icon.png")
 
 
 if __name__ == "__main__":

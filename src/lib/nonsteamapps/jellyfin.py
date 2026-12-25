@@ -21,7 +21,7 @@ import json
 from pathlib import Path
 from typing import Dict, List, Sequence, Tuple
 
-from .fsutil import atomic_write_bytes, atomic_write_json
+from .fsutil import atomic_write_json, read_json
 from .hdmiaudio import Plan
 
 SETTINGS = "jellyfin-desktop.conf"
@@ -78,9 +78,7 @@ def apply(folder: Path, values: Sequence[Value], force: bool = False) -> List[st
         data = {"version": VERSION, "sections": {}}
     if not isinstance(data, dict) or not isinstance(data.setdefault("sections", {}), dict):
         return []
-    record = _load(record_path)
-    written: Dict[str, object] = dict(record.get("settings", {})) if isinstance(record, dict) and isinstance(record.get("settings"), dict) else {}
-    before = dict(written)
+    written: Dict[str, object] = dict(read_json(record_path).get("settings") or {})
     changed = []
     for section, key, value, default in values:
         name = f"{section}.{key}"
@@ -99,7 +97,7 @@ def apply(folder: Path, values: Sequence[Value], force: bool = False) -> List[st
         changed.append(name)
     if changed:
         atomic_write_json(path, data)
-    if written != before:
+    if written:
         atomic_write_json(record_path, {"settings": written})
     return changed
 
@@ -111,12 +109,4 @@ def key_map() -> Dict[str, object]:
 
 def place_key_map(folder: Path) -> bool:
     """Write :func:`key_map` into the profile at ``folder``; return whether it changed."""
-    path = Path(folder) / KEY_MAP
-    content = (json.dumps(key_map(), indent=2) + "\n").encode("utf-8")
-    try:
-        if path.read_bytes() == content:
-            return False
-    except OSError:
-        pass
-    atomic_write_bytes(path, content)
-    return True
+    return atomic_write_json(Path(folder) / KEY_MAP, key_map())

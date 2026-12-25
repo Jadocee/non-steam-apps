@@ -1,5 +1,4 @@
 import ctypes
-import os
 import shutil
 import subprocess
 import time
@@ -20,8 +19,15 @@ class MatchingTests(unittest.TestCase):
             (3, "nonsteamapps-helium", "x", False, 0),
             (4, "element", "Element", True, 0),
         ]
-        self.assertEqual(x11.matching(windows, "nonsteamapps-helium", set()), [1, 2])
-        self.assertEqual(x11.matching(windows, "nonsteamapps-helium", {1}), [2])
+        self.assertEqual(x11.matching(windows, ("nonsteamapps-helium",), set()), [1, 2])
+        self.assertEqual(x11.matching(windows, ("nonsteamapps-helium",), {1}), [2])
+
+    def test_an_apps_windows_are_found_under_either_name_whatever_its_case(self):
+        names = ("element", "im.riot.Riot")
+        for name, kind in (("im.riot.riot", "im.riot.Riot"), ("element", "Element"), ("x", "ELEMENT")):
+            with self.subTest(kind):
+                self.assertEqual(x11.matching([(4, name, kind, True, 0)], names, set()), [4])
+        self.assertEqual(x11.matching([(4, "zenity", "Zenity", True, 0), (5, "", "", True, 0)], names, set()), [])
 
     def test_dialogs_keep_their_size_but_a_main_window_transient_for_a_hidden_leader_does_not(self):
         windows = [
@@ -30,7 +36,7 @@ class MatchingTests(unittest.TestCase):
             (12, "nonsteamapps-kytyps5", "Kyty_launcher", True, 11),
             (13, "nonsteamapps-kytyps5", "nonsteamapps-kytyps5", True, 0),
         ]
-        self.assertEqual(x11.matching(windows, "nonsteamapps-kytyps5", set()), [11, 13])
+        self.assertEqual(x11.matching(windows, ("nonsteamapps-kytyps5",), set()), [11, 13])
 
     def test_a_window_the_window_manager_records_leaving_full_screen_is_asked_again_once(self):
         windows = [(1, "vlc", "vlc", True, 0), (2, "vlc", "vlc", True, 0), (3, "vlc", "vlc", False, 0), (4, "vlc", "vlc", True, 0)]
@@ -43,21 +49,13 @@ class MatchingTests(unittest.TestCase):
         self.assertEqual(x11.left_fullscreen(windows, done, seen, recorded.get), [])
         self.assertEqual(seen, set())
 
-    def test_a_process_runs_until_it_has_exited(self):
-        self.assertTrue(x11.running(os.getpid()))
-        child = subprocess.Popen(["true"])
-        while x11.running(child.pid):
-            time.sleep(0.01)
-        child.wait()
-        self.assertFalse(x11.running(child.pid))
-
     @unittest.skipUnless(ctypes.sizeof(ctypes.c_void_p) == 8, "Xlib's 64-bit layout")
     def test_structures_match_xlibs_layout(self):
         self.assertEqual((ctypes.sizeof(x11.Attributes), ctypes.sizeof(x11.Event), ctypes.sizeof(x11.ClientMessage)), (136, 192, 96))
         self.assertEqual((ctypes.sizeof(x11.SelectionRequest), ctypes.sizeof(x11.SelectionNotify), ctypes.sizeof(x11.SelectionClear)), (80, 72, 56))
 
     def test_without_libx11_or_a_display_nothing_happens(self):
-        self.assertEqual(x11.keep_fullscreen("nonsteamapps-helium", lambda: True, display=":424242"), 0)
+        self.assertEqual(x11.keep_fullscreen(("nonsteamapps-helium",), lambda: True, display=":424242"), 0)
         with self.assertRaises(OSError):
             x11.Selection("text", ":424242")
 
@@ -199,9 +197,20 @@ class XServerTests(unittest.TestCase):
         self.make_window("element", "Element")
         self.make_window("nonsteamapps-helium", "Nonsteamapps-helium", transient_for=browser)
         passes = iter(range(6))
-        self.assertEqual(x11.keep_fullscreen("nonsteamapps-helium", lambda: next(passes, None) is not None, 0.02, self.name), 1)
+        self.assertEqual(x11.keep_fullscreen(("nonsteamapps-helium",), lambda: next(passes, None) is not None, 0.02, self.name), 1)
         state, fullscreen = self.atoms()
         self.assertEqual(self.requests(), [(browser, state, 32, [x11.ADD, fullscreen, 0, x11.FROM_APPLICATION])])
+
+    def test_what_shows_instead_is_reported_once_when_no_window_has_the_apps_name(self):
+        self.make_window("zenity", "Zenity")
+        reports = []
+        passes = iter(range(8))
+        self.assertEqual(x11.keep_fullscreen(("element",), lambda: next(passes, None) is not None, 0.02, self.name, reports.append, 0.05), 0)
+        self.assertEqual(reports, [["Zenity"]])
+        self.make_window("im.riot.riot", "im.riot.Riot")
+        passes = iter(range(8))
+        self.assertEqual(x11.keep_fullscreen(("im.riot.Riot",), lambda: next(passes, None) is not None, 0.02, self.name, reports.append, 0.05), 1)
+        self.assertEqual(len(reports), 1)
 
     def test_a_window_is_asked_again_when_the_window_manager_records_that_it_left_full_screen(self):
         LIB.XChangeProperty.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_int, ctypes.c_int,
@@ -221,7 +230,7 @@ class XServerTests(unittest.TestCase):
             return step < 4
 
         steps = iter(range(10))
-        self.assertEqual(x11.keep_fullscreen("vlc", lambda: window_manager(next(steps)), 0.02, self.name), 1)
+        self.assertEqual(x11.keep_fullscreen(("vlc",), lambda: window_manager(next(steps)), 0.02, self.name), 1)
         request = (player, state, 32, [x11.ADD, fullscreen, 0, x11.FROM_APPLICATION])
         self.assertEqual(self.requests(), [request, request])
 

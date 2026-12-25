@@ -4,7 +4,8 @@ Lichii publishes no Flatpak and signs nothing: its changes publish GitHub releas
 builds include self-contained AppImages, and it marks the newest Latest. NonSteamApps installs that release, or else
 the newest that has an AppImage, after checking the download's size and SHA-256 against what GitHub's API records for the file (see
 :mod:`builds`), keeps the build before it for :meth:`Runtime.rollback`, and runs the AppImage as it is. Of the two
-x86-64 AppImages it takes the one built with profile-guided optimisation, as Lichii's release notes recommend.
+x86-64 AppImages it takes the one built with profile-guided optimisation, as Lichii's release notes recommend; there is
+one for ARM64.
 Lichii's project also publishes its icon and artwork for Steam's library (``dist/branding``), which NonSteamApps
 takes, at the release installed, for the app's Steam artwork (see :mod:`artwork`).
 
@@ -16,66 +17,26 @@ installed outside Flatpak, which it would otherwise share.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import shutil
 from pathlib import Path
-from typing import Sequence, Tuple
+from typing import Tuple
 
-from . import builds
-from .builds import Build
+from . import builds, device
+from .builds import Build, BuildError
 
-REPO = "zortos293/Lichii"
-ASSET = "lichii-linux-x86_64-pgo.AppImage"
+ASSETS = {device.X86_64: "lichii-linux-x86_64-pgo.AppImage", device.ARM64: "lichii-linux-aarch64.AppImage"}
 PROGRAM = "lichii.AppImage"
-ICON = "dist/branding/lichii_icon.png"
-LIBRARY = (
-    ("capsule", "dist/branding/lichii_vertical_grid.png"),
-    ("wide", "dist/branding/lichii_square_grid.png"),
-    ("logo", "dist/branding/lichii_logo.png"),
-)
 _TAG = re.compile(r"(?:build-([1-9][0-9]*)|local-([0-9a-f]{12}))\Z")
 _APPIMAGE = (b"\x7fELF", b"AI\x02")
-
-
-class LichiiError(RuntimeError):
-    """Lichii could not be found, downloaded, checked or installed."""
-
-
-def valid_tag(text: str) -> bool:
-    return bool(_TAG.match(text or ""))
 
 
 def build_number(tag: str) -> int:
     """The build number in a ``build-<n>`` tag, or 0 for another tag."""
     match = _TAG.match(tag or "")
     return int(match.group(1)) if match and match.group(1) else 0
-
-
-def describe(tag: str) -> str:
-    """A build's tag as people read it: its build number, or the start of the SHA-256 of a build installed from a file unchecked."""
-    match = _TAG.match(tag or "")
-    if not match:
-        return tag
-    return f"build {match.group(1)}" if match.group(1) else f"local build {match.group(2)}"
-
-
-def newest_build(releases: Sequence[object], repo: str = REPO) -> Build:
-    """The newest of ``releases`` (GitHub's list, newest first) with Lichii's x86-64 AppImage, which must carry a SHA-256.
-
-    Prereleases count, as Lichii published its builds as prereleases until it began to mark its newest build Latest,
-    which :meth:`builds.Builds.latest` prefers; drafts and tags other than ``build-<n>`` do not.
-    """
-    for release in releases:
-        if not isinstance(release, dict) or release.get("draft"):
-            continue
-        tag = str(release.get("tag_name") or "")
-        if not tag.startswith("build-") or not valid_tag(tag):
-            continue
-        build = builds.checked_asset(release, ASSET, repo, LichiiError)
-        if build is not None:
-            return build
-    raise LichiiError(f"none of {repo}'s recent releases has {ASSET}")
 
 
 def is_appimage(path: Path) -> bool:
@@ -92,14 +53,15 @@ class Runtime(builds.Builds):
     """Lichii builds installed under ``root``, each an AppImage in a folder named after its release's tag."""
 
     label = "Lichii"
-    error = LichiiError
-    programs = (PROGRAM,)
-    running = (PROGRAM,)
-    icon = ICON
-    library = LIBRARY
-
-    def __init__(self, root: Path, repo: str = REPO) -> None:
-        super().__init__(root, repo)
+    repo = "zortos293/Lichii"
+    programs = running = (PROGRAM,)
+    prereleases = True
+    icon = "dist/branding/lichii_icon.png"
+    library = (
+        ("capsule", "dist/branding/lichii_vertical_grid.png"),
+        ("wide", "dist/branding/lichii_square_grid.png"),
+        ("logo", "dist/branding/lichii_logo.png"),
+    )
 
     @property
     def program(self) -> Path:
@@ -107,46 +69,40 @@ class Runtime(builds.Builds):
         return self.root / "current" / PROGRAM
 
     def valid(self, tag: str) -> bool:
-        return valid_tag(tag)
+        return bool(_TAG.match(tag))
 
     def released(self, tag: str) -> bool:
-        match = _TAG.match(tag or "")
-        return bool(match and match.group(1))
+        return build_number(tag) > 0
 
     def describe(self, tag: str) -> str:
-        return describe(tag)
+        """A build's tag as people read it: its build number, or the start of the SHA-256 of a build installed from a file unchecked."""
+        match = _TAG.match(tag)
+        if not match:
+            return tag
+        return f"build {match[1]}" if match[1] else f"local build {match[2]}"
 
     def order(self, tag: str) -> Tuple:
-        match = _TAG.match(tag)
-        return (int(match.group(1) or 0), tag)
-
-    def newest(self, releases: Sequence[object]) -> Build:
-        return newest_build(releases, self.repo)
+        return (build_number(tag), tag)
 
     def asset(self, tag: str) -> str:
-        return ASSET
+        here = device.current()
+        if here.processor not in ASSETS:
+            raise BuildError(f"Lichii has no build for this {here.name}'s {here.processor_name} processor")
+        return ASSETS[here.processor]
 
     def archive_build(self, archive: Path, verify: bool) -> Build:
         """The release whose AppImage ``archive`` is, found by its SHA-256 among the recent ones; unchecked, a build named after it."""
-        if not is_appimage(archive):
-            raise LichiiError(f"{archive.name} is not an AppImage")
         digest = builds.sha256(archive)
         if not verify:
-            return Build(f"local-{digest[:12]}", "", archive.stat().st_size, "")
+            return Build(f"local-{digest[:12]}")
         for release in self.releases():
-            if not isinstance(release, dict) or not valid_tag(str(release.get("tag_name") or "")):
-                continue
-            try:
-                build = newest_build([release], self.repo)
-            except LichiiError:
-                continue
-            if build.sha256 == digest:
-                return build
-        raise LichiiError(f"{archive.name} is not the {ASSET} of any of Lichii's recent releases, so it was not installed")
+            with contextlib.suppress(BuildError):
+                build = self.newest([release])
+                if build.sha256 == digest:
+                    return build
+        raise BuildError(f"{archive.name} is not the {self.asset('')} of any of Lichii's recent releases, so it was not installed")
 
     def place(self, archive: Path, folder: Path) -> None:
         if not is_appimage(archive):
-            raise LichiiError(f"{Path(archive).name} is not an AppImage")
-        target = Path(folder) / PROGRAM
-        shutil.copyfile(archive, target)
-        os.chmod(target, 0o755)
+            raise BuildError(f"{archive.name} is not an AppImage")
+        os.chmod(shutil.copyfile(archive, folder / PROGRAM), 0o755)

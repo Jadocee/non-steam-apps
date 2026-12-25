@@ -47,24 +47,26 @@ class SelfUpdateTests(unittest.TestCase):
         (clone / "install.sh").unlink()
         self.assertEqual(selfupdate.source(self.paths), selfupdate.DEFAULT_SOURCE)
 
-    def test_an_archive_recorded_under_the_repositorys_former_name_comes_from_its_new_one(self):
-        self.assertEqual(selfupdate.DEFAULT_SOURCE, "https://github.com/Jadocee/NonSteamApps/archive/main.tar.gz")
-        selfupdate.remember(self.paths, {selfupdate.SOURCE_VARIABLE: "https://github.com/jadocee/steamos-yt/archive/main.tar.gz"})
-        self.assertEqual(selfupdate.source(self.paths), selfupdate.DEFAULT_SOURCE)
+    def test_an_archive_recorded_under_a_former_name_of_the_repository_comes_from_its_new_one(self):
+        self.assertEqual(selfupdate.DEFAULT_SOURCE, "https://github.com/Jadocee/non-steam-apps/archive/main.tar.gz")
+        for former in ("Jadocee/NonSteamApps", "jadocee/steamos-yt"):
+            with self.subTest(former=former):
+                selfupdate.remember(self.paths, {selfupdate.SOURCE_VARIABLE: f"https://github.com/{former}/archive/main.tar.gz"})
+                self.assertEqual(selfupdate.source(self.paths), selfupdate.DEFAULT_SOURCE)
         selfupdate.remember(self.paths, {selfupdate.SOURCE_VARIABLE: "https://github.com/jadocee/steamos-yt/archive/test.tar.gz"})
         self.assertEqual(selfupdate.source(self.paths), "https://github.com/jadocee/steamos-yt/archive/test.tar.gz")
 
     def test_an_archive_is_unpacked_without_githubs_top_folder_and_a_local_copy_is_used_as_it_is(self):
         archive = self.archive({
-            "NonSteamApps-main/install.sh": b"#!/bin/bash\n",
-            "NonSteamApps-main/src/lib/nonsteamapps/__init__.py": b'__version__ = "9.9.9"\n',
+            "non-steam-apps-main/install.sh": b"#!/bin/bash\n",
+            "non-steam-apps-main/src/lib/nonsteamapps/__init__.py": b'__version__ = "9.9.9"\n',
         })
         tree = selfupdate.fetch(archive.as_uri(), self.work)
         self.assertEqual((tree / "src/lib/nonsteamapps/__init__.py").read_text(), '__version__ = "9.9.9"\n')
         self.assertEqual(selfupdate.fetch(str(self.dir / "clone"), self.work), self.dir / "clone")
 
     def test_a_download_shows_its_progress_on_the_bar(self):
-        archive = self.archive({"NonSteamApps-main/install.sh": b"#!/bin/bash\n", "NonSteamApps-main/assets/artwork.png": os.urandom(3 << 19)})
+        archive = self.archive({"non-steam-apps-main/install.sh": b"#!/bin/bash\n", "non-steam-apps-main/assets/artwork.png": os.urandom(3 << 19)})
         size = archive.stat().st_size / (1 << 20)
         terminal = _fakes.Terminal()
         with mock.patch.dict(os.environ, {"TERM": "xterm"}), mock.patch.object(ui, "_COLOUR", False), contextlib.redirect_stderr(terminal), \
@@ -100,7 +102,7 @@ class SelfUpdateTests(unittest.TestCase):
         (tree / "install.sh").write_text("echo starting >&2\necho 'error: python3 is required' >&2\nexit 1\n")
         with self.assertRaises(selfupdate.UpdateError) as raised:
             selfupdate.copy(tree, self.dir / "program", {"PATH": os.environ["PATH"]})
-        self.assertEqual(str(raised.exception), "error: python3 is required")
+        self.assertEqual(str(raised.exception), "python3 is required")
 
 
 if __name__ == "__main__":

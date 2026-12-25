@@ -4,7 +4,7 @@ from pathlib import Path
 
 import _fakes
 import _paths  # noqa: F401
-from nonsteamapps import apps, controllers, layouts, vdf
+from nonsteamapps import apps, layouts, vdf
 
 
 def find(pairs, key):
@@ -92,19 +92,15 @@ class FilesLayoutTests(unittest.TestCase):
         self.assertEqual(bindings(found["right_trigger"], "edge"), ["mouse_button LEFT"])
 
     def test_install_writes_a_layout_for_each_controller_and_remove_deletes_only_those(self):
-        written = layouts.install(self.root, layouts.FILES)
-        self.assertEqual(written, ["controller_neptune_nonsteamapps_files.vdf", "controller_xboxone_nonsteamapps_files.vdf"])
-        self.assertEqual(
-            controllers.find_templates(self.root, layouts.FILES.title),
-            {"controller_neptune": written[0], "controller_xboxone": written[1]},
-        )
+        written = ["controller_neptune_nonsteamapps_files.vdf", "controller_xboxone_nonsteamapps_files.vdf"]
+        files = {layouts.FILES.title: {"controller_neptune": written[0], "controller_xboxone": written[1]}}
+        self.assertEqual(layouts.install(self.root, [layouts.FILES]), (files, [layouts.FILES.title]))
         stamp = (self.folder / written[0]).stat().st_mtime_ns
-        self.assertEqual(layouts.install(self.root, layouts.FILES), [])
+        self.assertEqual(layouts.install(self.root, [layouts.FILES]), (files, []))
         self.assertEqual((self.folder / written[0]).stat().st_mtime_ns, stamp)
         (self.folder / written[1]).unlink()
-        self.assertEqual(layouts.install(self.root, layouts.FILES), written[1:])
-        minecraft = layouts.install(self.root, layouts.MINECRAFT)
-        self.assertEqual(minecraft, ["controller_neptune_nonsteamapps_minecraft.vdf", "controller_xboxone_nonsteamapps_minecraft.vdf"])
+        self.assertEqual(layouts.install(self.root, [layouts.FILES, layouts.MINECRAFT])[1], [layouts.FILES.title, layouts.MINECRAFT.title])
+        self.assertTrue((self.folder / written[1]).is_file())
         self.assertEqual(layouts.remove(self.root, layouts.FILES), written)
         self.assertEqual(sorted(path.name for path in self.folder.iterdir()), [
             "controller_mobile_touch_gamepad_joystick.vdf",
@@ -119,8 +115,8 @@ class FilesLayoutTests(unittest.TestCase):
 
     def test_without_valves_base_layout_nothing_is_written(self):
         (self.folder / layouts.FILES.base).unlink()
-        self.assertEqual(layouts.install(self.root, layouts.FILES), [])
-        self.assertEqual(layouts.install(self.root / "elsewhere", layouts.MINECRAFT), [])
+        self.assertEqual(layouts.install(self.root, [layouts.FILES]), ({layouts.FILES.title: {}}, []))
+        self.assertEqual(layouts.install(self.root / "elsewhere", [layouts.MINECRAFT]), ({layouts.MINECRAFT.title: {}}, []))
 
     def test_tools_select_with_a_confirm_with_y_and_step_between_controls_with_the_dpad(self):
         layout = layouts.build(layouts.TOOLS, self.read(layouts.TOOLS.base), self.read("controller_neptune_gamepad_joystick.vdf"))
@@ -277,19 +273,19 @@ class FilesLayoutTests(unittest.TestCase):
                 self.assertEqual(bindings(found["joystick"], "dpad_north"), ["mouse_wheel SCROLL_UP, ⏫"])
 
     def test_bottles_is_the_emulator_layout_under_a_name_of_its_own(self):
-        shift = self.read(layouts.EMULATOR.shift.template)
+        shift = self.read(layouts.WEB_BROWSER)
         pad = self.read("controller_neptune_gamepad_joystick.vdf")
         built = find(layouts.build(layouts.BOTTLES, self.read(layouts.BOTTLES.base), pad, shift), "controller_mappings")
         emulator = find(layouts.build(layouts.EMULATOR, self.read(layouts.EMULATOR.base), pad, shift), "controller_mappings")
         self.assertEqual((find(built, "title"), find(built, "revision")), ("Bottles (NonSteamApps)", "1"))
         self.assertEqual([pair for pair in built if isinstance(pair[1], list)], [pair for pair in emulator if isinstance(pair[1], list)])
-        self.assertEqual((layouts.BOTTLES.base, layouts.BOTTLES.shift), (layouts.EMULATOR.base, layouts.EMULATOR.shift))
+        self.assertEqual((layouts.BOTTLES.base, layouts.BOTTLES.windows), (layouts.EMULATOR.base, layouts.EMULATOR.windows))
 
     def test_emulators_play_with_a_gamepad_and_the_trackpad_clicks_in_their_menus(self):
         deck = groups(layouts.build(layouts.EMULATOR, self.read(layouts.EMULATOR.base), self.read("controller_neptune_gamepad_joystick.vdf")))
         self.assertEqual(find(deck["right_trackpad"], "mode"), "absolute_mouse")
         self.assertEqual(bindings(deck["right_trackpad"], "click", "Soft_Press"), ["mouse_button LEFT"])
-        self.assertNotIn("JOYSTICK_RIGHT", vdf.dumps_pairs([("group", deck["right_trackpad"])]))
+        self.assertNotIn("JOYSTICK_RIGHT", vdf.dumps_text([("group", deck["right_trackpad"])]))
         self.assertEqual(bindings(deck["button_diamond"], "button_a"), ["xinput_button A"])
         self.assertEqual((bindings(deck["switch"], layouts.MENU), bindings(deck["switch"], layouts.VIEW)), (["xinput_button start"], ["xinput_button select"]))
         xbox = groups(layouts.build(layouts.EMULATOR, self.read(layouts.EMULATOR.base), self.read("controller_xboxone_gamepad_joystick.vdf")))
@@ -297,7 +293,7 @@ class FilesLayoutTests(unittest.TestCase):
         self.assertEqual(bindings(xbox["button_diamond"], "button_y"), ["xinput_button Y"])
 
     def test_holding_view_turns_the_emulator_layout_into_a_pointer_for_launcher_windows(self):
-        shift = self.read(layouts.EMULATOR.shift.template)
+        shift = self.read(layouts.WEB_BROWSER)
         for template in ("controller_neptune_gamepad_joystick.vdf", "controller_xboxone_gamepad_joystick.vdf"):
             with self.subTest(template=template):
                 built = layouts.build(layouts.EMULATOR, self.read(layouts.EMULATOR.base), self.read(template), shift)
@@ -322,8 +318,8 @@ class FilesLayoutTests(unittest.TestCase):
                 self.assertEqual(find(mappings, "revision"), "4")
         alone = layouts.build(layouts.EMULATOR, self.read(layouts.EMULATOR.base), self.read("controller_xboxone_gamepad_joystick.vdf"))
         self.assertFalse(any(binding.endswith("modeshift") for _, binding in find(find(find(alone, "controller_mappings"), "preset"), "group_source_bindings")))
-        (self.folder / layouts.EMULATOR.shift.template).unlink()
-        self.assertEqual(len(layouts.install(self.root, layouts.EMULATOR)), 2)
+        (self.folder / layouts.WEB_BROWSER).unlink()
+        self.assertEqual(len(layouts.install(self.root, [layouts.EMULATOR])[0][layouts.EMULATOR.title]), 2)
 
     def test_youtube_stays_a_gamepad_and_holding_view_reloads_it(self):
         for template in ("controller_neptune_gamepad_joystick.vdf", "controller_xboxone_gamepad_joystick.vdf"):
@@ -379,7 +375,7 @@ class FilesLayoutTests(unittest.TestCase):
         self.assertEqual([name for name, _ in find(xbox["switch"], "inputs") if name.startswith(("button_back", "always_on"))], [])
         self.assertEqual(bindings(xbox["switch"], layouts.VIEW, "Long_Press"), ["key_press ESCAPE, PS button"])
         self.assertEqual(layouts.used_by([apps.by_id("chiaki").controller]), [layouts.REMOTE_PLAY])
-        self.assertEqual(sorted(layouts.install(self.root, layouts.REMOTE_PLAY)),
+        self.assertEqual(sorted(layouts.install(self.root, [layouts.REMOTE_PLAY])[0][layouts.REMOTE_PLAY.title].values()),
                          ["controller_neptune_nonsteamapps_remoteplay.vdf", "controller_xboxone_nonsteamapps_remoteplay.vdf"])
 
     def test_apps_find_the_layouts_they_ask_for(self):

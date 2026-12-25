@@ -4,14 +4,27 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import tempfile
 from pathlib import Path
 
 
-def atomic_write_bytes(path: Path, data: bytes) -> None:
-    """Replace ``path`` with ``data`` without ever leaving a partial file behind."""
+def read_json(path: Path) -> dict:
+    """The JSON object in ``path``, or an empty one where the file is missing or holds anything else."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def atomic_write_bytes(path: Path, data: bytes) -> bool:
+    """Replace ``path`` with ``data`` without ever leaving a partial file behind, unless it holds that already; return whether it changed."""
     path = Path(path)
+    try:
+        if path.read_bytes() == data:
+            return False
+    except OSError:
+        pass
     path.parent.mkdir(parents=True, exist_ok=True)
     mode = path.stat().st_mode & 0o7777 if path.exists() else 0o644
     fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
@@ -28,28 +41,12 @@ def atomic_write_bytes(path: Path, data: bytes) -> None:
         except FileNotFoundError:
             pass
         raise
+    return True
 
 
-def atomic_write_json(path: Path, value, compact: bool = False) -> None:
+def atomic_write_json(path: Path, value, compact: bool = False) -> bool:
     if compact:
         text = json.dumps(value, separators=(",", ":"), ensure_ascii=False)
     else:
         text = json.dumps(value, indent=2, ensure_ascii=False) + "\n"
-    atomic_write_bytes(path, text.encode("utf-8"))
-
-
-def atomic_copy(source: Path, destination: Path) -> None:
-    destination = Path(destination)
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=f".{destination.name}.", suffix=".tmp", dir=str(destination.parent))
-    os.close(fd)
-    try:
-        shutil.copyfile(source, tmp)
-        os.chmod(tmp, 0o644)
-        os.replace(tmp, destination)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except FileNotFoundError:
-            pass
-        raise
+    return atomic_write_bytes(path, text.encode("utf-8"))

@@ -12,8 +12,8 @@ SteamOS sets another.
 SIGTERM goes to the app's own main process (see :func:`target`): bubblewrap, which runs each Flatpak, passes no
 signal on, and neither does the shell of a start script. Chromium and Electron, like most programs, quit gracefully
 on SIGTERM, and VacuumTube saves its settings as it quits. Which apps close is ``CLOSE_BEFORE_SLEEP``'s to say (see
-:func:`applies`). On a Steam Deck, which sleeps whenever it is put down, apps stay open unless it names them, as a
-handheld's apps do, and carry on where they were when it wakes (see :mod:`device`).
+:func:`applies`). On a Steam Deck or a Steam Frame, which sleeps whenever it is put down, apps stay open unless it names
+them, as a handheld's apps do, and carry on where they were when it wakes (see :mod:`device`).
 """
 
 from __future__ import annotations
@@ -30,8 +30,7 @@ from typing import Callable, Dict, List, Mapping, Optional
 
 from . import appmenu, config, device
 from .apps import App
-from .proctree import PROC, command_line, descends, parents, program
-from .x11 import running
+from .proctree import PROC, command_line, descends, parents, program, running
 
 SETTING = "CLOSE_BEFORE_SLEEP"
 LOGIN = "org.freedesktop.login1"
@@ -46,10 +45,10 @@ WRAPPERS = frozenset({"bwrap", "sh", "bash", "dash", "zypak-helper"})
 
 def applies(value: Optional[str], app: App, here: Optional[device.Device] = None) -> bool:
     """Whether ``CLOSE_BEFORE_SLEEP``'s ``value`` closes ``app`` first on ``here``, this device unless given: ``default``,
-    as when unset, leaves it to each app (see :attr:`App.stays_open_in_sleep`), and on a Steam Deck closes none;
+    as when unset, leaves it to each app (see :attr:`App.stays_open_in_sleep`), and on a portable device closes none;
     otherwise ``all``, ``off`` or a list of app IDs."""
     here = here or device.current()
-    return config.covers(value, app.id, default=not app.stays_open_in_sleep and not here.steam_deck)
+    return config.covers(value, app.id, default=not app.stays_open_in_sleep and not here.portable)
 
 
 def sandbox(app_id: str, pid: int, tree: Mapping[int, int], flatpak: str = "flatpak") -> Optional[int]:

@@ -18,15 +18,11 @@ REMOTE_URL = "https://dl.flathub.org/repo/flathub.flatpakrepo"
 _COUNTS = re.compile(r"(\d+)\s*/\s*(\d+)")
 _PERCENT = re.compile(r"(\d{1,3})\s?%|%\s?(\d{1,3})")
 _DURATION = re.compile(r"\d+(?::\d\d)+")
-
-
-def x11_options() -> List[str]:
-    """``flatpak run`` options that give an app X11 even where Flatpak finds a Wayland display.
-
-    An app that falls back to X11 (``fallback-x11``) gets X11 only where there is no Wayland display, and
-    Flatpak 1.14 and 1.16 ignore ``--socket=x11`` while that fallback is set, so it is turned off as well.
-    """
-    return ["--socket=x11", "--nosocket=fallback-x11"]
+_LABEL = re.compile(r"^\w+: ")
+X11 = ("--nosocket=fallback-x11", "--socket=x11")
+"""``flatpak run`` options that give an app X11 where Flatpak finds a Wayland display too. An app may ask for X11 only where
+there is none (``fallback-x11``). Flatpak 1.16, the Steam Frame's, keeps to that beside ``--socket=x11``, and takes X11 away
+as well where the fallback is turned off after it, so the order counts."""
 
 
 class FlatpakError(RuntimeError):
@@ -92,7 +88,8 @@ class Flatpak:
         return shutil.which(self.command) is not None
 
     def _call(self, *args: str, quiet: bool = False) -> None:
-        """Run ``flatpak args``, or while a progress bar is shown, follow it on the bar (see :meth:`_follow`)."""
+        """Run ``flatpak args``, or while a progress bar is shown, follow it on the bar (see :meth:`_follow`), where the
+        error says why Flatpak failed, in Flatpak's own words."""
         if ui.progressing():
             self._follow(*args)
             return
@@ -119,13 +116,21 @@ class Flatpak:
                     if found:
                         ui.advance(*found)
             said.seek(0)
-            for line in said.read().decode("utf-8", "replace").splitlines():
-                if line.strip():
-                    ui.info(line.strip())
-        if process.returncode != 0:
-            raise FlatpakError(f"'flatpak {' '.join(args)}' failed with exit status {process.returncode}")
+            lines = [line.strip() for line in said.read().decode("utf-8", "replace").splitlines() if line.strip()]
+        failed = process.returncode != 0
+        for line in lines[:-1] if failed else lines:
+            ui.info(line)
+        if failed:
+            raise FlatpakError(_LABEL.sub("", lines[-1]) if lines else f"'flatpak {' '.join(args)}' failed with exit status {process.returncode}")
 
     def installed(self) -> Dict[str, Installed]:
+        """What :meth:`listed` says, or nothing where Flatpak is missing or cannot say."""
+        try:
+            return self.listed()
+        except FlatpakError:
+            return {}
+
+    def listed(self) -> Dict[str, Installed]:
         """Map installed app IDs to their version and installation, preferring the user installation."""
         try:
             output = subprocess.run(
@@ -135,23 +140,16 @@ class Flatpak:
                 text=True,
                 check=True,
             ).stdout
-        except (OSError, subprocess.CalledProcessError):
-            return {}
+        except OSError as exc:
+            raise FlatpakError(f"could not run {self.command}: {exc}") from exc
+        except subprocess.CalledProcessError as exc:
+            raise FlatpakError(f"Flatpak could not list its apps: {exc.stderr.strip() or f'exit status {exc.returncode}'}") from exc
         apps: Dict[str, Installed] = {}
         for line in output.splitlines():
-            fields = [field.strip() for field in line.split("\t")]
-            if len(fields) < 3:
-                fields = line.split()
-            if len(fields) < 2 or "." not in fields[0]:
-                continue
-            app_id, version, installation = fields[0], (fields[1] if len(fields) > 2 else ""), fields[-1]
+            app_id, version, installation = line.split("\t")
             if app_id not in apps or installation == "user":
                 apps[app_id] = Installed(version, installation)
         return apps
-
-    def installation(self, app_id: str) -> Optional[str]:
-        found = self.installed().get(app_id)
-        return found.installation if found else None
 
     @staticmethod
     def _noninteractive() -> Tuple[str, ...]:

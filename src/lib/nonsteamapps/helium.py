@@ -1,69 +1,42 @@
 """NonSteamApps' own copy of Helium, the browser its web apps run in.
 
-Helium publishes no Flatpak, so NonSteamApps installs its signed release archive:
-it checks the signature against Helium's bundled public key, unpacks each version
-beside the others, points ``current`` at the active one and keeps two versions.
+Helium publishes no Flatpak, so NonSteamApps installs its release archive (see :mod:`builds`), after checking the
+archive's signature against Helium's bundled public key.
 """
 
 from __future__ import annotations
 
-import json
-import os
-import platform
 import re
 import shutil
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Optional, Tuple
 
-from . import net, ui
+from . import builds, device, net
+from .builds import Build, BuildError
+from .fsutil import atomic_write_bytes
 
-REPO = "imputnet/helium-linux"
 FINGERPRINT = "BE677C1989D35EAB2C5F26C9351601AD01D6378E"
-KEEP = 2
 WRAPPER = "helium-wrapper"
-_VERSION = re.compile(r"\d+(?:\.\d+){1,4}\Z")
-_ARCHIVE = re.compile(r"helium-(\d+(?:\.\d+){1,4})-")
+LEFT = ".rolled-back-from"
 
 
-class HeliumError(RuntimeError):
-    """Helium could not be downloaded, checked or installed."""
-
-
-def valid_version(text: str) -> bool:
-    return bool(_VERSION.match(text or ""))
-
-
-def version_key(version: str) -> Tuple[int, ...]:
-    return tuple(int(part) for part in version.split("."))
-
-
-def architecture() -> str:
-    machine = platform.machine().lower()
-    if machine in ("x86_64", "amd64"):
-        return "x86_64"
-    if machine in ("aarch64", "arm64"):
-        return "arm64"
-    raise HeliumError(f"Helium has no build for this processor ({machine})")
-
-
-def asset_name(version: str, arch: str) -> str:
-    return f"helium-{version}-{arch}_linux.tar.xz"
-
-
-class Runtime:
+class Runtime(builds.Builds):
     """Helium versions installed under ``root``, checked against the public key in ``key``."""
 
-    def __init__(self, root: Path, key: Path, fingerprint: str = FINGERPRINT, repo: str = REPO) -> None:
-        self.root = Path(root)
+    label = "Helium"
+    repo = "imputnet/helium-linux"
+    programs = ("helium", WRAPPER)
+    running = ("helium",)
+    archive = re.compile(r"helium-(\d+(?:\.\d+){1,4})-")
+    weekly = True
+
+    def __init__(self, root: Path, key: Path, fingerprint: str = FINGERPRINT) -> None:
+        super().__init__(root)
         self.key = Path(key)
         self.fingerprint = fingerprint
-        self.repo = repo
-
-    @property
-    def downloads(self) -> Path:
-        return self.root / ".downloads"
+        self.checked = f"by its signature (key {fingerprint[:4]} … {fingerprint[-4:]})"
 
     @property
     def widevine(self) -> Path:
@@ -74,65 +47,82 @@ class Runtime:
     def executable(self) -> Path:
         return self.root / "current" / WRAPPER
 
-    def _complete(self, version: str) -> bool:
-        return os.access(self.root / version / WRAPPER, os.X_OK)
+    def valid(self, tag: str) -> bool:
+        return bool(re.fullmatch(r"\d+(\.\d+){1,4}", tag))
 
-    def current(self) -> Optional[str]:
-        try:
-            target = os.readlink(self.root / "current")
-        except OSError:
-            return None
-        return target if valid_version(target) and self._complete(target) else None
+    def order(self, tag: str) -> Tuple[int, ...]:
+        return tuple(int(part) for part in tag.split("."))
 
-    def versions(self) -> List[str]:
-        """Installed versions, newest first."""
-        if not self.root.is_dir():
-            return []
-        found = [path.name for path in self.root.iterdir() if valid_version(path.name) and self._complete(path.name)]
-        return sorted(found, key=version_key, reverse=True)
+    def asset(self, tag: str) -> str:
+        processor = device.current().processor
+        return f"helium-{tag}-{'arm64' if processor == device.ARM64 else processor}_linux.tar.xz"
 
-    def latest(self) -> str:
+    def build(self, tag: str) -> Build:
+        return Build(tag, f"https://github.com/{self.repo}/releases/download/{tag}/{self.asset(tag)}")
+
+    def latest(self) -> Build:
         """The newest release, from GitHub's API or, failing that, its latest-release redirect."""
-        try:
-            tag = str(json.loads(net.fetch_text(f"https://api.github.com/repos/{self.repo}/releases/latest",
-                                             "application/vnd.github+json")).get("tag_name", ""))
-            if valid_version(tag):
-                return tag
-        except (OSError, ValueError, AttributeError):
-            pass
-        try:
-            tag = net.final_url(f"https://github.com/{self.repo}/releases/latest").rstrip("/").rsplit("/", 1)[-1]
-            if valid_version(tag):
-                return tag
-        except OSError:
-            pass
-        raise HeliumError("could not find Helium's latest release on GitHub")
+        tag = str((self.marked_latest() or {}).get("tag_name"))
+        if not self.valid(tag):
+            try:
+                tag = net.final_url(f"https://github.com/{self.repo}/releases/latest").rstrip("/").rsplit("/", 1)[-1]
+            except OSError as exc:
+                raise BuildError(f"GitHub could not be asked for Helium's latest release: {exc}") from exc
+        if not self.valid(tag):
+            raise BuildError("GitHub names no latest release of Helium")
+        return self.build(tag)
 
-    def download(self, version: str) -> Path:
-        name = asset_name(version, architecture())
-        base = f"https://github.com/{self.repo}/releases/download/{version}"
-        archive = self.downloads / name
-        self.downloads.mkdir(parents=True, exist_ok=True)
-        ui.info(f"Downloading {name}")
-        net.download(f"{base}/{name}.asc", archive.with_name(name + ".asc"))
-        net.download(f"{base}/{name}", archive, ui.downloaded)
+    def install(self, archive: Optional[Path] = None, verify: bool = True, build: Optional[Build] = None) -> str:
+        """Install the newest release, ``build``, or ``archive``, with its ``.asc`` signature beside it; return its version."""
+        version = super().install(archive, verify, build)
+        (self.root / LEFT).unlink(missing_ok=True)
+        return version
+
+    def left(self) -> str:
+        """The version a rollback switched away from, until a version is installed again, or ``""``."""
+        try:
+            return (self.root / LEFT).read_text(encoding="utf-8").strip()
+        except OSError:
+            return ""
+
+    def update(self, asked: bool = True) -> Optional[str]:
+        """Install a newer release if there is one; return its version. The weekly update, which nobody ``asked`` for, leaves out
+        the version a rollback switched away from."""
+        build, current = self.latest(), self.current()
+        if current and self.order(build.tag) <= self.order(current) or not asked and build.tag == self.left():
+            return None
+        return self.install(build=build)
+
+    def rollback(self) -> str:
+        """Switch to the version before the active one, on which the weekly update leaves it until there is a newer one than the one left."""
+        left = self.current()
+        version = super().rollback()
+        atomic_write_bytes(self.root / LEFT, f"{left}\n".encode())
+        return version
+
+    def download(self, build: Build) -> Path:
+        archive = super().download(build)
+        net.download(f"{build.url}.asc", Path(f"{archive}.asc"))
         return archive
 
-    def verify(self, archive: Path) -> bool:
-        """Whether ``archive`` carries a valid signature by Helium's key."""
+    def flaw(self, archive: Path, build: Build) -> str:
+        """What keeps ``archive`` from being taken for Helium's own: it must carry a valid signature by Helium's key."""
         signature = Path(f"{archive}.asc")
-        if not signature.is_file() or not (shutil.which("gpg") and shutil.which("gpgv")):
-            return False
+        if not signature.is_file():
+            return f"its signature, {signature.name}, is not beside it"
+        if not (shutil.which("gpg") and shutil.which("gpgv")):
+            return "gpg and gpgv, which check its signature, are not installed"
         with tempfile.TemporaryDirectory() as home:
             keyring = Path(home) / "helium.gpg"
             dearmored = subprocess.run(
                 ["gpg", "--batch", "--quiet", "--homedir", home, "--dearmor", "--output", str(keyring), str(self.key)],
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
+                text=True,
                 check=False,
             )
             if dearmored.returncode != 0:
-                return False
+                return f"gpg could not read Helium's key, {self.key}: {dearmored.stderr.strip()}"
             status = subprocess.run(
                 ["gpgv", "--homedir", home, "--status-fd", "1", "--keyring", str(keyring), str(signature), str(archive)],
                 stdin=subprocess.DEVNULL,
@@ -140,114 +130,7 @@ class Runtime:
                 text=True,
                 check=False,
             ).stdout
-        return any(
-            line.startswith("[GNUPG:] VALIDSIG ") and self.fingerprint in line.split()[2:]
-            for line in status.splitlines()
-        )
-
-    def unpack(self, archive: Path, version: str) -> None:
-        if self._complete(version):
-            return
-        self.root.mkdir(parents=True, exist_ok=True)
-        staging = Path(tempfile.mkdtemp(prefix=".unpack.", dir=str(self.root)))
-        try:
-            result = subprocess.run(
-                ["tar", "-xJf", str(archive), "-C", str(staging), "--no-same-owner"],
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            if result.returncode != 0:
-                raise HeliumError(f"could not unpack {Path(archive).name}: {result.stderr.strip()}")
-            inner = next((path for path in staging.iterdir() if path.is_dir() and path.name.startswith("helium-")), None)
-            if inner is None or not all(os.access(inner / name, os.X_OK) for name in ("helium", WRAPPER)):
-                raise HeliumError(f"unexpected Helium archive layout in {Path(archive).name}")
-            target = self.root / version
-            if target.exists():
-                shutil.rmtree(target)
-            inner.rename(target)
-        finally:
-            shutil.rmtree(staging, ignore_errors=True)
-
-    def activate(self, version: str) -> None:
-        link = self.root / ".current.new"
-        if link.is_symlink() or link.exists():
-            link.unlink()
-        link.symlink_to(version)
-        os.replace(link, self.root / "current")
-
-    def in_use(self, version: str) -> bool:
-        folder = str(self.root / version) + os.sep
-        for exe in Path("/proc").glob("[0-9]*/exe"):
-            try:
-                if os.readlink(exe).startswith(folder):
-                    return True
-            except OSError:
-                continue
-        return False
-
-    def prune(self) -> List[str]:
-        """Delete all but the active version and the newest other one, unless still running."""
-        current = self.current()
-        keep = [current] if current else []
-        for version in self.versions():
-            if len(keep) >= KEEP:
-                break
-            if version not in keep:
-                keep.append(version)
-        removed = []
-        for version in self.versions():
-            if version not in keep and not self.in_use(version):
-                shutil.rmtree(self.root / version)
-                removed.append(version)
-        return removed
-
-    def install(self, archive: Optional[Path] = None, verify: bool = True) -> str:
-        """Install the newest release, or ``archive`` (with its ``.asc`` signature beside it)."""
-        if archive is not None:
-            archive = Path(archive).resolve()
-            match = _ARCHIVE.match(archive.name)
-            if not match:
-                raise HeliumError(f"{archive.name} is not named like a Helium release archive")
-            version = match.group(1)
-        else:
-            version = self.latest()
-            if self._complete(version):
-                self.activate(version)
-                return version
-            archive = self.download(version)
-        if self.verify(archive):
-            ui.ok(f"Checked Helium {version}'s signature (key {self.fingerprint[:4]} … {self.fingerprint[-4:]})")
-        elif verify:
-            raise HeliumError(
-                f"Helium {version} failed its signature check, so it was not installed "
-                "(gpg and gpgv are needed; --skip-verify overrides this, which is not recommended)"
-            )
-        else:
-            ui.warn(f"installing Helium {version} without checking its signature (--skip-verify)")
-        self.unpack(archive, version)
-        self.activate(version)
-        self.prune()
-        shutil.rmtree(self.downloads, ignore_errors=True)
-        return version
-
-    def update(self) -> Optional[str]:
-        """Install a newer release if there is one; return its version."""
-        latest = self.latest()
-        current = self.current()
-        if current and version_key(latest) <= version_key(current):
-            return None
-        return self.install()
-
-    def rollback(self) -> str:
-        current = self.current()
-        others = [version for version in self.versions() if version != current]
-        if not others:
-            raise HeliumError("no other Helium version is installed to switch back to")
-        self.activate(others[0])
-        return others[0]
-
-    def remove(self) -> None:
-        if self.root.is_dir():
-            shutil.rmtree(self.root)
+        for line in status.splitlines():
+            if line.startswith("[GNUPG:] VALIDSIG ") and self.fingerprint in line.split()[2:]:
+                return ""
+        return "it is not signed with Helium's key, so it may not be Helium's own"

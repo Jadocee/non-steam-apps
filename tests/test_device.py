@@ -36,12 +36,38 @@ class DetectTests(unittest.TestCase):
     def test_any_other_machine_is_a_pc(self):
         for vendor, board in (("ASUSTeK COMPUTER INC.", "Jupiter"), ("Valve", "Neptune"), ("valve", "Fremont")):
             with self.subTest(vendor=vendor, board=board):
-                found = device.detect(tables(self.folder / f"{vendor}-{board}", vendor=vendor, board=board))
+                found = device.detect(tables(self.folder / f"{vendor}-{board}", vendor=vendor, board=board), processor="x86_64")
                 self.assertEqual((found, found.name, found.steam_deck, found.hdr), (device.Device(), "PC", False, False))
-        self.assertEqual(device.detect(self.folder / "missing"), device.Device())
+        self.assertEqual(device.detect(self.folder / "missing", self.folder, "x86_64"), device.Device())
+
+    def test_the_steam_frame_is_known_by_its_device_tree_or_its_steamos(self):
+        missing, frame = self.folder / "missing", _paths.FAKES / "device-tree" / "steam-frame"
+        for tree, variant, board in ((frame, "", "Deckard"), (missing, "vr", "Deckard"), (missing, "", ""), (missing, "steamdeck", "")):
+            with self.subTest(tree=tree.name, variant=variant), mock.patch("platform.freedesktop_os_release", return_value={"VARIANT_ID": variant}):
+                self.assertEqual(device.detect(missing, tree, "aarch64").board, board)
+        found = device.detect(missing, frame, "aarch64")
+        self.assertEqual((found.name, found.processor_name, found.steam_deck, found.portable, found.hdr), ("Steam Frame", "ARM64", False, True, False))
+
+    def test_the_frames_processor_in_another_machine_does_not_make_it_a_frame(self):
+        (self.folder / "compatible").write_bytes(b"xiaomi,sheng\0qcom,sm8650\0")
+        with mock.patch("platform.freedesktop_os_release", side_effect=OSError("no os-release")):
+            self.assertEqual(device.detect(self.folder / "missing", self.folder, "aarch64"), device.Device("", "aarch64"))
+
+    def test_dmi_tables_settle_which_device_it_is(self):
+        found = device.detect(tables(self.folder, board="Galileo"), _paths.FAKES / "device-tree" / "steam-frame")
+        self.assertEqual((found.name, found.portable), ("Steam Deck", True))
+
+    def test_a_processor_has_one_name_whatever_the_system_calls_it(self):
+        for named, processor, words in (("AMD64", "x86_64", "x86-64"), ("arm64", "aarch64", "ARM64"), ("aarch64", "aarch64", "ARM64"),
+                                        ("riscv64", "riscv64", "riscv64")):
+            with self.subTest(named):
+                found = device.detect(self.folder / "missing", self.folder, named)
+                self.assertEqual((found.processor, found.processor_name), (processor, words))
 
     def test_the_tables_are_read_once_from_where_the_variable_points(self):
         self.assertEqual(device.current(), device.Device("Fremont"))
+        with _paths.on_device("steam-frame") as frame:
+            self.assertEqual(frame, device.Device("Deckard", "aarch64"))
         with _paths.on_device("steam-deck") as deck:
             self.assertEqual(deck, device.Device("Jupiter"))
             tables(self.folder, board="Fremont")

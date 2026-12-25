@@ -30,7 +30,7 @@ from typing import Callable, Dict, FrozenSet, Mapping, Optional, Tuple
 
 from . import appmenu, config, mpris
 from .apps import App
-from .x11 import running
+from .proctree import running
 
 SERVICE = "com.steampowered.CecDaemon1"
 DAEMON_PATH = "/com/steampowered/CecDaemon1/Daemon"

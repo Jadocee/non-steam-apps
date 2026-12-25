@@ -1,12 +1,19 @@
-"""Which device NonSteamApps runs on: a Steam Machine, a Steam Deck or another PC.
+"""Which device NonSteamApps runs on: a Steam Machine, a Steam Deck, a Steam Frame or another PC.
 
-They are told apart as SteamOS Manager tells them apart, by what the firmware's DMI tables call the maker and the
-board: with ``Valve`` as the maker, the Steam Machine's board is ``Fremont``, and the Steam Deck's ``Jupiter``, the
-LCD model, or ``Galileo``, the OLED one. Any other machine is a PC, which NonSteamApps treats as it treats the Steam
-Machine. On a Steam Deck:
+They are told apart as SteamOS Manager tells them apart. Most have DMI tables from their firmware, which name the maker
+and the board: with ``Valve`` as the maker, the Steam Machine's board is ``Fremont``, and the Steam Deck's ``Jupiter``,
+the LCD model, or ``Galileo``, the OLED one. The Steam Frame has a device tree instead, which names its processor and
+holds Valve's board revision, and its SteamOS calls itself the ``vr`` variant, by which Valve's development kit knows it.
+Any other machine is a PC, which NonSteamApps treats as it treats the Steam Machine.
 
-- the apps stay open while it sleeps, as a handheld's apps usually do, unless ``CLOSE_BEFORE_SLEEP`` names them
-  (see :mod:`sleepwatch`);
+On a Steam Deck and a Steam Frame, which run on a battery and sleep whenever they are put down, the apps stay open while
+it sleeps, unless ``CLOSE_BEFORE_SLEEP`` names them (see :mod:`sleepwatch`).
+
+A Steam Frame's processor is an ARM64 one, so an app that is built only for x86-64 is not for it (see
+:meth:`apps.App.runs_on`).
+
+On a Steam Deck:
+
 - an app that needs more than a Steam Deck has, as Eden-NX2 does, is not offered by the installer (see
   :attr:`apps.App.needs`);
 - KytyPS5 keeps its own 1280×720, which runs faster there than the 1080p it gets on a TV (see :class:`apps.KytyGlobal`);
@@ -27,35 +34,62 @@ import functools
 import hashlib
 import hmac
 import os
+import platform
 import socket
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Dict
 
 DMI = Path("/sys/class/dmi/id")
+DEVICE_TREE = Path("/proc/device-tree")
 VARIABLE = "NONSTEAMAPPS_DMI"
+DEVICE_TREE_VARIABLE = "NONSTEAMAPPS_DEVICE_TREE"
+PROCESSOR_VARIABLE = "NONSTEAMAPPS_PROCESSOR"
 MACHINE_ID = Path("/etc/machine-id")
 MACHINE_ID_VARIABLE = "NONSTEAMAPPS_MACHINE_ID"
 TAG_KEY = b"nonsteamapps device tag"
 VALVE = "Valve"
 STEAM_MACHINE = "Steam Machine"
 STEAM_DECK = "Steam Deck"
-BOARDS = {"Fremont": STEAM_MACHINE, "Jupiter": STEAM_DECK, "Galileo": STEAM_DECK}
+STEAM_FRAME = "Steam Frame"
+FRAME_BOARD = "Deckard"
+FRAME_PROCESSOR = "qcom,sm8650"
+FRAME_VARIANT = "vr"
+BOARDS = {"Fremont": STEAM_MACHINE, "Jupiter": STEAM_DECK, "Galileo": STEAM_DECK, FRAME_BOARD: STEAM_FRAME}
 HDR_BOARDS = ("Fremont", "Galileo")
+X86_64, ARM64 = "x86_64", "aarch64"
+PROCESSORS = {X86_64: "x86-64", ARM64: "ARM64"}
 
 
 @dataclass(frozen=True)
 class Device:
-    """The device, by the ``board`` its firmware names, where Valve makes it; empty for any other PC."""
+    """The device, by the ``board`` its firmware names, where Valve makes it, empty for any other PC, and its kind of
+    ``processor``, as Linux names it."""
 
     board: str = ""
+    processor: str = X86_64
 
     @property
     def name(self) -> str:
         return BOARDS.get(self.board, "PC")
 
     @property
+    def processor_name(self) -> str:
+        return PROCESSORS.get(self.processor, self.processor)
+
+    @property
     def steam_deck(self) -> bool:
         return self.name == STEAM_DECK
+
+    @property
+    def portable(self) -> bool:
+        """Whether the device runs on a battery and sleeps whenever it is put down."""
+        return self.name in (STEAM_DECK, STEAM_FRAME)
+
+    @property
+    def tv(self) -> bool:
+        """Whether the device can show its picture on a TV, as all but the Steam Frame can."""
+        return self.board != FRAME_BOARD
 
     @property
     def hdr(self) -> bool:
@@ -73,21 +107,35 @@ def _read(path: Path) -> str:
         return ""
 
 
-def detect(dmi: Path = DMI) -> Device:
-    """The device, as the DMI tables in the folder ``dmi`` describe it."""
-    if _read(Path(dmi) / "sys_vendor") != VALVE:
-        return Device()
-    for name in ("board_name", "product_name"):
-        found = _read(Path(dmi) / name)
-        if found in BOARDS:
-            return Device(found)
-    return Device()
+def release() -> Dict[str, str]:
+    """What the system says of itself in ``/etc/os-release``, or nothing where it says nothing."""
+    try:
+        return platform.freedesktop_os_release()
+    except OSError:
+        return {}
+
+
+def _board(dmi: Path, tree: Path) -> str:
+    """The name of the board, where it is one of Valve's, or ``""``."""
+    if (dmi / "sys_vendor").exists():
+        named = [_read(dmi / name) for name in ("board_name", "product_name")] if _read(dmi / "sys_vendor") == VALVE else []
+        return next((board for board in named if board in BOARDS), "")
+    frame = FRAME_PROCESSOR in _read(tree / "compatible").split("\0") and (tree / "board-info" / "board_revision").exists()
+    return FRAME_BOARD if frame or release().get("VARIANT_ID") == FRAME_VARIANT else ""
+
+
+def detect(dmi: Path = DMI, tree: Path = DEVICE_TREE, processor: str = "") -> Device:
+    """The device, as the DMI tables in the folder ``dmi`` describe it, or the device tree in ``tree`` where there are none."""
+    processor = (processor or platform.machine()).lower()
+    return Device(_board(Path(dmi), Path(tree)), {"amd64": X86_64, "arm64": ARM64}.get(processor, processor))
 
 
 @functools.lru_cache(maxsize=None)
 def current() -> Device:
-    """This device, read once; ``NONSTEAMAPPS_DMI`` names another folder of DMI tables to read, as the tests do."""
-    return detect(Path(os.environ.get(VARIABLE) or DMI))
+    """This device, read once; ``NONSTEAMAPPS_DMI`` and ``NONSTEAMAPPS_DEVICE_TREE`` name other folders to read, and
+    ``NONSTEAMAPPS_PROCESSOR`` another processor, as the tests do."""
+    return detect(Path(os.environ.get(VARIABLE) or DMI), Path(os.environ.get(DEVICE_TREE_VARIABLE) or DEVICE_TREE),
+                  os.environ.get(PROCESSOR_VARIABLE, ""))
 
 
 def device_tag(identity: str) -> str:

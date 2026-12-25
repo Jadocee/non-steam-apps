@@ -110,9 +110,8 @@ class ChannelTests(unittest.TestCase):
         links.stop([browser])
         self.assertEqual(browser.returncode, -signal.SIGTERM)
         time.sleep(0.2)
-        group = subprocess.run(["pgrep", "-g", str(browser.pid)], capture_output=True, text=True)
+        group = subprocess.run(["pgrep", "--runstates", "D,R,S,T", "-g", str(browser.pid)], capture_output=True, text=True)
         self.assertEqual(group.stdout.strip(), "")
-
 
     def test_reap_waits_for_each_process_until_its_deadline(self):
         relay = subprocess.Popen(["true"])

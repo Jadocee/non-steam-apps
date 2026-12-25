@@ -20,7 +20,7 @@ import struct
 import urllib.parse
 from typing import Callable, Dict, List, Mapping, NamedTuple, Optional
 
-from .x11 import running
+from .proctree import running
 
 REGISTRAR = "com.canonical.AppMenu.Registrar"
 BUS = "org.freedesktop.DBus"

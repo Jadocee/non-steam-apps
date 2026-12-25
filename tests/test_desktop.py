@@ -1,4 +1,3 @@
-import os
 import struct
 import tempfile
 import unittest
@@ -175,21 +174,6 @@ class TaskbarTests(unittest.TestCase):
         self.assertEqual(calls[3][5], bytes(appmenu.Writer().string(desktop.script(ENTRY, True)).data))
         self.assertEqual(calls[-1], ("close",))
         self.assertEqual(desktop._through_plasma(ENTRY, True, {}), (False, None))
-
-
-class RunningTests(unittest.TestCase):
-    def test_only_this_users_plasmashell_counts_as_running(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            proc = Path(tmp)
-            for pid, name in (("12", "konsole"), ("self", "plasmashell")):
-                (proc / pid).mkdir()
-                (proc / pid / "comm").write_text(name + "\n")
-            self.assertFalse(desktop.plasma_running(proc))
-            (proc / "34").mkdir()
-            (proc / "34" / "comm").write_text("plasmashell\n")
-            self.assertTrue(desktop.plasma_running(proc))
-            with mock.patch("nonsteamapps.desktop.os.getuid", return_value=os.getuid() + 1):
-                self.assertFalse(desktop.plasma_running(proc))
 
 
 if __name__ == "__main__":

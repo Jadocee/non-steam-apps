@@ -28,6 +28,9 @@ body { margin: 0; background: #000; }
 ytlr-thumbnail-overlay-resume-playback-renderer, yt-thumbnail-overlay-progress-bar-view-model { display: block; width: 200px; margin-bottom: 10px; }
 .mSnwOd, .qR1Zrb { background-color: #606060; height: 10px; }
 .Y7ta6, .wTHb2c { background: linear-gradient(to right, #f03 80%, #ff2791 100%); height: 10px; margin-top: -10px; }
+.DC68Tc { display: block; height: 100px; position: relative; width: 200px; }
+.DC68Tc::after { border: 10px solid #fff; box-sizing: border-box; content: ""; display: none; inset: 0; position: absolute; }
+.HTybHf.gQJ8Cf.i8jpX.qO1Imc.MWlxfd.HTybHf .DC68Tc::after { border-color: #f1f1f1 !important; display: block; }
 """
 SPONSORBLOCK = """
 ytlr-multi-markers-player-bar-renderer [idomkey^="chapter-"]::after {
@@ -168,6 +171,11 @@ class SteamOsThemeTests(unittest.TestCase):
         for row in (5, 25):
             self.assertBlue(self.colour(50, row))
             self.assertEqual(self.colour(150, row), (96, 96, 96))
+
+    def test_the_highlighted_tiles_ring_is_game_modes_over_youtubes_own_important_colour(self):
+        self.draw('<ytlr-tile-renderer class="OAZaid HTybHf gQJ8Cf i8jpX qO1Imc MWlxfd zylon-focus">'
+                  '<ytlr-tile-header-renderer class="yDUxac DC68Tc"></ytlr-tile-header-renderer></ytlr-tile-renderer>')
+        self.assertEqual(self.colour(5, 50), (220, 222, 223))
 
     def test_a_bar_without_chapters_colours_its_played_part(self):
         self.show('<div idomkey="progress-bar" class="afTAdb v25Ekb"><div style="width: 100%; height: 10px">'

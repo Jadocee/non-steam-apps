@@ -51,6 +51,18 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual([(group.name if group else None, [app.id for app in members]) for group, members in apps.asked_together(some)],
                          [("the streaming apps", ["netflix", "primevideo"]), (None, ["youtube"])])
 
+    def test_a_group_of_which_one_app_is_left_is_asked_about_as_that_app(self):
+        some = [apps.by_id(name) for name in ("vlc", "netflix", "eden", "primevideo")]
+        self.assertEqual([(group.name if group else None, [app.id for app in members]) for group, members in apps.asked_together(some)],
+                         [(None, ["vlc"]), ("the streaming apps", ["netflix", "primevideo"]), (None, ["eden"])])
+
+    def test_the_apps_with_no_build_for_a_steam_frames_processor(self):
+        with _paths.on_device("steam-frame") as frame:
+            self.assertEqual([app.id for app in apps.APPS if not app.runs_on(frame)], ["discord", "edennx2", "kytyps5", "winetricks", "bottles"])
+        for name in ("steam-machine", "steam-deck"):
+            with _paths.on_device(name) as here:
+                self.assertTrue(all(app.runs_on(here) for app in apps.APPS), name)
+
     def test_every_app_ships_its_artwork(self):
         artwork = Path(_paths.ROOT) / "assets" / "artwork"
         for app in apps.APPS:
@@ -77,7 +89,7 @@ class ArgumentTests(unittest.TestCase):
         element, signal = apps.by_id("element"), apps.by_id("signal")
         self.assertEqual([app.id for app in apps.APPS if "--enable-spatial-navigation" in app.args], ["element", "signal", "discord", "bitwarden"])
         self.assertEqual((element.controller, signal.controller), ("Element (NonSteamApps)", "Signal (NonSteamApps)"))
-        self.assertEqual((element.fullscreen_class, signal.fullscreen_class), ("element", "signal"))
+        self.assertEqual((element.window_names, signal.window_names), (("element", "im.riot.Riot"), ("signal", "org.signal.Signal")))
         self.assertEqual((element.hide_menu_bar, signal.hide_menu_bar), (True, True))
 
     def test_localsend_has_no_sign_in_so_every_account_shares_its_settings(self):
@@ -193,7 +205,8 @@ class ArgumentTests(unittest.TestCase):
                          [f"XDG_CONFIG_HOME={folder}", "com.discordapp.Discord", "--password-store=basic", "--enable-spatial-navigation"])
         self.assertEqual((discord.run_options(HOME, 111), discord.run_options(HOME, None)), (["--command=env"], []))
         self.assertEqual(discord.arguments(HOME, None), ["--password-store=basic", "--enable-spatial-navigation"])
-        self.assertEqual((discord.controller, discord.fullscreen_class, discord.hide_menu_bar), ("Discord (NonSteamApps)", "discord", False))
+        self.assertEqual((discord.controller, discord.window_names, discord.hide_menu_bar),
+                         ("Discord (NonSteamApps)", ("discord", "com.discordapp.Discord"), False))
         self.assertEqual(discord.tv_scale.apply(1.5), (["--force-device-scale-factor=1.5"], []))
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
@@ -232,8 +245,9 @@ class ArgumentTests(unittest.TestCase):
         self.assertEqual((bitwarden.env, bitwarden.controller), ((("ACCESS_TOKEN_LOCATION", "DISK"),), "Bitwarden (NonSteamApps)"))
         self.assertEqual((bitwarden.game_mode_env, bitwarden.fullscreen_class, bitwarden.hide_menu_bar), ((("DISPLAY_MODE", "X11"),), "bitwarden", True))
         self.assertEqual([app.id for app in apps.APPS if app.hide_menu_bar], ["element", "signal", "bitwarden"])
-        self.assertEqual([app.id for app in apps.APPS if app.fullscreen_class],
+        self.assertEqual([app.id for app in apps.APPS if app.window_names],
                          ["element", "signal", "discord", "bitwarden", "vlc", "kytyps5", "bottles"])
+        self.assertEqual(apps.by_id("kytyps5").window_names, ("nonsteamapps-kytyps5",))
         self.assertEqual(bitwarden.tv_scale.apply(1.5), (["--force-device-scale-factor=1.5"], []))
 
     def test_kytyps5_is_downloaded_from_its_releases_with_its_own_updater_off(self):
@@ -265,7 +279,7 @@ class ArgumentTests(unittest.TestCase):
         self.assertEqual((nx2.arguments(HOME, 111), nx2.run_options(HOME, 111)), (["-f"], [f"--cwd={folder}"]))
         self.assertIs(nx2.profile, eden.profile)
         self.assertEqual((nx2.games, eden.games), (("Games/Switch2",), ("Games/Switch",)))
-        same = ("controller", "tv_scale", "env", "x11", "qt_window", "console_mode", "logo_position", "args")
+        same = ("controller", "tv_scale", "env", "x11", "qt_window", "console_mode", "logo_size", "args")
         self.assertEqual([getattr(nx2, name) for name in same], [getattr(eden, name) for name in same])
         self.assertEqual([(app.id, app.keys_from) for app in apps.APPS if app.keys_from], [("edennx2", "eden"), ("lichii", "eden")])
 
@@ -287,7 +301,7 @@ class ArgumentTests(unittest.TestCase):
         self.assertEqual(profile.shared_path(home, apps.EDEN_FIRMWARE), home / "shared/user/nand/system/Contents/registered")
         self.assertIn(("user/nand/system/Contents/registered", apps.EDEN_FIRMWARE), profile.shared_links)
         self.assertEqual([candidate.id for candidate in apps.APPS if candidate.firmware_from], ["lichii"])
-        same = ("controller", "tv_scale", "qt_window", "logo_position", "args")
+        same = ("controller", "tv_scale", "qt_window", "logo_size", "args")
         self.assertEqual([getattr(app, name) for name in same], [getattr(eden, name) for name in same])
 
     def test_both_emulators_run_on_vulkan_and_eden_nx2_keeps_astc_textures_small(self):

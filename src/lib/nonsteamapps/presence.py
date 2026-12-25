@@ -17,7 +17,6 @@ for a minute, for an app started in that time, before Steam may have saved it to
 from __future__ import annotations
 
 import fcntl
-import json
 import os
 import signal
 import subprocess
@@ -27,6 +26,8 @@ from pathlib import Path
 from typing import Iterator, List, Optional, Tuple
 
 from . import config, steamclient, vdf
+from .fsutil import atomic_write_json, read_json
+from .proctree import started
 
 SETTING = "INVISIBLE_WHILE_RUNNING"
 OFFLINE, ONLINE, AWAY, INVISIBLE = 0, 1, 3, 7
@@ -61,16 +62,6 @@ def desired_state(localconfig: Path) -> Optional[int]:
 def status_name(state: Optional[int]) -> str:
     """The ``steam://friends/status`` command that sets ``state`` back: away for Away, otherwise online."""
     return "away" if state == AWAY else "online"
-
-
-def started(pid: int) -> Optional[str]:
-    """When process ``pid`` started, in clock ticks since boot, or ``None`` once it has ended."""
-    try:
-        text = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
-        fields = text[text.rindex(")") + 2:].split()
-    except (OSError, ValueError):
-        return None
-    return None if len(fields) < 20 or fields[0] in ("Z", "X") else fields[19]
 
 
 class Presence:
@@ -170,16 +161,10 @@ class Presence:
         return [app for app in record.get("apps", []) if isinstance(app, dict) and started(int(app.get("pid", 0))) == app.get("start")]
 
     def _load(self) -> dict:
-        try:
-            record = json.loads(self.file.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return {}
-        return record if isinstance(record, dict) else {}
+        return read_json(self.file)
 
     def _save(self, record: dict) -> None:
-        partial = self.file.with_name(self.file.name + ".new")
-        partial.write_text(json.dumps(record) + "\n", encoding="utf-8")
-        os.replace(partial, self.file)
+        atomic_write_json(self.file, record)
 
     @contextmanager
     def _locked(self) -> Iterator[None]:

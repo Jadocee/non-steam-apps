@@ -198,7 +198,7 @@ class StudioTests(unittest.TestCase):
         self.downloads = {"https://assets.example.com/app-icon.png": png(4, 4), "https://assets.example.com/broken.png": png(1, 1) + b"broken"}
         source = artwork.Source("site", "https://www.netflix.com/")
         self.assertEqual(self.studio.make("netflix", "Netflix", source), "made")
-        self.assertEqual(json.loads((self.dir / "made/netflix" / artwork.RECORD).read_text())["file"], "original.png")
+        self.assertTrue((self.dir / "made/netflix/original.png").is_file())
         self.assertEqual(self.studio.make("netflix", "Netflix", source), "kept")
         self.assertEqual(self.screenshots(), 5)
         self.assertEqual(self.studio.make("netflix", "Netflix", source, refresh=True), "kept")

@@ -1,26 +1,27 @@
-"""Type the TV remote's keys on a keyboard of NonSteamApps' own, and let each go soon after the TV's last press.
+"""Type the TV remote's buttons on a keyboard of NonSteamApps' own, each as one short press.
 
 On SteamOS, Valve's ``cecd`` reads the TV's remote over HDMI-CEC and types its buttons on a virtual keyboard: it presses
-a key on each ``<User Control Pressed>`` and lets it go on ``<User Control Released>``. It reads those messages in the
-same task that wakes the TV. When Steam asks SteamOS Manager to make the Steam Machine the TV's active source
-(``MakeActive``), as when a button wakes the screen from dimming, SteamOS Manager has ``cecd`` wake the TV (``Wake``).
-``cecd`` 0.3.0 then waits twice for a second for a ``<Routing Change>`` that only that task could read, so for about 2
-seconds it reads nothing, the release included. The key stays down, and gamescope repeats it 25 times a second after
-600 milliseconds, with Steam's navigation sound.
+a key on the TV's ``<User Control Pressed>`` and lets it go on its ``<User Control Released>``, a tenth of a second or
+more later. In Game Mode a key held that long can stay pressed for good. The button that ends Steam's screensaver over
+an app is pressed in Steam's window; Steam puts the app back in front, and gamescope hands the keyboard to the app, on
+an X server of its own, so the release goes there. Xwayland marks the key as up on Steam's server without telling
+Steam's window, whose page then moves its focus on 20 times a second, with the navigation sound, until another key
+reaches it. An app that repeats a held key by itself, as Jellyfin does, can be left so when Steam comes to the front.
 
-So the user service :data:`UNIT`, which starts with ``cecd``, types the keys itself. It follows ``cecd``'s
-``ReceivedMessage`` signals, which carry the time the kernel received each message, presses the key ``cecd`` maps a
-button to, and lets it go on the TV's release or :data:`RELEASE_AFTER` after the TV sent the press, as Linux's own CEC
-input does, whichever comes first (see :class:`Keys`). Meanwhile ``cecd``'s keyboard types nothing: a fragment of its
-configuration maps every UI command to key 0, which the kernel never passes on. That leaves ``cecd``'s ``uinput``
-setting alone, which SteamOS Manager reads back as Steam's setting for the remote, and writes again with each of its
-changes. The fragment is a link in ``cecd/config.d`` to a file in the session's runtime folder, so that ``cecd``'s own
-keys come back with the next session, even if the service never stopped cleanly. While Steam's setting leaves ``cecd``
-without its keyboard, the service types nothing either.
+So the user service :data:`UNIT`, which starts with ``cecd``, types the buttons itself. It follows ``cecd``'s
+``ReceivedMessage`` signals, which carry the time the kernel received each message, and types the key ``cecd`` maps a
+button to as pressed and let go at once (see :meth:`Keyboard.tap`), so that no key is down when the keyboard moves. A
+button held on the TV types its key again and again only where that moves something (see :class:`Keys`). Meanwhile ``cecd``'s
+keyboard types nothing: a fragment of its configuration maps every UI command to key 0, which the kernel never passes
+on. That leaves ``cecd``'s ``uinput`` setting alone, which SteamOS Manager reads back as Steam's setting for the remote,
+and writes again with each of its changes. The fragment is a link in ``cecd/config.d`` to a file in the session's
+runtime folder, so that ``cecd``'s own keys come back with the next session, even if the service never stopped cleanly.
+While Steam's setting leaves ``cecd`` without its keyboard, the service types nothing either.
 
 The service also logs each press and release the TV sends, and each message that wakes, switches or turns off the TV,
-with how long it took to arrive, each key it lets go itself, and each ``MakeActive`` and ``Wake`` call on the session
-bus, which ``nonsteamapps remote-log`` shows with ``cecd``'s own log.
+with how long it took to arrive, and each ``MakeActive`` and ``Wake`` call on the session bus, which
+``nonsteamapps remote-log`` shows with ``cecd``'s own log. ``cecd`` 0.3.0 reads no message for about 2 seconds while it
+wakes the TV, so what the TV sends meanwhile arrives late.
 """
 
 from __future__ import annotations
@@ -29,22 +30,24 @@ import fcntl
 import os
 import re
 import select
-import shutil
 import signal
 import struct
-import subprocess
 import time
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
-from . import appmenu, cecwatch
+from . import appmenu, cecwatch, systemd
 from .config import Paths, xdg_dir
 from .fsutil import atomic_write_bytes
 
 UNIT = "nonsteamapps-remote"
 CECD_UNIT = "cecd.service"
 SETTING = "REMOTE_KEYBOARD"
-RELEASE_AFTER = 550_000_000
+HELD_WITHIN = 550_000_000
+STEPS_AFTER = 400_000_000
+STEP = 105_000_000
+SOONEST_END = 150_000_000
+TAP_GAP = 0.02
 FRAGMENT = Path("cecd") / "config.d" / "999-nonsteamapps-keyboard.toml"
 RUNTIME_FILE = Path("nonsteamapps") / "cecd-keyboard.toml"
 INPUT_DEVICES = Path("/proc/bus/input/devices")
@@ -62,7 +65,7 @@ FALLBACK_NAME = "cecd remote"
 EVENT = struct.Struct("llHHi")
 SETUP = struct.Struct("HHHH80sI")
 UNREADABLE = appmenu.UNREADABLE
-PRESSED, RELEASED = 0x44, 0x45
+PRESSED, RELEASED, VENDOR_RELEASED = 0x44, 0x45, 0x8B
 COMMANDS: Dict[int, Tuple[str, ...]] = {
     0x00: ("select", "ok"), 0x01: ("up",), 0x02: ("down",), 0x03: ("left",), 0x04: ("right",), 0x05: ("right-up",),
     0x06: ("right-down",), 0x07: ("left-up",), 0x08: ("left-down",), 0x09: ("device-root-menu",), 0x0A: ("device-setup-menu",),
@@ -84,8 +87,10 @@ COMMANDS: Dict[int, Tuple[str, ...]] = {
     0x6C: ("power-off-function",), 0x6D: ("power-on-function",), 0x71: ("f1", "blue"), 0x72: ("f2", "red"),
     0x73: ("f3", "green"), 0x74: ("f4", "yellow"), 0x75: ("f5",), 0x76: ("data",),
 }
+MOVING = frozenset({*range(0x01, 0x09), 0x37, 0x38, 0x48, 0x49})
+COUNTED = frozenset({0x30, 0x31, 0x41, 0x42})
 WITH_OPERANDS = frozenset({0x56, 0x57, 0x60, 0x67, 0x68, 0x69, 0x6A})
-LOGGED = frozenset({PRESSED, RELEASED, 0x04, 0x36, 0x80, 0x81, 0x82, 0x85, 0x86, 0x8A, 0x8B, 0x9D})
+LOGGED = frozenset({PRESSED, RELEASED, VENDOR_RELEASED, 0x04, 0x36, 0x80, 0x81, 0x82, 0x85, 0x86, 0x8A, 0x9D})
 OPCODES = {
     0x00: "Feature Abort", 0x04: "Image View On", 0x0D: "Text View On", 0x36: "Standby", 0x46: "Give OSD Name",
     0x47: "Set OSD Name", 0x72: "Set System Audio Mode", 0x7A: "Report Audio Status", 0x7E: "System Audio Mode Status",
@@ -124,71 +129,78 @@ def _milliseconds(nanoseconds: int) -> int:
 
 
 class Keys:
-    """The key the TV's remote holds on ``keyboard``: let go on the TV's release, or :data:`RELEASE_AFTER` after the TV
-    sent its press, as Linux lets a CEC key go, before gamescope starts repeating it.
+    """The TV remote's buttons, typed on ``keyboard`` as whole presses, none of which is ever left down.
 
-    A press is typed as ``cecd`` types it: whatever key is held is let go first, even for a repeat of the same button,
-    which a TV sends while it is held. A press that arrives later than :data:`RELEASE_AFTER` after the TV sent it is
-    typed once, pressed and let go at once, and a repeat that arrives that late is dropped, since its button was let go
-    long ago. Times are nanoseconds of the monotonic clock, by which the kernel times CEC messages.
+    While a button is held, a TV sends its press again every 100 to 570 milliseconds, and some send no release after
+    it. The same button within :data:`HELD_WITHIN` of its last press, with no release between, is therefore one that is
+    held, as Linux's own CEC input counts it. What a held button types depends on what it does:
+
+    - one of :data:`MOVING`, the arrows and the like, types its key with each of the TV's presses and, once it is held
+      for :data:`STEPS_AFTER`, by itself every :data:`STEP`, as a key held on a keyboard would. That lasts until its
+      release, another button, or a silence longer than the TV's own pace, whichever comes first;
+    - one of :data:`COUNTED`, for the volume and the channel, types its key with each of the TV's presses;
+    - any other, such as OK or Back, types its key once, except on a TV that has sent no release at all, where a second
+      press cannot be told from a held button.
+
+    A repeat that ``cecd`` passes on too late is of a button let go long ago, and types nothing. Times are nanoseconds
+    of the monotonic clock, by which the kernel times CEC messages.
     """
 
-    def __init__(self, keyboard, mapping: Mapping[bytes, int], after: int = RELEASE_AFTER) -> None:
-        self.keyboard, self.mapping, self.after = keyboard, dict(mapping), after
+    def __init__(self, keyboard, mapping: Mapping[bytes, int]) -> None:
+        self.keyboard, self.mapping = keyboard, dict(mapping)
         self.enabled = True
-        self.held: Optional[Tuple[bytes, int]] = None
-        self.deadline = 0
+        self.releases = False
         self.last: Optional[Tuple[bytes, int]] = None
+        self.since = 0
+        self.stepping: Optional[int] = None
+        self.next = self.until = 0
 
     def press(self, operands: bytes, sent: int, now: int) -> str:
         """Type a press the TV sent at ``sent``, which arrived ``now``; return what became of it, for the log."""
         pressed = button(operands)
-        repeat = self.last is not None and self.last[0] == pressed and 0 <= sent - self.last[1] <= self.after
+        pace = sent - self.last[1] if self.last is not None and self.last[0] == pressed else -1
+        held = 0 <= pace <= HELD_WITHIN
+        late = held and now - sent > HELD_WITHIN
         self.last = (pressed, sent)
+        if not held:
+            self.since = sent
+        if not held or late:
+            self.stepping = None
         if not self.enabled:
+            self.stepping = None
             return "not typed, as SteamOS's setting leaves the remote's keys off"
-        late = now - sent > self.after
-        if late and repeat:
-            return "a late repeat of a press already let go, dropped"
-        self.let_go()
         key = self.mapping.get(pressed)
         if not key:
             return "no key"
-        self.keyboard.key(key, 1)
         if late:
-            self.keyboard.key(key, 0)
-            return f"late, so key {key} pressed and let go at once"
-        self.held, self.deadline = (pressed, key), sent + self.after
-        return f"key {key} down"
+            return "a repeat that came too late, so not typed"
+        if held and pressed[0] not in MOVING | COUNTED and self.releases:
+            return "still held, so not typed again"
+        if held and pressed[0] in MOVING and sent - self.since >= STEPS_AFTER:
+            self.until = sent + min(HELD_WITHIN, max(SOONEST_END, pace * 13 // 10))
+            if self.stepping is None:
+                self.stepping, self.next = key, now + STEP
+                self.keyboard.tap(key)
+            return f"still held, so typing key {key} until it is let go"
+        self.keyboard.tap(key)
+        return f"typed key {key}"
 
-    def release(self) -> str:
-        """Type the TV's release; return what became of it, for the log."""
-        self.last = None
-        if self.held is None:
-            return "no key held"
-        key = self.held[1]
-        self.let_go()
-        return f"key {key} up"
+    def release(self) -> None:
+        self.releases, self.last, self.stepping = True, None, None
 
-    def due(self, now: int) -> Optional[str]:
-        """Let go of the held key once :data:`RELEASE_AFTER` has passed since the TV sent its press, and return a line
-        for the log when it does."""
-        if self.held is None or now < self.deadline:
-            return None
-        pressed, key = self.held
-        self.let_go()
-        return f"key {key} ({command_name(pressed)}) let go: the TV's release had not arrived {_milliseconds(self.after)} ms after its press"
+    def step(self, now: int) -> None:
+        """Type the key of the button held again, when it is time to, or stop once the TV has fallen silent."""
+        if self.stepping is None or now < min(self.next, self.until):
+            return
+        if now >= self.until:
+            self.stepping = None
+            return
+        self.next = now + STEP
+        self.keyboard.tap(self.stepping)
 
-    def wait(self, now: int, longest: float) -> float:
-        """Seconds until the held key is due, at most ``longest``."""
-        if self.held is None:
-            return longest
-        return max(0.0, min(longest, (self.deadline - now) / 1e9))
-
-    def let_go(self) -> None:
-        if self.held is not None:
-            key, self.held = self.held[1], None
-            self.keyboard.key(key, 0)
+    def wait(self, now: int) -> Optional[float]:
+        """The seconds until :meth:`step` has something to do, or ``None`` while no button is held."""
+        return None if self.stepping is None else max(0, min(self.next, self.until) - now) / 1e9
 
 
 def event(kind: int, code: int, value: int) -> bytes:
@@ -206,6 +218,7 @@ class Keyboard:
 
     def __init__(self, codes: Iterable[int], name: str, ids: Tuple[int, int, int, int], path: Path = UINPUT) -> None:
         self.fd = os.open(path, os.O_WRONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        self.free = 0.0
         try:
             fcntl.ioctl(self.fd, UI_SET_EVBIT, EV_KEY)
             for code in sorted(set(codes)):
@@ -216,8 +229,15 @@ class Keyboard:
             os.close(self.fd)
             raise
 
-    def key(self, code: int, value: int) -> None:
-        os.write(self.fd, event(EV_KEY, code, value) + event(EV_SYN, SYN_REPORT, 0))
+    def tap(self, code: int) -> None:
+        """Press the key ``code`` and let it go in one write. gamescope then reads both together, before it can give the
+        keyboard to another window, which would leave the key pressed for the one that had it. SDL and Qt take a press
+        that follows a release of the same key at once for the key's own repeat, so taps are :data:`TAP_GAP` seconds
+        apart."""
+        time.sleep(max(0.0, self.free - time.monotonic()))
+        sync = event(EV_SYN, SYN_REPORT, 0)
+        os.write(self.fd, event(EV_KEY, code, 1) + sync + event(EV_KEY, code, 0) + sync)
+        self.free = time.monotonic() + TAP_GAP
 
     def close(self) -> None:
         try:
@@ -341,7 +361,7 @@ def monitor(address: str, log: Callable[[str], None]) -> Optional[appmenu.Connec
 
 
 class Remote:
-    """What the service holds while it types the remote's keys: its connection to ``cecd``, its keyboard and the key held."""
+    """What the service holds while it types the remote's keys: its connection to ``cecd`` and its keyboard."""
 
     def __init__(self, connection: appmenu.Connection, home: Path, runtime: Path, make_keyboard: Callable[..., object],
                  devices: Path, log: Callable[[str], None]) -> None:
@@ -388,12 +408,10 @@ class Remote:
             keyboard.close()
             return False
         if self.keyboard is not None:
-            self.keys.let_go()
             self.keyboard.close()
         self.keyboard, self.keys = keyboard, Keys(keyboard, mapping)
         self.keys.enabled = self._switched_on()
-        self.log(f"typing the TV remote's keys on {name!r}, each let go {_milliseconds(RELEASE_AFTER)} ms after the TV's "
-                 f"last press; cecd's keyboard types nothing meanwhile"
+        self.log(f"typing the TV remote's buttons on {name!r}, each pressed and let go at once; cecd's keyboard types nothing meanwhile"
                  + ("" if self.keys.enabled else ", and while SteamOS's setting leaves the remote's keys off, neither does this one"))
         return True
 
@@ -417,7 +435,6 @@ class Remote:
             return self.take_over()
         enabled = self._switched_on()
         if enabled != self.keys.enabled:
-            self.keys.let_go()
             self.keys.enabled = enabled
             self.log("SteamOS's setting turned the remote's keys " + ("on" if enabled else "off"))
         return True
@@ -432,8 +449,6 @@ class Remote:
                 self.log(f"cecd could not reload: {exc}")
 
     def close(self) -> None:
-        if self.keys is not None:
-            self.keys.let_go()
         if self.keyboard is not None:
             self.keyboard.close()
             self.keyboard = None
@@ -473,8 +488,9 @@ class Remote:
         opcode = data[0]
         if opcode == PRESSED and len(data) > 1:
             return f"{_sender(initiator)} pressed {command_name(button(data[1:]))} ({data.hex(' ')}), {late}: {self.keys.press(data[1:], sent, now)}"
-        if opcode == RELEASED:
-            return f"{_sender(initiator)} let go ({data.hex(' ')}), {late}: {self.keys.release()}"
+        if opcode in (RELEASED, VENDOR_RELEASED):
+            self.keys.release()
+            return f"{_sender(initiator)} let go ({data.hex(' ')}), {late}"
         return f"{_sender(initiator)} sent {OPCODES.get(opcode, 'a message')} ({data.hex(' ')}), {late}"
 
 
@@ -482,10 +498,9 @@ def _print(line: str) -> None:
     print(line, flush=True)
 
 
-def serve(stopping: Callable[[], bool], environ: Mapping[str, str] = os.environ, log: Callable[[str], None] = _print,
-          make_keyboard: Callable[..., object] = Keyboard, devices: Path = INPUT_DEVICES, clock: Callable[[], int] = time.monotonic_ns,
-          interval: float = 0.5, ready: Callable[[], None] = lambda: None) -> int:
-    """Type the TV remote's keys until ``stopping()``; return the service's exit status.
+def serve(stop: int, environ: Mapping[str, str] = os.environ, log: Callable[[str], None] = _print,
+          make_keyboard: Callable[..., object] = Keyboard, devices: Path = INPUT_DEVICES, ready: Callable[[], None] = lambda: None) -> int:
+    """Type the TV remote's keys until the file descriptor ``stop`` has something to read; return the service's exit status.
 
     Where it cannot take the keys over, it leaves them to ``cecd`` and returns 0, so that systemd does not start it
     again; it returns 1 when it loses the bus or its keyboard, so that systemd does. ``ready()`` is called once it types
@@ -511,12 +526,16 @@ def serve(stopping: Callable[[], bool], environ: Mapping[str, str] = os.environ,
             return 0
         watcher = monitor(address, log)
         ready()
-        while not stopping():
+        while True:
             sockets = [connection.socket] + ([watcher.socket] if watcher else [])
-            readable = select.select(sockets, [], [], 0 if connection.pending else remote.keys.wait(clock(), interval))[0]
+            waiting = 0 if connection.pending else remote.keys.wait(time.monotonic_ns())
+            readable = select.select([stop, *sockets], [], [], waiting)[0]
+            if stop in readable:
+                return 0
             if connection.pending or connection.socket in readable:
                 for message in connection.messages():
-                    remote.handle(message, clock())
+                    remote.handle(message, time.monotonic_ns())
+            remote.keys.step(time.monotonic_ns())
             if watcher and watcher.socket in readable:
                 try:
                     lines = [line for line in map(called, watcher.messages()) if line]
@@ -526,12 +545,8 @@ def serve(stopping: Callable[[], bool], environ: Mapping[str, str] = os.environ,
                     watcher, lines = None, []
                 for line in lines:
                     log(line)
-            line = remote.keys.due(clock())
-            if line:
-                log(line)
-            if remote.recheck and remote.keys.held is None and not remote.check():
+            if remote.recheck and not remote.check():
                 return 0
-        return 0
     except (OSError, EOFError, *UNREADABLE) as exc:
         log(f"stopped typing the remote's keys: {exc}")
         return 1
@@ -571,25 +586,11 @@ def run(restoring: bool) -> int:
     """The service's command: type the keys until systemd stops it, or with ``restoring`` give ``cecd`` its keys back."""
     if restoring:
         return restore()
-    stopped: List[int] = []
+    stop, signalled = os.pipe2(os.O_CLOEXEC | os.O_NONBLOCK)
+    signal.set_wakeup_fd(signalled)
     for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-        signal.signal(number, lambda received, frame: stopped.append(received))
-    return serve(lambda: bool(stopped))
-
-
-def _available() -> bool:
-    return shutil.which("systemctl") is not None
-
-
-def _systemctl(*args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["systemctl", "--user", *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
-
-
-def _succeeds(*args: str) -> bool:
-    try:
-        return _systemctl(*args).returncode == 0
-    except OSError:
-        return False
+        signal.signal(number, lambda received, frame: None)
+    return serve(stop)
 
 
 def _unit(paths: Paths) -> bytes:
@@ -602,17 +603,13 @@ def install(paths: Paths) -> Optional[bool]:
 
     Returns whether the service is new or changed, or ``None`` when systemd could not enable it.
     """
-    if not _available():
+    if not systemd.available():
         return None
-    path = paths.systemd / f"{UNIT}.service"
-    content = _unit(paths)
-    changed = not path.is_file() or path.read_bytes() != content
-    if changed:
-        atomic_write_bytes(path, content)
-    if not (_succeeds("daemon-reload") and _succeeds("enable", f"{UNIT}.service")):
+    changed = atomic_write_bytes(paths.systemd / f"{UNIT}.service", _unit(paths))
+    if not (systemd.succeeds("daemon-reload") and systemd.succeeds("enable", f"{UNIT}.service")):
         return None
-    if _succeeds("is-active", "--quiet", CECD_UNIT):
-        _succeeds("restart", f"{UNIT}.service")
+    if systemd.succeeds("is-active", "--quiet", CECD_UNIT):
+        systemd.succeeds("restart", f"{UNIT}.service")
     return changed
 
 
@@ -620,20 +617,16 @@ def remove(paths: Paths, environ: Mapping[str, str] = os.environ) -> bool:
     """Stop and remove the service, which gives ``cecd`` its keys back; return whether it was installed."""
     path = paths.systemd / f"{UNIT}.service"
     found = path.exists()
-    if found and _available():
-        _succeeds("disable", "--now", f"{UNIT}.service")
-    path.unlink(missing_ok=True)
-    if found and _available():
-        _succeeds("daemon-reload")
+    if found:
+        systemd.succeeds("disable", "--now", f"{UNIT}.service")
+        path.unlink()
+        systemd.succeeds("daemon-reload")
     restore(environ, lambda line: None)
     return found
 
 
 def _state() -> str:
-    try:
-        return _systemctl("is-active", f"{UNIT}.service").stdout.strip() if _available() else ""
-    except OSError:
-        return ""
+    return systemd.state("is-active", f"{UNIT}.service")
 
 
 def running(paths: Paths) -> bool:
@@ -646,7 +639,7 @@ def status(paths: Paths) -> str:
         return "cecd's keyboard"
     state = _state()
     if state == "active":
-        return f"NonSteamApps' keyboard, each key let go {_milliseconds(RELEASE_AFTER)} ms after the TV's last press ({UNIT}.service)"
+        return f"NonSteamApps' keyboard, each button pressed and let go at once ({UNIT}.service)"
     return f"cecd's keyboard ({UNIT}.service {state or 'unknown'})"
 
 

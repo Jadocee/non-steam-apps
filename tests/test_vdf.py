@@ -165,7 +165,7 @@ class PairsVdfTests(unittest.TestCase):
         text = '\ufeff"controller_mappings"\n{\n\t"group" { "id" "0" }\n\t"group" { "id" "1" }\n\t"title" "A \\"B\\""\n}\n'
         pairs = vdf.loads_pairs(text)
         self.assertEqual(pairs, [("controller_mappings", [("group", [("id", "0")]), ("group", [("id", "1")]), ("title", 'A "B"')])])
-        self.assertEqual(vdf.loads_pairs(vdf.dumps_pairs(pairs)), pairs)
+        self.assertEqual(vdf.loads_pairs(vdf.dumps_text(pairs)), pairs)
 
     def test_malformed_pairs_raise(self):
         for broken in ('"a" {', '"a" }', '"a"', '"a" { "b" }'):

@@ -1,6 +1,7 @@
 import json
 import os
 import shutil
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -24,40 +25,42 @@ class ReleaseTests(unittest.TestCase):
         windows_only = {"tag_name": "KytyPS5-2026-11-03-1111111", "assets": [{"name": "KytyPS5-2026-11-03-1111111-Windows-x64.zip"}]}
         releases = [{"draft": True, "tag_name": "KytyPS5-2026-11-04-2222222"}, {"prerelease": True, "tag_name": "KytyPS5-2026-11-04-3333333"},
                     {"tag_name": "nightly"}, windows_only, _fakes.kyty_release(self.archive), _fakes.kyty_release(self.archive, OLDER)]
-        build = kyty.newest_build(releases)
+        build = kyty.Runtime(Path()).newest(releases)
         self.assertEqual((build.tag, build.size, build.published), (TAG, self.archive.stat().st_size, "2026-11-02T08:00:00Z"))
         self.assertTrue(build.url.startswith("https://github.com/KytyPS5/KytyPS5/releases/download/"))
-        self.assertEqual(kyty.describe(TAG), "2026-11-02 (dfec14a)")
+        self.assertEqual(kyty.Runtime(Path()).describe(TAG), "2026-11-02 (dfec14a)")
 
     def test_a_build_without_githubs_checksum_or_from_elsewhere_is_refused(self):
         for digest in ("", "md5:0123", "sha256:XYZ", None):
             with self.subTest(digest=digest):
                 release = _fakes.kyty_release(self.archive)
                 release["assets"][1]["digest"] = digest
-                with self.assertRaisesRegex(kyty.KytyError, "no SHA-256"):
-                    kyty.newest_build([release])
+                with self.assertRaisesRegex(builds.BuildError, "no SHA-256"):
+                    kyty.Runtime(Path()).newest([release])
         release = _fakes.kyty_release(self.archive)
         release["assets"][1]["browser_download_url"] = "https://example.org/kyty.tar.gz"
-        with self.assertRaisesRegex(kyty.KytyError, "not among"):
-            kyty.newest_build([release])
-        with self.assertRaisesRegex(kyty.KytyError, "has a Linux build"):
-            kyty.newest_build([])
+        with self.assertRaisesRegex(builds.BuildError, "not among"):
+            kyty.Runtime(Path()).newest([release])
+        with self.assertRaisesRegex(builds.BuildError, "has a build"):
+            kyty.Runtime(Path()).newest([])
 
-    def test_an_unpacked_build_may_only_hold_files_folders_and_links_inside_it(self):
-        root = Path(self.tmp.name) / "tree"
-        (root / "lib").mkdir(parents=True)
-        (root / "lib" / "libfoo.so.1").write_text("")
-        os.symlink("libfoo.so.1", root / "lib" / "libfoo.so")
-        kyty.check_tree(root)
-        for target in ("../../outside", "/etc/passwd"):
-            with self.subTest(target=target):
-                os.symlink(target, root / "lib" / "escape")
-                with self.assertRaises(kyty.KytyError):
-                    kyty.check_tree(root)
-                (root / "lib" / "escape").unlink()
-        os.mkfifo(root / "pipe")
-        with self.assertRaisesRegex(kyty.KytyError, "neither a file nor a folder"):
-            kyty.check_tree(root)
+    def test_an_archive_may_only_hold_files_folders_and_links_inside_it(self):
+        for name, kind, target in (("lib/up", tarfile.SYMTYPE, "../../outside"), ("lib/abs", tarfile.SYMTYPE, "/etc/passwd"), ("pipe", tarfile.FIFOTYPE, "")):
+            with self.subTest(name=name):
+                archive = Path(self.tmp.name) / f"{TAG}-Linux-x86_64.tar.gz"
+                with tarfile.open(archive, "w:gz") as tar:
+                    member = tarfile.TarInfo(name)
+                    member.type, member.linkname = kind, target
+                    tar.addfile(member)
+                with self.assertRaisesRegex(builds.BuildError, "could not unpack"):
+                    kyty.Runtime(Path(self.tmp.name) / "kytyps5").install(archive, verify=False)
+
+    def test_a_damaged_archive_is_refused_even_unchecked(self):
+        data = bytearray(self.archive.read_bytes())
+        data[len(data) // 2] ^= 1
+        self.archive.write_bytes(data)
+        with self.assertRaises((builds.BuildError, OSError)):
+            kyty.Runtime(Path(self.tmp.name) / "kytyps5").install(self.archive, verify=False)
 
 
 class RuntimeTests(unittest.TestCase):
@@ -71,7 +74,6 @@ class RuntimeTests(unittest.TestCase):
         patches = [
             mock.patch("nonsteamapps.builds.net.fetch_text", side_effect=lambda url, accept="": json.dumps(self.releases)),
             mock.patch("nonsteamapps.builds.net.download", side_effect=self.download),
-            mock.patch("nonsteamapps.builds.platform.machine", return_value="x86_64"),
         ]
         for patch in patches:
             patch.start()
@@ -114,20 +116,16 @@ class RuntimeTests(unittest.TestCase):
 
     def test_a_download_that_does_not_match_githubs_checksum_is_not_installed(self):
         self.releases = [_fakes.kyty_release(self.archives[TAG], digest="sha256:" + "f" * 64)]
-        with self.assertRaisesRegex(kyty.KytyError, "does not match"):
+        with self.assertRaisesRegex(builds.BuildError, "failed its check: the download does not have"):
             self.runtime.install()
         self.assertIsNone(self.runtime.current())
         self.assertEqual(self.runtime.versions(), [])
 
     def test_a_failed_download_is_reported_as_kytyps5s_own_error(self):
         with mock.patch("nonsteamapps.builds.net.download", side_effect=OSError("connection reset")):
-            with self.assertRaisesRegex(kyty.KytyError, "could not download .*connection reset"):
+            with self.assertRaisesRegex(builds.BuildError, "could not download .*connection reset"):
                 self.runtime.install()
         self.assertIsNone(self.runtime.current())
-
-    def test_only_x86_64_is_supported(self):
-        with mock.patch("nonsteamapps.builds.platform.machine", return_value="aarch64"), self.assertRaisesRegex(kyty.KytyError, "x86-64"):
-            self.runtime.install()
 
     def test_updates_keep_the_build_before_for_a_rollback_and_prune_older_ones(self):
         self.releases = [_fakes.kyty_release(self.archives[OLDER], OLDER, "2026-10-30T08:00:00Z")]
@@ -149,12 +147,12 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(self.downloads, [])
         other = kyty.Runtime(self.dir / "offline")
         with mock.patch("nonsteamapps.builds.net.fetch_text", side_effect=OSError("offline")):
-            with self.assertRaisesRegex(kyty.KytyError, "could not read"):
+            with self.assertRaisesRegex(builds.BuildError, "could not read"):
                 other.install(self.archives[TAG])
             self.assertEqual(other.install(self.archives[TAG], verify=False), TAG)
         renamed = self.dir / "kyty.tar.gz"
         shutil.copyfile(self.archives[TAG], renamed)
-        with self.assertRaisesRegex(kyty.KytyError, "not named like"):
+        with self.assertRaisesRegex(builds.BuildError, "not named like"):
             self.runtime.install(renamed)
 
 

@@ -11,12 +11,11 @@ as it was written.
 
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
 from typing import Dict, List
 
-from .fsutil import atomic_write_bytes, atomic_write_json
+from .fsutil import atomic_write_bytes, atomic_write_json, read_json
 
 NAME = "nonsteamapps"
 BEGIN = "# >>> NonSteamApps: its command on PATH >>>"
@@ -40,11 +39,7 @@ def bashrc(home: Path) -> Path:
 
 
 def _record(record: Path) -> Dict[str, bool]:
-    try:
-        data = json.loads(Path(record).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return {key: bool(value) for key, value in data.items()} if isinstance(data, dict) else {}
+    return {key: bool(value) for key, value in read_json(record).items()}
 
 
 def ours(link: Path, launcher: Path) -> bool:
@@ -84,8 +79,7 @@ def add_once(launcher: Path, home: Path, record: Path) -> List[str]:
                 atomic_write_bytes(path, (text + ("\n" if text and not text.endswith("\n") else "") + BLOCK).encode("utf-8"))
                 changed.append("bashrc")
             done["bashrc"] = True
-    if done != _record(record):
-        atomic_write_json(record, done)
+    atomic_write_json(record, done)
     return changed
 
 

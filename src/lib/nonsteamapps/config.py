@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import re
 import shlex
@@ -13,7 +12,7 @@ from pathlib import Path
 from typing import Dict, Iterable, List, Mapping, Optional, Set
 
 from . import device
-from .fsutil import atomic_write_json
+from .fsutil import atomic_write_json, read_json
 
 NAME = "nonsteamapps"
 SETTINGS_FILE = f"{NAME}.conf"
@@ -51,6 +50,14 @@ class Paths:
     @property
     def launcher(self) -> Path:
         return self.program / "bin" / NAME
+
+    @property
+    def command(self) -> str:
+        """What to type in a terminal to run NonSteamApps: its name where the shell finds it there, otherwise its path from ``~``."""
+        found = shutil.which(NAME)
+        if found and os.path.realpath(found) == os.path.realpath(self.launcher):
+            return NAME
+        return f"~/{self.launcher.relative_to(self.home)}" if self.launcher.is_relative_to(self.home) else str(self.launcher)
 
     @property
     def settings(self) -> Path:
@@ -262,11 +269,8 @@ class Record:
     @classmethod
     def load(cls, path: Path) -> "Record":
         """Read the record; one from before 3.2.1, which kept ``installed_flatpak`` in each app's entry, is read too."""
-        try:
-            data = json.loads(Path(path).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return cls(path)
-        apps = data.get("apps") if isinstance(data, dict) else None
+        data = read_json(path)
+        apps = data.get("apps")
         if not isinstance(apps, dict):
             return cls(path)
         entries = {key: value for key, value in apps.items() if isinstance(value, dict)}

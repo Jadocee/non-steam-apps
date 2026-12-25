@@ -20,9 +20,21 @@ from nonsteamapps import (
     __version__, apps, artwork, browser, cli, collection, compat, config, desktop, device, lichii, onpath, nx2, presence, remote, remotekeys, selfupdate,
     steam, ui, vdf,
 )
+from nonsteamapps.builds import Build, BuildError
 
 PSN_LOGIN = ("https://auth.api.sonyentertainmentnetwork.com/2.0/oauth/authorize?service_entity=urn:service-entity:psn&response_type=code"
              f"&client_id=c&redirect_uri={apps.PSN_SIGN_IN_ENDS}&scope=psn:clientapp referenceDataService:countryConfig.read&duid=d&")
+
+
+def change(call, root, accounts, *args, **kwargs):
+    """Open each account's shortcuts, call ``call`` on them and save them, unless it only plans."""
+    files = steam.open_shortcuts(root, accounts)
+    kwargs.pop("save", None)
+    found = call(files, *args, **kwargs)
+    for shortcuts in files.values() if not kwargs.get("dry_run") else ():
+        shortcuts.save()
+    return found
+
 
 
 class Exec(Exception):
@@ -66,13 +78,13 @@ class CliTestCase(unittest.TestCase):
         patches = [
             mock.patch.dict(os.environ, {**_fakes.environment(self.home, self.fake, wall=self.wall), **self.steam_command.env}, clear=True),
             mock.patch("nonsteamapps.steamclient.command", return_value=self.steam_command.command),
-            mock.patch("nonsteamapps.steamclient.running", return_value=False),
+            mock.patch("nonsteamapps.steamclient.clients", return_value={}),
             mock.patch("nonsteamapps.cli._firewall", side_effect=self.wall.firewall),
             mock.patch("nonsteamapps.cli._polkit", side_effect=_fakes.fake_polkit),
             mock.patch("nonsteamapps.cli._account", side_effect=lambda: _fakes.fake_account(self.home)),
         ]
         if not self.self_update:
-            patches.append(mock.patch("nonsteamapps.cli._update_program"))
+            patches.append(mock.patch("nonsteamapps.cli._update_program", return_value=True))
         self.watch = mock.patch("nonsteamapps.cli.x11.watch")
         patches.append(self.watch)
         patches.append(mock.patch("nonsteamapps.cli.appmenu.watch", return_value=False))
@@ -93,14 +105,15 @@ class CliTestCase(unittest.TestCase):
                                            ICON_THEMES=(self.system / "icons" / "breeze", self.system / "icons" / "hicolor")))
         self.downloads = {}
         patches.append(mock.patch("nonsteamapps.artwork.fetch", side_effect=self.download_icon))
+        patches.append(mock.patch("nonsteamapps.cli.Runtime.latest", return_value=Build("0.0.0.1")))
         patches.append(mock.patch("urllib.request.urlopen", side_effect=urllib.error.URLError("the tests reach no network")))
         self.reload_cecd = mock.MagicMock(return_value=True)
         patches.append(mock.patch("nonsteamapps.remote.reload_cecd", self.reload_cecd))
-        self.remote_calls = []
+        self.systemd_calls = []
         self.pactl = mock.MagicMock(return_value=None)
         patches.append(mock.patch("nonsteamapps.hdmiaudio._pactl", self.pactl))
-        patches.append(mock.patch("nonsteamapps.remotekeys._available", return_value=True))
-        patches.append(mock.patch("nonsteamapps.remotekeys._systemctl", side_effect=self.remote_systemctl))
+        patches.append(mock.patch("nonsteamapps.systemd.available", return_value=True))
+        patches.append(mock.patch("nonsteamapps.systemd.systemctl", side_effect=self.systemctl))
         for patch in patches:
             patch.start()
             self.addCleanup(patch.stop)
@@ -108,11 +121,18 @@ class CliTestCase(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def remote_systemctl(self, *args):
-        self.remote_calls.append(list(args))
+    def systemctl(self, *args):
+        self.systemd_calls.append(list(args))
         if args[0] == "is-active":
             return subprocess.CompletedProcess(args, 3, "inactive\n", "")
         return subprocess.CompletedProcess(args, 0, "", "")
+
+    @contextlib.contextmanager
+    def steam_in_game_mode(self):
+        """Steam running, and this program in a terminal opened from its library in Game Mode."""
+        with mock.patch("nonsteamapps.steamclient.clients", return_value={4242: "1"}), \
+                mock.patch("nonsteamapps.steamclient.in_game_mode", return_value=True):
+            yield
 
     def download_icon(self, url):
         if url not in self.downloads:
@@ -182,6 +202,13 @@ class CliTestCase(unittest.TestCase):
 
 
 class InstallTests(CliTestCase):
+    def test_the_backup_of_steams_shortcuts_is_the_file_from_before_the_install_however_many_apps_it_adds(self):
+        self.install("youtube")
+        path = steam.config_dir(self.root, ALPHA) / "shortcuts.vdf"
+        before = path.read_bytes()
+        self.install("signal", "vlc")
+        self.assertEqual(path.with_name(path.name + steam.BACKUP_SUFFIX).read_bytes(), before)
+
     def test_first_install_adds_every_app_for_every_account(self):
         self.install()
         self.assertEqual(
@@ -243,7 +270,7 @@ class InstallTests(CliTestCase):
     def test_apps_left_out_leave_the_progress_bars_count(self):
         with mock.patch("nonsteamapps.builds.net.fetch_text", side_effect=OSError("offline")):
             status, text = self.run_on_terminal("install", "localsend", "kytyps5", "--yes", "--no-auto-update")
-        self.assertEqual(status, 0, text)
+        self.assertEqual(status, 1, text)
         self.assertEqual(self.steps(text), ["1 of 5 · KytyPS5", "1 of 4 · KytyPS5", "2 of 4 · LocalSend", "3 of 4 · Firewall, TV remote and updates",
                                             "4 of 4 · Steam library"])
         self.assertIn("warning: KytyPS5 was not installed, so it is left out: could not read KytyPS5's releases from GitHub: offline", _fakes.screen(text))
@@ -310,7 +337,7 @@ class InstallTests(CliTestCase):
         with answers:
             self.assertEqual(self.run_cli("install", "--no-auto-update"), 1)
         self.assertEqual(asked[0], ("Set up YouTube (VacuumTube) again? It stays installed either way, with its sign-ins and data.", True))
-        self.assertIn(f"or update the apps you have with: {self.paths.launcher} update", self.errors)
+        self.assertIn(f"or update the apps you have with: {self.paths.command} update", self.errors)
         self.assertEqual(sorted(self.entries(ALPHA)), ["YouTube"])
 
     def test_an_installed_app_left_out_keeps_its_own_settings(self):
@@ -379,30 +406,26 @@ class InstallTests(CliTestCase):
         self.assertIn("unknown app 'kodi'", self.errors)
 
     def test_refuses_to_close_steam_in_game_mode(self):
-        with mock.patch("nonsteamapps.steamclient.running", return_value=True), \
-                mock.patch("nonsteamapps.steamclient.in_game_mode", return_value=True):
+        with self.steam_in_game_mode():
             self.assertEqual(self.run_cli("install", "youtube", "--yes", "--no-auto-update"), 1)
-        self.assertIn("Switch to Desktop Mode", self.errors)
+        self.assertEqual(config.Record.load(self.paths.record).managed(), ["youtube"])
+        self.assertRegex(self.errors, r"\nwarning: This terminal runs inside Steam.* Switch to Desktop Mode .*, then run: \S+ steam add\n$")
         self.assertFalse((steam.config_dir(self.root, ALPHA) / "shortcuts.vdf").exists())
+        self.assertEqual(self.steam_command.calls(), [])
 
     def test_update_timer_runs_the_launcher_weekly(self):
-        bin_dir = Path(self.tmp.name) / "bin"
-        bin_dir.mkdir()
-        calls = Path(self.tmp.name) / "systemctl.log"
-        (bin_dir / "systemctl").write_text(f'#!/bin/sh\necho "$*" >> "{calls}"\n')
-        (bin_dir / "systemctl").chmod(0o755)
-        service = self.paths.systemd / "nonsteamapps-update.service"
-        with mock.patch.dict(os.environ, {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}):
-            self.assertEqual(self.run_cli("install", "youtube", "--yes"), 0, self.errors)
-            self.assertIn(f'ExecStart="{self.paths.launcher}" update --quiet --apps-only\n', service.read_text())
-            self.assertIn("--user enable --now nonsteamapps-update.timer", calls.read_text())
-            service.write_text("from an older NonSteamApps")
-            reloads = calls.read_text().count("daemon-reload")
-            self.assertEqual(self.run_cli("update", "--yes"), 0, self.errors)
-            self.assertIn("update --quiet --apps-only", service.read_text())
-            self.assertEqual(calls.read_text().count("daemon-reload"), reloads + 1)
-            self.assertEqual(self.run_cli("install", "youtube", "--yes", "--no-auto-update"), 0, self.errors)
-        self.assertFalse((self.paths.systemd / "nonsteamapps-update.timer").exists())
+        timer, service = (self.paths.systemd / f"nonsteamapps-update.{kind}" for kind in ("timer", "service"))
+        self.assertEqual(self.run_cli("install", "youtube", "--yes"), 0, self.errors)
+        self.assertIn(f'ExecStart="{self.paths.launcher}" update --quiet --apps-only\n', service.read_text())
+        self.assertIn(["enable", "--now", timer.name], self.systemd_calls)
+        service.write_text("from an older NonSteamApps")
+        reloads = self.systemd_calls.count(["daemon-reload"])
+        self.assertEqual(self.run_cli("update", "--yes"), 0, self.errors)
+        self.assertIn("update --quiet --apps-only", service.read_text())
+        self.assertEqual(self.systemd_calls.count(["daemon-reload"]), reloads + 1)
+        self.assertEqual(self.run_cli("install", "youtube", "--yes", "--no-auto-update"), 0, self.errors)
+        self.assertIn(["disable", "--now", timer.name], self.systemd_calls)
+        self.assertFalse(timer.exists())
 
 
 class ExistingFlatpakTests(CliTestCase):
@@ -605,7 +628,7 @@ class LaunchTests(CliTestCase):
                 mock.patch("nonsteamapps.cli.x11.watch") as watch, \
                 mock.patch("nonsteamapps.cli.appmenu.watch", return_value=True) as menu:
             argv, _ = self.launch("bitwarden", "--steam-account", str(ALPHA))
-        watch.assert_called_once_with("bitwarden", os.getpid())
+        watch.assert_called_once_with(("bitwarden", "com.bitwarden.desktop"), os.getpid())
         menu.assert_called_once_with(os.getpid())
         self.assertIn("--env=DISPLAY_MODE=X11", argv)
         self.assertIn("--talk-name=com.canonical.AppMenu.Registrar", argv[:argv.index("com.bitwarden.desktop")])
@@ -628,7 +651,7 @@ class LaunchTests(CliTestCase):
             ["run", "--talk-name=com.canonical.AppMenu.Registrar", "im.riot.Riot", "--password-store=basic", "--storage-mode=allow-plaintext",
              "--enable-spatial-navigation", f"--profile=steam-{ALPHA}", "--force-device-scale-factor=3"],
         )
-        cli.x11.watch.assert_any_call("element", mock.ANY)
+        cli.x11.watch.assert_any_call(("element", "im.riot.Riot"), mock.ANY)
         self.assertTrue(cli.appmenu.watch.called)
         self.assertEqual(youtube[-1], "--force-device-scale-factor=2")
         with mock.patch("nonsteamapps.display.screen_height", return_value=2160):
@@ -662,7 +685,7 @@ class LaunchTests(CliTestCase):
             [self.fake.command, "run", "--command=env", "--talk-name=com.canonical.AppMenu.Registrar", "org.signal.Signal", f"XDG_CONFIG_HOME={folder}",
              "SIGNAL_PASSWORD_STORE=basic", "signal-desktop", "--enable-spatial-navigation", "--force-device-scale-factor=1.5"],
         )
-        cli.x11.watch.assert_any_call("signal", mock.ANY)
+        cli.x11.watch.assert_any_call(("signal", "org.signal.Signal"), mock.ANY)
         self.assertTrue(cli.appmenu.watch.called)
         self.assertEqual(json.loads((folder / "Signal/config.json").read_text()), {})
         redirect.assert_called_once_with(self.paths.log("signal"))
@@ -680,7 +703,7 @@ class LaunchTests(CliTestCase):
             self.fake.command, "run", "--command=env", "com.discordapp.Discord", f"XDG_CONFIG_HOME={folder}", "com.discordapp.Discord",
             "--password-store=basic", "--enable-spatial-navigation", "--force-device-scale-factor=3",
         ])
-        cli.x11.watch.assert_any_call("discord", mock.ANY)
+        cli.x11.watch.assert_any_call(("discord", "com.discordapp.Discord"), mock.ANY)
         self.assertFalse(cli.appmenu.watch.called)
         self.assertEqual(json.loads((folder / "discord/settings.json").read_text()), {"MINIMIZE_TO_TRAY": False})
 
@@ -695,7 +718,7 @@ class LaunchTests(CliTestCase):
                 mock.patch("nonsteamapps.display.screen_height", return_value=1080):
             argv, _ = self.launch("vlc", "--steam-account", str(ALPHA))
         self.assertEqual(argv[2:5], ["--command=env", "--env=QT_SCALE_FACTOR=1.5", "org.videolan.VLC"])
-        cli.x11.watch.assert_called_once_with("vlc", mock.ANY)
+        cli.x11.watch.assert_called_once_with(("vlc", "org.videolan.VLC"), mock.ANY)
 
     def test_bottles_starts_dark_full_screen_and_on_x11_in_game_mode(self):
         argv, _ = self.launch("bottles", "--steam-account", str(ALPHA))
@@ -706,7 +729,7 @@ class LaunchTests(CliTestCase):
         self.assertEqual(argv, [
             self.fake.command, "run", "--env=GDK_SCALE=3", "--env=GDK_BACKEND=x11", "--env=ADW_DEBUG_COLOR_SCHEME=prefer-dark", "com.usebottles.bottles",
         ])
-        cli.x11.watch.assert_called_once_with("bottles", mock.ANY)
+        cli.x11.watch.assert_called_once_with(("bottles", "com.usebottles.bottles"), mock.ANY)
         self.assertFalse((self.home / ".var/app/com.usebottles.bottles/config").exists())
 
     def test_jellyfin_and_localsend_are_scaled_for_a_tv_in_game_mode(self):
@@ -789,7 +812,7 @@ class LaunchTests(CliTestCase):
     def test_eden_starts_in_each_accounts_folder_full_screen_on_x11_and_scaled_for_a_tv(self):
         folder = self.home / f".var/app/dev.eden_emu.eden/data/eden-steam-{ALPHA}"
         games = self.home / "Games" / "Switch"
-        x11 = ["--socket=x11", "--nosocket=fallback-x11", "--env=QT_QPA_PLATFORM=xcb"]
+        x11 = ["--nosocket=fallback-x11", "--socket=x11", "--env=QT_QPA_PLATFORM=xcb"]
         argv, _ = self.launch("eden", "--steam-account", str(ALPHA))
         self.assertEqual(argv, [self.fake.command, "run", f"--cwd={folder}", f"--filesystem={games}:ro", *x11, "dev.eden_emu.eden", "-f"])
         settings = (folder / "user/config/qt-config.ini").read_text()
@@ -1003,7 +1026,7 @@ class SharedAppIdTests(CollectionCase):
             shared = self.paths.shared_app_link(app.id)
             shared.symlink_to(os.path.relpath(self.paths.launcher, shared.parent))
             spec = dataclasses.replace(cli._spec(self.paths, app), exe=str(shared))
-            for account, before, after in steam.move_shortcut(self.root, [ALPHA, BETA], [str(self.paths.app_link(app.id))], spec):
+            for account, before, after in change(steam.move_shortcut, self.root, [ALPHA, BETA], [str(self.paths.app_link(app.id))], spec):
                 old.setdefault(account, []).append(after)
         for account in (ALPHA, BETA):
             path = collection.storage_file(self.root, account)
@@ -1434,7 +1457,7 @@ class SteamPlayTests(CliTestCase):
         appid = steam.shortcut_appid(steam.quote(str(self.paths.app_link(app.id))), app.name)
         path = compat.config_file(self.root)
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(vdf.dumps_pairs([("InstallConfigStore", [("Software", [("Valve", [("Steam", [("CompatToolMapping", [
+        path.write_text(vdf.dumps_text([("InstallConfigStore", [("Software", [("Valve", [("Steam", [("CompatToolMapping", [
             (str(appid), [("name", tool), ("config", ""), ("priority", "250")]),
             ("1245620", [("name", "proton_9"), ("config", ""), ("priority", "250")]),
         ])])])])])]))
@@ -1478,8 +1501,8 @@ class SteamPlayTests(CliTestCase):
         self.assertEqual(self.reload_cecd.call_count, 1)
         unit = self.paths.systemd / f"{remotekeys.UNIT}.service"
         self.assertIn(f'ExecStart="{self.paths.launcher}" remote-keys\n', unit.read_text())
-        self.assertIn(["enable", "nonsteamapps-remote.service"], self.remote_calls)
-        self.assertIn("NonSteamApps types the TV remote's keys, each let go 550 ms after the TV's last press", self.errors)
+        self.assertIn(["enable", "nonsteamapps-remote.service"], self.systemd_calls)
+        self.assertIn("NonSteamApps types the TV remote's buttons, each key pressed and let go at once", self.errors)
         self.assertEqual(self.run_cli("update", "--yes", "--no-restart-steam"), 0, self.errors)
         self.assertEqual(self.reload_cecd.call_count, 1)
         fragment.unlink()
@@ -1492,7 +1515,7 @@ class SteamPlayTests(CliTestCase):
         self.assertIn("Put back cecd's own key mappings for the TV's remote", self.errors)
         self.assertEqual(self.reload_cecd.call_count, 3)
         self.assertFalse(unit.exists())
-        self.assertIn(["disable", "--now", "nonsteamapps-remote.service"], self.remote_calls)
+        self.assertIn(["disable", "--now", "nonsteamapps-remote.service"], self.systemd_calls)
         self.assertIn("cecd types the TV remote's keys itself again", self.errors)
 
     def test_remote_keyboard_off_leaves_the_keys_to_cecd(self):
@@ -1502,7 +1525,7 @@ class SteamPlayTests(CliTestCase):
         unit = self.paths.systemd / f"{remotekeys.UNIT}.service"
         self.assertTrue(unit.exists())
         self.assertEqual(self.run_cli("doctor"), 0, self.errors)
-        self.assertIn(f"TV remote  cecd's keyboard (nonsteamapps-remote.service inactive); see what it sent with: {self.paths.launcher} remote-log",
+        self.assertIn(f"TV remote  cecd's keyboard (nonsteamapps-remote.service inactive); see what it sent with: {self.paths.command} remote-log",
                       self.output)
         config.set_setting(self.paths.settings, remotekeys.SETTING, "off")
         self.assertEqual(self.run_cli("update", "--yes", "--no-restart-steam"), 0, self.errors)
@@ -1513,7 +1536,7 @@ class SteamPlayTests(CliTestCase):
         bin_dir = Path(self.tmp.name) / "bin"
         bin_dir.mkdir()
         arguments = Path(self.tmp.name) / "journalctl.args"
-        line = "Nov 30 21:30:00.000123 steamdeck nonsteamapps[42]: TV pressed up (44 01), 3 ms on the way: key 103 down"
+        line = "Nov 30 21:30:00.000123 steamdeck nonsteamapps[42]: TV pressed up (44 01), 3 ms on the way: typed key 103"
         (bin_dir / "journalctl").write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{arguments}"\necho "{line}"\n')
         (bin_dir / "journalctl").chmod(0o755)
         self.units.mkdir()
@@ -1708,7 +1731,7 @@ class HeliumAppTests(CliTestCase):
                 mock.patch("nonsteamapps.cli._redirect"), contextlib.redirect_stdout(io.StringIO()) as output:
             with self.assertRaises(Exec):
                 cli.main(["launch", "netflix", "--steam-account", str(BETA)], self.paths, self.flatpak)
-        self.assertIn(f"Netflix plays no protected video until Widevine's terms are accepted: run {self.paths.launcher} install netflix",
+        self.assertIn(f"Netflix plays no protected video until Widevine's terms are accepted: run {self.paths.command} install netflix",
                       output.getvalue())
         profile = self.paths.profiles / "netflix" / str(BETA)
         self.assertNotIn("helium-drm", (profile / "Default" / "Preferences").read_text())
@@ -1935,7 +1958,7 @@ class HeliumAppTests(CliTestCase):
                 mock.patch("nonsteamapps.display.screen_size", return_value=(1920, 1080)), \
                 mock.patch("nonsteamapps.cli.x11.watch") as watch:
             argv, _ = self.launch("helium", "--steam-account", str(ALPHA))
-            watch.assert_called_once_with("nonsteamapps-helium", os.getpid())
+            watch.assert_called_once_with(("nonsteamapps-helium",), os.getpid())
             self.assertIn("--window-size=1280,720", argv)
             self.assertIn("--window-position=0,0", argv)
             self.assertNotIn("--start-maximized", argv)
@@ -2079,7 +2102,7 @@ class KytyTests(CliTestCase):
 
     def test_kytyps5_starts_in_each_accounts_folder_with_its_saves_and_no_terminal_window(self):
         self.install("kytyps5")
-        self.assertIn("installing KytyPS5 2026-11-02 (dfec14a) without checking it against GitHub (--skip-verify)", self.errors)
+        self.assertIn("Installing KytyPS5 2026-11-02 (dfec14a) without checking that it is the project's own (--skip-verify)", self.errors)
         build = self.paths.kyty / "current"
         argv, environ, chdir, watch = self.launch_kyty()
         home = self.paths.profile("kytyps5", BETA)
@@ -2099,7 +2122,7 @@ class KytyTests(CliTestCase):
         self.assertNotIn("RESOURCE_NAME", environ)
         watch.assert_not_called()
         argv, environ, _, watch = self.launch_kyty(game_mode=True)
-        watch.assert_called_once_with("nonsteamapps-kytyps5", os.getpid())
+        watch.assert_called_once_with(("nonsteamapps-kytyps5",), os.getpid())
         self.assertEqual([environ[name] for name in ("RESOURCE_NAME", "SDL_APP_ID", "QT_QPA_PLATFORM", "SDL_VIDEO_DRIVER", "QT_SCALE_FACTOR")],
                          ["nonsteamapps-kytyps5", "nonsteamapps-kytyps5", "xcb", "x11", "1.5"])
         games = self.home / "Games" / "PS5"
@@ -2190,8 +2213,9 @@ class KytyTests(CliTestCase):
 
     def test_without_its_download_the_other_apps_are_installed_and_kytyps5_alone_fails(self):
         with mock.patch("nonsteamapps.builds.net.fetch_text", side_effect=OSError("offline")):
-            self.assertEqual(self.run_cli("install", "localsend", "kytyps5", "--yes", "--no-auto-update"), 0, self.errors)
+            self.assertEqual(self.run_cli("install", "localsend", "kytyps5", "--yes", "--no-auto-update"), 1, self.errors)
             self.assertIn("KytyPS5 was not installed, so it is left out", self.errors)
+            self.assertTrue(self.errors.endswith(f"warning: KytyPS5 was left out. To try again, run: {self.paths.command} install kytyps5\n"), self.errors)
             self.assertEqual(config.Record.load(self.paths.record).managed(), ["localsend"])
             self.assertNotEqual(self.run_cli("install", "kytyps5", "--yes", "--no-auto-update"), 0)
         self.assertIn("could not read KytyPS5's releases from GitHub: offline", self.errors)
@@ -2210,7 +2234,7 @@ class LichiiTests(CliTestCase):
     def test_lichii_starts_its_appimage_in_each_accounts_folder_set_up_as_eden_is(self):
         self.install("lichii")
         tag = cli._lichii(self.paths).current()
-        self.assertIn(f"installing Lichii {lichii.describe(tag)} without checking it against GitHub (--skip-verify)", self.errors)
+        self.assertIn(f"Installing Lichii {lichii.Runtime(Path()).describe(tag)} without checking that it is the project's own (--skip-verify)", self.errors)
         program = self.paths.lichii / "current" / lichii.PROGRAM
         folder = self.paths.profile("lichii", ALPHA)
         switch, games = self.home / "Games" / "Switch", self.home / "Games" / "Switch2"
@@ -2226,7 +2250,8 @@ class LichiiTests(CliTestCase):
         self.assertEqual(environ["QT_QPA_PLATFORM"], "xcb")
         settings = (folder / "user/config/qt-config.ini").read_text()
         for line in ("check_for_updates=false", "fullscreen=true", f"Paths\\gamedirs\\4\\path={switch}", f"Paths\\gamedirs\\5\\path={games}",
-                     "backend=1", "astc_recompression=2", "theme=lichii", "firstStart\\default=false", "firstStart=false"):
+                     "backend=1", "astc_recompression=2", "theme=lichii", "firstStart\\default=false", "firstStart=false",
+                     "automatic_reports_asked\\default=false", "automatic_reports_asked=true"):
             self.assertIn(line + "\n", settings)
         self.assertNotIn("colorful_dark", settings)
         self.assertEqual((lichii.build_number(tag), "last_seen_release" in settings), (0, False))
@@ -2254,6 +2279,10 @@ class LichiiTests(CliTestCase):
         self.install("lichii")
         self.launch_lichii()
         settings = self.paths.profile("lichii", ALPHA) / "user/config/qt-config.ini"
+        settings.write_text("".join(line for line in settings.read_text().splitlines(True) if "automatic_reports" not in line))
+        self.launch_lichii()
+        self.assertIn("automatic_reports_asked=true\n", settings.read_text())
+        self.assertNotIn("automatic_reports=", settings.read_text())
         switch, games, own = self.home / "Games" / "Switch", self.home / "Games" / "Switch2", self.home / "SD card"
         own.mkdir()
         settings.write_text(settings.read_text().replace(f"Paths\\gamedirs\\5\\path={games}", f"Paths\\gamedirs\\5\\path={own}"))
@@ -2281,9 +2310,9 @@ class LichiiTests(CliTestCase):
         self.assertEqual(self.run_cli("rollback", "lichii"), 0, self.errors)
         self.assertEqual(cli._lichii(self.paths).current(), installed)
         self.assertEqual(self.run_cli("doctor"), 0)
-        self.assertIn(f"Lichii     {lichii.describe(installed)} (also build 84)", self.output)
+        self.assertIn(f"Lichii     {lichii.Runtime(Path()).describe(installed)} (also build 84)", self.output)
         self.assertEqual(self.run_cli("list"), 0)
-        self.assertIn(f"Lichii {lichii.describe(installed)}, from its GitHub releases", self.output)
+        self.assertIn(f"Lichii {lichii.Runtime(Path()).describe(installed)}, from its GitHub releases", self.output)
 
     def test_removing_lichii_removes_its_builds_and_keeps_each_accounts_data_unless_purged(self):
         self.install("lichii")
@@ -2300,7 +2329,7 @@ class LichiiTests(CliTestCase):
 
     def test_without_its_download_the_other_apps_are_installed_and_lichii_alone_fails(self):
         with mock.patch("nonsteamapps.builds.net.fetch_text", side_effect=OSError("offline")):
-            self.assertEqual(self.run_cli("install", "localsend", "lichii", "--yes", "--no-auto-update"), 0, self.errors)
+            self.assertEqual(self.run_cli("install", "localsend", "lichii", "--yes", "--no-auto-update"), 1, self.errors)
             self.assertIn("Lichii was not installed, so it is left out", self.errors)
             self.assertEqual(config.Record.load(self.paths.record).managed(), ["localsend"])
             self.assertNotEqual(self.run_cli("install", "lichii", "--yes", "--no-auto-update"), 0)
@@ -2442,11 +2471,11 @@ class EdenNX2Tests(CliTestCase):
         folder = self.home / f".var/app/{nx2.APP_ID}/data/eden-steam-{ALPHA}"
         games = self.home / "Games" / "Switch2"
         argv, _ = self.launch("edennx2", "--steam-account", str(ALPHA))
-        self.assertEqual(argv, [self.fake.command, "run", f"--cwd={folder}", f"--filesystem={games}:ro", "--socket=x11", "--nosocket=fallback-x11",
-                                "--env=QT_QPA_PLATFORM=xcb", nx2.APP_ID, "-f"])
+        self.assertEqual(argv, [self.fake.command, "run", f"--cwd={folder}", f"--filesystem={games}:ro", "--nosocket=fallback-x11",
+                                "--socket=x11", "--env=QT_QPA_PLATFORM=xcb", nx2.APP_ID, "-f"])
         self.assertIn(f"Paths\\gamedirs\\4\\path={games}\n", (folder / "user/config/qt-config.ini").read_text())
         self.install("edennx2")
-        self.assertIn(f"Eden-NX2 {_fakes.NX2_COMMIT[:8]} (2026-10-29) is installed; {self.paths.launcher} update builds its newest source", self.errors)
+        self.assertIn(f"Eden-NX2 {_fakes.NX2_COMMIT[:8]} (2026-10-29) is installed; {self.paths.command} update installs a newer build", self.errors)
         self.assertEqual(self.builds(), 1)
 
     def test_a_manual_update_builds_the_branchs_newest_commit_and_rollback_switches_back(self):
@@ -2461,7 +2490,7 @@ class EdenNX2Tests(CliTestCase):
         self.assertEqual(self.builds(), 2)
         self.assertNotIn(nx2.APP_ID, [argument for call in self.fake.calls("update") if not any("--commit=" in a for a in call) for argument in call])
         self.assertEqual(self.run_cli("rollback", "edennx2"), 0, self.errors)
-        self.assertIn(f"Switched Eden-NX2 back to {_fakes.NX2_COMMIT[:8]} (2026-10-29); {self.paths.launcher} update switches", self.errors)
+        self.assertIn(f"Switched Eden-NX2 back to {_fakes.NX2_COMMIT[:8]} (2026-10-29); {self.paths.command} update switches", self.errors)
         self.assertEqual(cli._nx2(self.paths, self.flatpak).current().commit, _fakes.NX2_COMMIT)
         self.assertEqual(self.run_cli("list"), 0)
         self.assertIn(f"edennx2   in use     Eden-NX2 {_fakes.NX2_COMMIT[:8]} (2026-10-29), built here from its source (per-user Flatpak)", self.output)
@@ -2470,7 +2499,7 @@ class EdenNX2Tests(CliTestCase):
 
     def test_a_failed_build_leaves_eden_nx2_out_and_says_what_failed(self):
         with mock.patch.dict(os.environ, {"FAKE_FLATPAK_BUILD_FAIL": "cmake --build"}):
-            self.install("localsend", "edennx2")
+            self.assertEqual(self.run_cli("install", "localsend", "edennx2", "--yes", "--no-auto-update"), 1, self.errors)
             self.assertIn("Eden-NX2 was not installed, so it is left out: cmake --build failed with exit status 1", self.errors)
             self.assertIn("ninja: build stopped: subcommand failed.", self.errors)
             self.assertEqual(config.Record.load(self.paths.record).managed(), ["localsend"])
@@ -2484,7 +2513,7 @@ class EdenNX2Tests(CliTestCase):
     def test_removing_eden_nx2_uninstalls_it_and_deletes_its_source_and_builds(self):
         self.install("edennx2", "eden")
         self.assertEqual(self.run_cli("remove", "edennx2", "--yes", "--no-restart-steam"), 0, self.errors)
-        self.assertIn("Removed Eden-NX2's source, builds and build caches", self.errors)
+        self.assertIn("Removed Eden-NX2's builds", self.errors)
         self.assertNotIn(nx2.APP_ID, self.fake.apps())
         self.assertIn("dev.eden_emu.eden", self.fake.apps())
         self.assertFalse(self.paths.nx2.exists())
@@ -2517,7 +2546,7 @@ class UpdateTests(CliTestCase):
 
     def test_update_closes_steam_only_when_a_shortcut_must_change(self):
         self.install("localsend")
-        with mock.patch("nonsteamapps.steamclient.stop", return_value=False) as stop:
+        with mock.patch("nonsteamapps.steamclient.stop", return_value=None) as stop:
             self.assertEqual(self.run_cli("update", "--yes"), 0, self.errors)
             stop.assert_not_called()
             path = steam.config_dir(self.root, BETA) / "shortcuts.vdf"
@@ -2541,10 +2570,9 @@ class UpdateTests(CliTestCase):
         shortcuts = steam.ShortcutsFile.load(path)
         shortcuts.find(str(self.paths.app_link("localsend")))[0].set("StartDir", '"/somewhere/else"')
         shortcuts.save()
-        with mock.patch("nonsteamapps.steamclient.running", return_value=True), \
-                mock.patch("nonsteamapps.steamclient.in_game_mode", return_value=True):
-            self.assertEqual(self.run_cli("update", "--yes"), 0, self.errors)
-        self.assertIn("left the Steam library as it was: Steam is running in Game Mode", self.errors)
+        with self.steam_in_game_mode():
+            self.assertEqual(self.run_cli("update", "--yes"), 1, self.errors)
+        self.assertRegex(self.errors, r"warning: This terminal runs inside Steam.*, then run: \S+ update\n$")
         self.assertEqual(self.entries(ALPHA)["LocalSend"].get("StartDir"), '"/somewhere/else"')
 
     def test_on_a_terminal_a_progress_bar_counts_the_update_beneath_its_messages(self):
@@ -2556,7 +2584,7 @@ class UpdateTests(CliTestCase):
         self.assertIn("3 of 5 · Flathub apps · part 2 of 2, 50%, 1.0 MB/s", [line.split("%  ", 1)[1] for line in _fakes.bars(text)])
         self.assertEqual(self.fake.calls("update"), [["update", "--user", "-y", "rocks.shy.VacuumTube"]])
         screen = _fakes.screen(text)
-        self.assertIn(" ✓  Apps are up to date", screen)
+        self.assertIn(" ✓  The Flathub apps are up to date", screen)
         self.assertIn(" ✓  The Steam library is up to date", screen)
         self.assertEqual(screen[-1], "")
 
@@ -2622,11 +2650,35 @@ class SelfUpdateTests(CliTestCase):
         self.assertIn(f"Updated NonSteamApps from 2.0.0 to {__version__}", self.errors)
         self.assertIn("The Steam library is up to date", self.errors)
 
+    def test_an_update_goes_on_past_what_fails_says_so_and_ends_with_status_1(self):
+        self.install("youtube", "netflix")
+        failing = mock.patch("nonsteamapps.cli.Runtime.latest", side_effect=BuildError("GitHub names no latest release of Helium"))
+        for argv in (("update", "--yes"), ("update", "--quiet", "--apps-only")):
+            before = len(self.fake.calls("update"))
+            with self.subTest(argv), failing, mock.patch.dict(os.environ, {"FAKE_FLATPAK_FAIL": "update"}):
+                self.assertEqual(self.run_cli(*argv), 1, self.errors)
+            self.assertEqual(len(self.fake.calls("update")), before + 1)
+            self.assertIn("warning: Helium was not updated, so the version installed stays: GitHub names no latest release of Helium\n", self.errors)
+            self.assertIn("warning: The Flathub apps were not all updated: 'flatpak update", self.errors)
+            self.assertNotIn("up to date", self.errors.replace("The Steam library is up to date", ""))
+        self.assertEqual(self.run_cli("update", "--quiet", "--apps-only"), 0, self.errors)
+
+    def test_an_app_uninstalled_behind_nonsteamapps_back_is_named_at_each_update(self):
+        self.install("youtube", "localsend")
+        self.flatpak.uninstall("rocks.shy.VacuumTube")
+        self.assertEqual(self.run_cli("update", "--apps-only"), 0, self.errors)
+        self.assertIn(f"warning: YouTube's program, VacuumTube, is no longer installed, so its shortcut opens nothing. To install it again, "
+                      f"run: {self.paths.command} install youtube. To take it out of Steam, run: {self.paths.command} remove youtube\n", self.errors)
+        self.assertEqual(self.fake.calls("update")[-1][-1], "org.localsend.localsend_app")
+        with mock.patch("nonsteamapps.flatpak.subprocess.run", side_effect=OSError("no such file")):
+            self.assertEqual(self.run_cli("update", "--apps-only"), 1, self.errors)
+        self.assertNotIn("no longer installed", self.errors)
+
     def test_when_nonsteamapps_cannot_be_copied_the_apps_are_still_updated(self):
         self.install("localsend")
         self.make_source("#!/bin/bash\necho 'error: run the installer as your normal user' >&2\nexit 1\n")
-        self.assertEqual(self.run_cli("update", "--yes"), 0, self.errors)
-        self.assertIn("could not update NonSteamApps (error: run the installer as your normal user)", self.errors)
+        self.assertEqual(self.run_cli("update", "--yes"), 1, self.errors)
+        self.assertIn(f"NonSteamApps itself was not updated, so version {__version__} updates the apps: run the installer as your normal user", self.errors)
         self.assertIn("The Steam library is up to date", self.errors)
 
 

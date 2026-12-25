@@ -16,17 +16,19 @@ Eden's ``cpmfile.json``. Those downloads and the compiler's cache are kept for t
 from __future__ import annotations
 
 import fcntl
-import json
 import os
 import re
 import shutil
 import subprocess
 import time
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from . import flatpak, net, ui
+from .builds import BuildError
+from .fsutil import atomic_write_json, read_json
 
 APP_ID = "io.github.jadocee.nonsteamapps.EdenNX2"
 NAME = "Eden-NX2"
@@ -88,10 +90,6 @@ _FLATPAK_COMMIT = re.compile(r"[0-9a-f]{64}\Z")
 _PROGRESS = re.compile(r"\[(\d+)/(\d+)\]")
 
 
-class NX2Error(RuntimeError):
-    """Eden-NX2 could not be fetched, built, installed or switched."""
-
-
 @dataclass(frozen=True)
 class Build:
     """One build of Eden-NX2: the source ``commit`` it was built from, and ``flatpak``, the commit it became in the repository."""
@@ -121,7 +119,7 @@ def remote_refs(repository: str, fetch: Optional[Callable[[str], bytes]] = None)
         try:
             length = int(data[position:position + 4], 16)
         except ValueError as exc:
-            raise NX2Error(f"{repository} did not answer as a git repository") from exc
+            raise BuildError(f"{repository} did not answer as a git repository") from exc
         if length < 4:
             position += 4
             continue
@@ -196,19 +194,16 @@ def _show_progress(line: str, shown: Tuple[int, int]) -> Tuple[int, int]:
 
 
 class Builder:
-    """Eden-NX2's source, builds and caches under ``root``, and the Flatpak built from them.
+    """Eden-NX2's source, builds and caches under ``root``, and the Flatpak built from them."""
 
-    ``sandbox_options`` are added to every command run in the build sandbox, for a machine that needs more
-    in there than the SDK, such as a proxy's settings.
-    """
+    label = NAME
+    weekly = False
+    describe = staticmethod(describe)
 
-    def __init__(self, root: Path, command: str = "flatpak", repository: str = REPOSITORY, branch: str = BRANCH,
-                 sandbox_options: Sequence[str] = ()) -> None:
+    def __init__(self, root: Path, command: str = "flatpak", repository: str = REPOSITORY) -> None:
         self.root = Path(root)
         self.command = command
         self.repository = repository
-        self.branch = branch
-        self.sandbox_options = list(sandbox_options)
 
     @property
     def source(self) -> Path:
@@ -244,17 +239,11 @@ class Builder:
 
     def builds(self) -> List[Build]:
         """The builds the repository keeps, newest first."""
-        try:
-            data = json.loads(self.record.read_text(encoding="utf-8"))
-            names = [field.name for field in fields(Build)]
-            return [Build(**{name: str(entry.get(name, "")) for name in names}) for entry in data.get("builds", [])]
-        except (OSError, ValueError, TypeError, AttributeError):
-            return []
+        names = [field.name for field in fields(Build)]
+        return [Build(**{name: str(entry.get(name, "")) for name in names}) for entry in read_json(self.record).get("builds", [])]
 
     def _save(self, builds: Sequence[Build]) -> None:
-        partial = self.record.with_name(self.record.name + ".new")
-        partial.write_text(json.dumps({"builds": [asdict(build) for build in builds]}, indent=1) + "\n", encoding="utf-8")
-        os.replace(partial, self.record)
+        atomic_write_json(self.record, {"builds": [asdict(build) for build in builds]})
 
     def installed_commit(self) -> str:
         """The repository commit of the installed Flatpak, or "" when it is not installed."""
@@ -273,14 +262,15 @@ class Builder:
         try:
             refs = remote_refs(self.repository)
         except OSError as exc:
-            raise NX2Error(f"could not reach {self.repository}: {exc}") from exc
-        commit = refs.get(f"refs/heads/{self.branch}")
+            raise BuildError(f"could not reach {self.repository}: {exc}") from exc
+        commit = refs.get(f"refs/heads/{BRANCH}")
         if not commit:
-            raise NX2Error(f"{self.repository} has no branch {self.branch}")
+            raise BuildError(f"{self.repository} has no branch {BRANCH}")
         return commit
 
-    def update(self) -> Optional[Build]:
-        """Install the branch's newest commit, built here unless the repository keeps it; return it, or ``None`` when it is installed."""
+    def update(self, asked: bool = True) -> Optional[Build]:
+        """Install the branch's newest commit, built here unless the repository keeps it; return it, or ``None`` when it is installed.
+        The weekly update, which nobody ``asked`` for, leaves the build alone."""
         latest = self.latest()
         current = self.current()
         if current and current.commit == latest:
@@ -291,14 +281,14 @@ class Builder:
         return self.build(latest)
 
     def rollback(self) -> Build:
-        """Install the other build the repository keeps, and keep Flatpak from updating it."""
-        current = self.current()
-        others = [build for build in self.builds() if current and build.flatpak != current.flatpak]
-        if not others:
-            raise NX2Error(f"there is no other build of {NAME} to switch to")
-        self._call("update", "--user", "--noninteractive", "-y", f"--commit={others[0].flatpak}", APP_ID)
+        """Install the build before the installed one, where the repository keeps it, and keep Flatpak from updating it."""
+        builds, current = self.builds(), self.current()
+        older = builds[builds.index(current) + 1:] if current in builds else builds if current else []
+        if not older:
+            raise BuildError(f"no older build of {NAME} is kept to switch back to")
+        self._call("update", "--user", "--noninteractive", "-y", f"--commit={older[0].flatpak}", APP_ID)
         self._call("mask", "--user", APP_ID, check=False)
-        return others[0]
+        return older[0]
 
     def remove(self) -> None:
         """Forget the repository and delete the source, builds and caches; the Flatpak itself is uninstalled as other apps are."""
@@ -309,14 +299,14 @@ class Builder:
     def build(self, commit: str) -> Build:
         """Fetch ``commit``, build it, export it to the repository and install it from there."""
         if not _COMMIT.match(commit):
-            raise NX2Error(f"{commit!r} is not a full git commit")
+            raise BuildError(f"{commit!r} is not a full git commit")
         self.root.mkdir(parents=True, exist_ok=True)
-        with _Lock(self.root / ".lock"):
+        with _locked(self.root / ".lock"):
             missing = [f"{ref}//{RUNTIME_VERSION}" for ref in (SDK, RUNTIME) if not self._has(f"{ref}//{RUNTIME_VERSION}")]
             needed = BUILD_SPACE + (SDK_SPACE if missing else 0)
             free = shutil.disk_usage(self.root).free
             if free < needed:
-                raise NX2Error(f"building {NAME} needs about {needed >> 30} GB free in {self.root}; there are {free / (1 << 30):.1f} GB")
+                raise BuildError(f"building {NAME} needs about {needed >> 30} GB free in {self.root}; there are {free / (1 << 30):.1f} GB")
             self.log.write_text("", encoding="utf-8")
             started = time.monotonic()
             try:
@@ -331,7 +321,7 @@ class Builder:
                 self._sdk("cmake", "--install", f"{SANDBOX}/build")
                 rename_exports(self.stage / "files")
                 if not os.access(self.stage / "files" / "bin" / "eden", os.X_OK):
-                    raise NX2Error("the build installed no eden program")
+                    raise BuildError("the build installed no eden program")
                 self._call("build-finish", str(self.stage), *FINISH)
                 subject = f"{NAME} {build.commit[:8]}" + (f": {build.subject}" if build.subject else "")
                 self._call("build-export", f"--subject={subject}", str(self.repo), str(self.stage), FLATPAK_BRANCH)
@@ -339,9 +329,9 @@ class Builder:
                 built = Build(build.commit, build.date, build.subject, self._repo_commit(), time.strftime("%Y-%m-%dT%H:%M:%S%z"))
                 self._save([built, *[old for old in self.builds() if old.flatpak != built.flatpak]][:KEEP])
                 if not self._deploy(built):
-                    raise NX2Error(f"{APP_ID} was exported to {self.repo} but not installed from it")
-            except NX2Error as exc:
-                raise NX2Error(f"{exc}{self._tail()}") from None
+                    raise BuildError(f"{APP_ID} was exported to {self.repo} but not installed from it")
+            except BuildError as exc:
+                raise BuildError(f"{exc}{self._tail()}") from None
             finally:
                 shutil.rmtree(self.stage, ignore_errors=True)
                 shutil.rmtree(self.work, ignore_errors=True)
@@ -367,9 +357,9 @@ class Builder:
         try:
             commit = (self.repo / "refs" / "heads" / "app" / APP_ID / arch / FLATPAK_BRANCH).read_text(encoding="utf-8").strip()
         except OSError as exc:
-            raise NX2Error(f"the repository has no {APP_ID} after the export: {exc}") from exc
+            raise BuildError(f"the repository has no {APP_ID} after the export: {exc}") from exc
         if not _FLATPAK_COMMIT.match(commit):
-            raise NX2Error(f"the repository holds an unexpected commit for {APP_ID}: {commit!r}")
+            raise BuildError(f"the repository holds an unexpected commit for {APP_ID}: {commit!r}")
         return commit
 
     def _has(self, ref: str) -> bool:
@@ -403,7 +393,7 @@ class Builder:
         self._sdk(*git, "-c", "advice.detachedHead=false", "checkout", "-q", "--detach", "FETCH_HEAD")
         found, date, subject = (self._sdk(*git, "log", "-1", "--format=%H%x00%cI%x00%s", capture=True).strip().split("\0") + ["", ""])[:3]
         if found != commit:
-            raise NX2Error(f"git checked out {found[:12] or 'nothing'} instead of {commit[:12]}")
+            raise BuildError(f"git checked out {found[:12] or 'nothing'} instead of {commit[:12]}")
         return Build(commit, date, subject)
 
     def _sandbox(self, network: bool) -> List[str]:
@@ -419,7 +409,6 @@ class Builder:
             "--env=CCACHE_MAXSIZE=1G",
             f"--env=CFLAGS={flags}",
             f"--env=CXXFLAGS={flags}",
-            *self.sandbox_options,
         ]
         return options + (["--share=network"] if network else [])
 
@@ -453,7 +442,7 @@ class Builder:
                 process = subprocess.Popen(arguments, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                            text=True, errors="replace")
             except OSError as exc:
-                raise NX2Error(f"could not run {arguments[0]}: {exc}") from exc
+                raise BuildError(f"could not run {arguments[0]}: {exc}") from exc
             captured: List[str] = []
             shown = (0, 0)
             reader = flatpak.Progress() if follow else None
@@ -470,7 +459,7 @@ class Builder:
                         shown = _show_progress(line, shown)
                 status = process.wait()
         if status != 0 and check:
-            raise NX2Error(f"{label} failed with exit status {status}")
+            raise BuildError(f"{label} failed with exit status {status}")
         return "".join(captured)
 
     def _tail(self, lines: int = 20) -> str:
@@ -481,22 +470,12 @@ class Builder:
         return f"\nThe end of {self.log}:\n" + "\n".join(f"  {line}" for line in text[-lines:])
 
 
-class _Lock:
+@contextmanager
+def _locked(path: Path) -> Iterator[None]:
     """One build at a time: an exclusive lock on a file, given up when the build ends."""
-
-    def __init__(self, path: Path) -> None:
-        self.path = path
-        self.handle = None
-
-    def __enter__(self) -> "_Lock":
-        self.handle = open(self.path, "w")
+    with open(path, "w") as handle:
         try:
-            fcntl.flock(self.handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
-            self.handle.close()
-            raise NX2Error(f"another build of {NAME} is running") from None
-        return self
-
-    def __exit__(self, *exc) -> None:
-        fcntl.flock(self.handle, fcntl.LOCK_UN)
-        self.handle.close()
+            raise BuildError(f"another build of {NAME} is running") from None
+        yield

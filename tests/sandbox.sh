@@ -1,11 +1,8 @@
 #!/usr/bin/env bash
-# End-to-end check of the shipped scripts in a throwaway home: install.sh with a
-# fake flatpak, which also stands in for Eden-NX2's build, a running fake firewall, a
-# stand-in systemctl that reaches no real service,
-# stand-in Helium, KytyPS5 and Lichii releases and two Steam accounts, launches through the
-# links Steam runs, an update that keeps what the
-# user changed, an install that puts it back, and uninstall.sh. Needs bash,
-# python3 and xz.
+# End-to-end check of the shipped scripts in a throwaway home: install.sh with a fake flatpak, which also stands in for
+# Eden-NX2's build, a running fake firewall, a stand-in systemctl that reaches no real service, stand-in Helium, KytyPS5
+# and Lichii releases and two Steam accounts, launches through the links Steam runs, an update that keeps what the user
+# changed, an install that puts it back, and uninstall.sh. Needs bash, python3 and xz.
 set -Eeuo pipefail
 
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
@@ -18,6 +15,7 @@ trap 'rm -rf "$WORK"' EXIT
 
 run() {
     env -i HOME="$HOME_DIR" PATH="$WORK/bin:$PATH" USER=deck LANG=C.UTF-8 NO_COLOR=1 NONSTEAMAPPS_ALLOW_ROOT=1 NONSTEAMAPPS_DMI="$ROOT/tests/fakes/dmi/steam-machine" \
+        NONSTEAMAPPS_DEVICE_TREE="$WORK/no-device-tree" NONSTEAMAPPS_PROCESSOR=x86_64 \
         NONSTEAMAPPS_MACHINE_ID="$ROOT/tests/fakes/machine-id" \
         NONSTEAMAPPS_POLKIT_ROOT="$WORK/polkit" \
         FAKE_FLATPAK_STATE="$WORK/flatpak.json" FAKE_FLATPAK_LOG="$WORK/flatpak.log" FAKE_HELIUM_LOG="$WORK/helium.log" \
@@ -70,7 +68,7 @@ shortcuts = steam.ShortcutsFile.load(sys.argv[2])
 for entry in shortcuts.entries():
     if entry.get("AppName") == sys.argv[3]:
         entry.set("AppName", sys.argv[4])
-shortcuts.save(backup=False)
+shortcuts.save()
 EOF
 }
 
@@ -230,7 +228,7 @@ check "Prism Launcher starts dark and quits after the game" grep -qxF "QuitAfter
 check "Prism Launcher shares Minecraft's downloads" test "$(readlink "$PRISM/PrismLauncher-steam-222/assets")" == "../PrismLauncher/assets"
 EDEN="$HOME_DIR/.var/app/dev.eden_emu.eden/data"
 run "$LINKS/eden" --steam-account 222
-check "Eden started full screen, portable and on X11, in the account's folder, with its games folder" grep -qF "[\"run\", \"--cwd=$EDEN/eden-steam-222\", \"--filesystem=$HOME_DIR/Games/Switch:ro\", \"--socket=x11\", \"--nosocket=fallback-x11\", \"--env=QT_QPA_PLATFORM=xcb\", \"dev.eden_emu.eden\", \"-f\"]" "$WORK/flatpak.log"
+check "Eden started full screen, portable and on X11, in the account's folder, with its games folder" grep -qF "[\"run\", \"--cwd=$EDEN/eden-steam-222\", \"--filesystem=$HOME_DIR/Games/Switch:ro\", \"--nosocket=fallback-x11\", \"--socket=x11\", \"--env=QT_QPA_PLATFORM=xcb\", \"dev.eden_emu.eden\", \"-f\"]" "$WORK/flatpak.log"
 check "Eden lists ~/Games/Switch among its game folders" grep -qxF "Paths\\gamedirs\\4\\path=$HOME_DIR/Games/Switch" "$EDEN/eden-steam-222/user/config/qt-config.ini"
 check "Eden starts dark, with Steam's controller mapped" grep -qxF 'player_0_button_a="engine:sdl,port:0,guid:03000000de280000ff11000001000000,button:1"' "$EDEN/eden-steam-222/user/config/qt-config.ini"
 check "Eden shares the keys, firmware and installed games" test "$(readlink "$EDEN/eden-steam-222/user/keys")" == "../../eden/keys" -a -d "$EDEN/eden/nand/user/Contents/registered"
@@ -238,7 +236,7 @@ check "Eden runs on Vulkan, on the first graphics chip" grep -qxF "backend=1" "$
 printf 'header_key = 00\n' > "$EDEN/eden/keys/prod.keys"
 NX2="$HOME_DIR/.var/app/$NX2_ID/data"
 run "$LINKS/edennx2" --steam-account 222
-check "Eden-NX2 started as Eden does, from its own Flatpak, with its own games folder" grep -qF "[\"run\", \"--cwd=$NX2/eden-steam-222\", \"--filesystem=$HOME_DIR/Games/Switch2:ro\", \"--socket=x11\", \"--nosocket=fallback-x11\", \"--env=QT_QPA_PLATFORM=xcb\", \"$NX2_ID\", \"-f\"]" "$WORK/flatpak.log"
+check "Eden-NX2 started as Eden does, from its own Flatpak, with its own games folder" grep -qF "[\"run\", \"--cwd=$NX2/eden-steam-222\", \"--filesystem=$HOME_DIR/Games/Switch2:ro\", \"--nosocket=fallback-x11\", \"--socket=x11\", \"--env=QT_QPA_PLATFORM=xcb\", \"$NX2_ID\", \"-f\"]" "$WORK/flatpak.log"
 check "Eden-NX2 lists ~/Games/Switch2 among its game folders" grep -qxF "Paths\\gamedirs\\4\\path=$HOME_DIR/Games/Switch2" "$NX2/eden-steam-222/user/config/qt-config.ini"
 check "Eden-NX2 took the keys installed in Eden, so it does not ask for them" cmp -s "$EDEN/eden/keys/prod.keys" "$NX2/eden-steam-222/user/keys/prod.keys"
 check "Eden-NX2 runs on Vulkan" grep -qxF "backend=1" "$NX2/eden-steam-222/user/config/qt-config.ini"
@@ -314,13 +312,12 @@ VACUUMTUBE="$HOME_DIR/.var/app/rocks.shy.VacuumTube/config/VacuumTube-steam-222/
 echo "==> update keeps what the user changed"
 rename_shortcut 222 YouTube "My Tube"
 python3 -I -c 'import json, sys; data = json.load(open(sys.argv[1])); data["disabled_tabs"] = []; json.dump(data, open(sys.argv[1], "w"))' "$VACUUMTUBE"
-run env HTTPS_PROXY=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9 "$PROGRAM/bin/nonsteamapps" update --yes >"$WORK/update.log" 2>&1 || {
-    cat "$WORK/update.log"
-    exit 1
-}
+status=0
+run "$PROGRAM/bin/nonsteamapps" update --yes >"$WORK/update.log" 2>&1 || status=$?
+check "update carried on without what it could not download, and ended with status 1" test "$status" -eq 1 -a -n "$(grep -F "The Flathub apps are up to date" "$WORK/update.log")"
 check "update copied NonSteamApps from the clone it was installed from, then handed over" grep -qE "NonSteamApps [0-9.]+ is up to date" "$WORK/update.log"
 check "update added no app" test "$(find "$PROGRAM/apps" -type l | wc -l)" -eq 33
-check "update kept the Eden-NX2 build it could not compare with its branch" grep -qF "could not update Eden-NX2, so the build installed stays" "$WORK/update.log"
+check "update kept the Eden-NX2 build it could not compare with its branch" grep -qF "Eden-NX2 was not updated, so the version installed stays" "$WORK/update.log"
 check "update kept the renamed shortcut" shortcut_named 222 "My Tube"
 check "update kept VacuumTube's tabs as the user set them" test "$(json_value "$VACUUMTUBE" disabled_tabs)" == "[]"
 

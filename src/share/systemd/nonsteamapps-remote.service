@@ -1,5 +1,5 @@
 [Unit]
-Description=NonSteamApps: types the TV remote's keys, each let go soon after the TV's last press
+Description=NonSteamApps: types the TV remote's buttons, each key pressed and let go at once
 After=cecd.service
 PartOf=cecd.service
 StartLimitIntervalSec=300

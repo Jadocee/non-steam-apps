@@ -48,8 +48,6 @@ class FlatpakTests(unittest.TestCase):
             self.flatpak.installed(),
             {"rocks.shy.VacuumTube": Installed("2.0.1", "user"), "im.riot.Riot": Installed("", "system")},
         )
-        self.assertEqual(self.flatpak.installation("im.riot.Riot"), "system")
-        self.assertIsNone(self.flatpak.installation("org.jellyfin.JellyfinDesktop"))
 
     def test_installs_into_the_user_installation_from_flathub(self):
         self.flatpak.install("org.jellyfin.JellyfinDesktop")
@@ -60,7 +58,7 @@ class FlatpakTests(unittest.TestCase):
                 ["install", "--user", "--noninteractive", "-y", "flathub", "org.jellyfin.JellyfinDesktop"],
             ],
         )
-        self.assertEqual(self.flatpak.installation("org.jellyfin.JellyfinDesktop"), "user")
+        self.assertEqual(self.flatpak.installed()["org.jellyfin.JellyfinDesktop"].installation, "user")
 
     def test_failures_raise_and_listing_failures_mean_nothing_installed(self):
         with mock.patch.dict(os.environ, {"FAKE_FLATPAK_FAIL": "install"}):
@@ -121,7 +119,7 @@ class FlatpakTests(unittest.TestCase):
             ["install", "--user", "-y", "flathub", "org.jellyfin.JellyfinDesktop"],
         ])
         self.assertEqual(self.fake.state_value("fancy_output"), "0")
-        self.assertEqual(self.flatpak.installation("org.jellyfin.JellyfinDesktop"), "user")
+        self.assertEqual(self.flatpak.installed()["org.jellyfin.JellyfinDesktop"].installation, "user")
         drawn = [line.split("%", 1)[1] for line in _fakes.bars(terminal.getvalue())]
         self.assertEqual(drawn[:4], ["  1 of 2 · Jellyfin", "  1 of 2 · Jellyfin · part 1 of 2, 0%", "  1 of 2 · Jellyfin · part 1 of 2, 50%, 1.0 MB/s",
                                      "  1 of 2 · Jellyfin · part 1 of 2, 100%, 1.0 MB/s"])
@@ -149,9 +147,9 @@ class FlatpakTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"TERM": "xterm", "FAKE_FLATPAK_FAIL": "install"}), mock.patch.object(ui, "_COLOUR", False), \
                 contextlib.redirect_stderr(terminal), ui.progress(1):
             ui.step("Jellyfin")
-            with self.assertRaisesRegex(FlatpakError, "'flatpak install --user -y flathub org.jellyfin.JellyfinDesktop' failed with exit status 1"):
+            with self.assertRaisesRegex(FlatpakError, "^install failed$"):
                 self.flatpak.install("org.jellyfin.JellyfinDesktop")
-        self.assertEqual(_fakes.screen(terminal.getvalue()), ["    error: install failed", ""])
+        self.assertNotIn("install failed", "\n".join(_fakes.screen(terminal.getvalue())))
 
     def test_missing_command_is_reported(self):
         missing = Flatpak("/nonexistent/flatpak")

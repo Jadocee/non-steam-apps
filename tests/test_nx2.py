@@ -39,7 +39,7 @@ class RefsTests(unittest.TestCase):
         self.assertEqual(len(refs), 5)
 
     def test_an_answer_that_is_not_git_is_refused(self):
-        with self.assertRaisesRegex(nx2.NX2Error, "did not answer as a git repository"):
+        with self.assertRaisesRegex(nx2.BuildError, "did not answer as a git repository"):
             nx2.remote_refs(REPOSITORY, fetch=lambda url: b"<html><body>Just a moment...</body></html>")
         self.assertEqual(nx2.remote_refs(REPOSITORY, fetch=lambda url: b""), {})
 
@@ -48,10 +48,10 @@ class RefsTests(unittest.TestCase):
         with mock.patch("nonsteamapps.nx2.remote_refs", return_value={"refs/heads/eden-nx2": NEWER, "refs/heads/master": COMMIT}):
             self.assertEqual(builder.latest(), NEWER)
         with mock.patch("nonsteamapps.nx2.remote_refs", return_value={"refs/heads/master": COMMIT}), \
-                self.assertRaisesRegex(nx2.NX2Error, "has no branch eden-nx2"):
+                self.assertRaisesRegex(nx2.BuildError, "has no branch eden-nx2"):
             builder.latest()
         with mock.patch("nonsteamapps.nx2.remote_refs", side_effect=OSError("timed out")), \
-                self.assertRaisesRegex(nx2.NX2Error, "could not reach"):
+                self.assertRaisesRegex(nx2.BuildError, "could not reach"):
             builder.latest()
 
 
@@ -220,14 +220,14 @@ class BuilderTests(unittest.TestCase):
     def test_a_failed_step_keeps_the_build_installed_and_shows_the_end_of_the_log(self):
         first = self.quietly(self.builder.build, COMMIT)
         with mock.patch.dict(os.environ, {"FAKE_FLATPAK_BUILD_FAIL": "cmake --build"}), \
-                self.assertRaisesRegex(nx2.NX2Error, r"(?s)cmake --build failed with exit status 1\nThe end of .*build.log:.*ninja: build stopped"):
+                self.assertRaisesRegex(nx2.BuildError, r"(?s)cmake --build failed with exit status 1\nThe end of .*build.log:.*ninja: build stopped"):
             self.quietly(self.builder.build, NEWER)
         self.assertEqual((self.builder.current(), self.builder.builds()), (first, [first]))
         self.assertFalse((self.root / "app").exists() or (self.root / "build").exists())
-        with mock.patch.dict(os.environ, {"FAKE_FLATPAK_GIT_HEAD": THIRD}), self.assertRaisesRegex(nx2.NX2Error, "git checked out 333333333333 instead of c0ffee00d15e"):
+        with mock.patch.dict(os.environ, {"FAKE_FLATPAK_GIT_HEAD": THIRD}), self.assertRaisesRegex(nx2.BuildError, "git checked out 333333333333 instead of c0ffee00d15e"):
             self.quietly(self.builder.build, NEWER)
 
-    def test_update_builds_only_when_the_branch_moves_and_rollback_switches_between_the_two_builds_kept(self):
+    def test_update_builds_only_when_the_branch_moves_and_rollback_switches_back_to_the_build_before(self):
         first = self.quietly(self.builder.update)
         self.assertIsNone(self.quietly(self.builder.update))
         self.branch = NEWER
@@ -239,25 +239,27 @@ class BuilderTests(unittest.TestCase):
         self.assertEqual(self.quietly(self.builder.update), second)
         self.assertEqual((len(self.fake.calls("build-export")), self.fake.state_value("masked")), (exports, []))
         self.quietly(self.builder.rollback)
+        with self.assertRaisesRegex(nx2.BuildError, "no older build"):
+            self.builder.rollback()
         self.branch = THIRD
         third = self.quietly(self.builder.update)
         self.assertEqual((self.builder.current(), self.builder.builds()), (third, [third, second]))
         self.assertEqual(self.fake.calls("build-update-repo")[-1][1:3], ["--prune", "--prune-depth=1"])
 
-    def test_rollback_needs_another_build_and_only_full_commits_are_built(self):
-        with self.assertRaisesRegex(nx2.NX2Error, "no other build"):
+    def test_rollback_needs_an_older_build_and_only_full_commits_are_built(self):
+        with self.assertRaisesRegex(nx2.BuildError, "no older build"):
             self.builder.rollback()
         self.quietly(self.builder.build, COMMIT)
-        with self.assertRaisesRegex(nx2.NX2Error, "no other build"):
+        with self.assertRaisesRegex(nx2.BuildError, "no older build"):
             self.builder.rollback()
-        with self.assertRaisesRegex(nx2.NX2Error, "is not a full git commit"):
+        with self.assertRaisesRegex(nx2.BuildError, "is not a full git commit"):
             self.builder.build(COMMIT[:8])
 
     def test_one_build_at_a_time_and_only_with_room_for_it(self):
         self.root.mkdir()
-        with nx2._Lock(self.root / ".lock"), self.assertRaisesRegex(nx2.NX2Error, "another build of Eden-NX2 is running"):
+        with nx2._locked(self.root / ".lock"), self.assertRaisesRegex(nx2.BuildError, "another build of Eden-NX2 is running"):
             self.builder.build(COMMIT)
-        with mock.patch.multiple("nonsteamapps.nx2", BUILD_SPACE=1 << 60), self.assertRaisesRegex(nx2.NX2Error, r"needs about \d+ GB free"):
+        with mock.patch.multiple("nonsteamapps.nx2", BUILD_SPACE=1 << 60), self.assertRaisesRegex(nx2.BuildError, r"needs about \d+ GB free"):
             self.builder.build(COMMIT)
         self.assertEqual(self.fake.calls("build-init"), [])
 

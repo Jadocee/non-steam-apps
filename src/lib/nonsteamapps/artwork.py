@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from . import devtools, net
-from .fsutil import atomic_write_bytes, atomic_write_json
+from .fsutil import atomic_write_bytes, atomic_write_json, read_json
 
 VERSION = 1
 SLOTS: Tuple[Tuple[str, str, int, int], ...] = (
@@ -332,8 +332,10 @@ class Browser:
         self._last += 1
         try:
             os.write(self._writer, devtools.command(self._last, method, params, session))
+        except BrokenPipeError as exc:
+            raise BrowserError("the browser closed its DevTools pipe") from exc
         except OSError as exc:
-            raise BrowserError(f"could not reach the browser: {exc}") from exc
+            raise BrowserError("the browser closed its DevTools pipe") from exc
         deadline = time.monotonic() + (timeout or self.timeout)
         while True:
             reply = self._message(deadline)
@@ -491,22 +493,11 @@ class Studio:
 
     def files(self, app_id: str) -> Dict[str, Path]:
         """The artwork made for ``app_id`` with its own icon, by slot, or nothing while any of it is missing or out of date."""
-        folder = self.folder / app_id
-        try:
-            record = json.loads((folder / RECORD).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return {}
-        found = {slot: folder / name for slot, name, _, _ in SLOTS}
-        if not isinstance(record, dict) or record.get("version") != VERSION or not all(path.is_file() for path in found.values()):
-            return {}
-        return found
+        found = {slot: self.folder / app_id / name for slot, name, _, _ in SLOTS}
+        return found if self._record(app_id).get("version") == VERSION and all(path.is_file() for path in found.values()) else {}
 
     def _record(self, app_id: str) -> dict:
-        try:
-            record = json.loads((self.folder / app_id / RECORD).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return {}
-        return record if isinstance(record, dict) else {}
+        return read_json(self.folder / app_id / RECORD)
 
     def origin(self, app_id: str) -> str:
         """Where the icon of the artwork made for ``app_id`` came from, and which slots its project's own artwork fills, as
@@ -516,7 +507,7 @@ class Studio:
         record = self._record(app_id)
         kind, _, location = str(record.get("source", "")).partition(":")
         icon = f"the icon {urllib.parse.urlsplit(location).netloc} names" if kind == "site" else location
-        official = sorted(record.get("official") or {}) if isinstance(record.get("official"), dict) else []
+        official = sorted(record.get("official") or {})
         return icon + (f"; its project's own library artwork for the {', '.join(official)}" if official else "")
 
     def forget(self, app_id: str) -> None:
@@ -557,11 +548,8 @@ class Studio:
         """Put the icon ``source`` names in the app's folder, as ``original`` with its file type; return it and its SHA-256."""
         folder = self.folder / app_id
         folder.mkdir(parents=True, exist_ok=True)
-        if source.kind == "file":
-            candidates = [source.location]
-        elif source.kind == "url":
-            candidates = [source.location]
-        else:
+        candidates = [source.location]
+        if source.kind == "site":
             candidates = self._site_icons(source.location, [source.manifest] if source.manifest else [])
             if not candidates:
                 raise ArtworkError(f"{urllib.parse.urlsplit(source.location).netloc} names no icon")
@@ -592,7 +580,7 @@ class Studio:
         address is the same, otherwise downloaded and checked. A slot whose artwork cannot be had, or is smaller than
         :data:`MIN_ART` pixels, is left out, and gets NonSteamApps' design.
         """
-        known = record.get("official") if isinstance(record.get("official"), dict) else {}
+        known = record.get("official") or {}
         found: Dict[str, Tuple[Path, str, str]] = {}
         for slot, url in sorted(official.items()):
             entry = known.get(slot) if isinstance(known.get(slot), dict) else {}
@@ -629,7 +617,7 @@ class Studio:
         official = dict(official or {})
         record = self._record(app_id)
         complete = bool(self.files(app_id))
-        known = record.get("official") if isinstance(record.get("official"), dict) else {}
+        known = record.get("official") or {}
         same_art = official == {slot: entry.get("url") for slot, entry in known.items() if isinstance(entry, dict)}
         if complete and same_art and record.get("source") == source.key and source.kind != "file" and not refresh:
             return "kept"
@@ -644,10 +632,9 @@ class Studio:
         art = self._official(app_id, official, record, refresh)
         drawn_art = {slot: entry.get("sha256") for slot, entry in known.items() if isinstance(entry, dict)}
         entries = {slot: {"url": url, "sha256": sha, "file": path.name} for slot, (path, sha, url) in art.items()}
-        updated = {"version": VERSION, "source": source.key, "icon": digest, "file": icon.name, "official": entries}
+        updated = {"version": VERSION, "source": source.key, "icon": digest, "official": entries}
         if complete and digest == record.get("icon") and {slot: sha for slot, (_, sha, _) in art.items()} == drawn_art:
-            if updated != record:
-                atomic_write_json(self.folder / app_id / RECORD, updated)
+            atomic_write_json(self.folder / app_id / RECORD, updated)
             return "kept"
         colours = COLOURS.get(app_id, ("#1a9fff", "#66c0f4"))
         browser, session = self._page()

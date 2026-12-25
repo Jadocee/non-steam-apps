@@ -73,5 +73,5 @@ def clear(root: Path, appids: Iterable[int], everything: bool = False) -> Dict[i
     mapping[:] = kept
     path = config_file(root)
     shutil.copy2(path, path.with_name(path.name + BACKUP_SUFFIX))
-    atomic_write_bytes(path, vdf.dumps_pairs(data).encode("utf-8"))
+    atomic_write_bytes(path, vdf.dumps_text(data).encode("utf-8"))
     return found

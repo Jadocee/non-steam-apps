@@ -10,10 +10,10 @@ import re
 import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from . import vdf
-from .fsutil import atomic_copy, atomic_write_bytes, atomic_write_json
+from .fsutil import atomic_write_bytes, atomic_write_json, read_json
 
 STEAM_ID64_BASE = 76561197960265728
 MAX_ACCOUNT_ID = 0xFFFFFFFF
@@ -27,7 +27,6 @@ ARTWORK_SLOTS = {
     "icon": "{appid}_icon",
 }
 ARTWORK_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp", ".ico")
-LOGO_PINS = ("BottomLeft", "UpperLeft", "CenterCenter", "UpperCenter", "BottomCenter")
 ACCOUNT_PLACEHOLDER = "{account}"
 _ACCOUNT_OPTION = re.compile(r"(?:^|\s)--steam-account(?:=|\s+)\d+(?=\s|$)")
 
@@ -42,41 +41,6 @@ class ShortcutSpec:
     exe: str
     start_dir: str
     launch_options: str = ""
-    icon: str = ""
-    overlay: bool = False
-
-
-@dataclass
-class LogoPosition:
-    pin: str = "BottomLeft"
-    width_pct: float = 50.0
-    height_pct: float = 50.0
-
-    @classmethod
-    def parse(cls, text: str) -> "LogoPosition":
-        """Parse ``PIN[:WIDTH[:HEIGHT]]``, for example ``BottomLeft:42:60``."""
-        parts = text.split(":")
-        pin = next((name for name in LOGO_PINS if name.lower() == parts[0].strip().lower()), None)
-        if pin is None:
-            raise SteamError(f"unknown logo pin {parts[0]!r}; expected one of {', '.join(LOGO_PINS)}")
-        try:
-            numbers = [float(part) for part in parts[1:3]]
-        except ValueError as exc:
-            raise SteamError(f"invalid logo size in {text!r}") from exc
-        if any(not 0 < number <= 100 for number in numbers):
-            raise SteamError(f"logo size percentages must be within (0, 100]: {text!r}")
-        width, height = (numbers + [50.0, 50.0])[:2] if numbers else (50.0, 50.0)
-        return cls(pin, width, height)
-
-    def to_json(self) -> dict:
-        return {
-            "nVersion": 1,
-            "logoPosition": {
-                "pinnedPosition": self.pin,
-                "nWidthPct": self.width_pct,
-                "nHeightPct": self.height_pct,
-            },
-        }
 
 
 @dataclass
@@ -88,19 +52,10 @@ class ShortcutResult:
     artwork: List[Path] = field(default_factory=list)
     changed: bool = True
 
-    @property
-    def game_id(self) -> int:
-        return game_id(self.appid)
-
 
 def shortcut_appid(exe: str, name: str) -> int:
     """Return the unsigned 32-bit ID Steam derives for a non-Steam shortcut."""
     return (zlib.crc32((exe + name).encode("utf-8")) & 0xFFFFFFFF) | 0x80000000
-
-
-def game_id(appid: int) -> int:
-    """Return the 64-bit ID used by ``steam://rungameid/`` URLs."""
-    return (to_unsigned32(appid) << 32) | 0x02000000
 
 
 def to_signed32(value: int) -> int:
@@ -134,25 +89,9 @@ def steam_root_candidates(home: Optional[Path] = None) -> List[Path]:
     return [home / ".local/share/Steam", home / ".steam/steam", home / ".steam/root"]
 
 
-def find_steam_root(explicit: Optional[str] = None, home: Optional[Path] = None) -> Optional[Path]:
+def find_steam_root(home: Optional[Path] = None) -> Optional[Path]:
     """Locate the native Steam installation that owns ``userdata``."""
-    if explicit:
-        path = Path(explicit).expanduser()
-        if not path.is_dir():
-            raise SteamError(f"Steam directory not found: {path}")
-        return path.resolve()
-    seen = set()
-    for candidate in steam_root_candidates(home):
-        try:
-            resolved = candidate.resolve()
-        except OSError:
-            continue
-        if resolved in seen:
-            continue
-        seen.add(resolved)
-        if (resolved / "userdata").is_dir():
-            return resolved
-    return None
+    return next((candidate.resolve() for candidate in steam_root_candidates(home) if (candidate / "userdata").is_dir()), None)
 
 
 def library_folders(root: Path) -> List[Path]:
@@ -269,12 +208,12 @@ def _new_entry(appid: int, spec: ShortcutSpec) -> vdf.KeyValues:
     entry.set("AppName", spec.name, vdf.STRING)
     entry.set("Exe", quote(spec.exe), vdf.STRING)
     entry.set("StartDir", quote(spec.start_dir), vdf.STRING)
-    entry.set("icon", spec.icon, vdf.STRING)
+    entry.set("icon", "", vdf.STRING)
     entry.set("ShortcutPath", "", vdf.STRING)
     entry.set("LaunchOptions", spec.launch_options, vdf.STRING)
     entry.set("IsHidden", 0, vdf.INT32)
     entry.set("AllowDesktopConfig", 1, vdf.INT32)
-    entry.set("AllowOverlay", int(spec.overlay), vdf.INT32)
+    entry.set("AllowOverlay", 0, vdf.INT32)
     entry.set("OpenVR", 0, vdf.INT32)
     entry.set("Devkit", 0, vdf.INT32)
     entry.set("DevkitGameID", "", vdf.STRING)
@@ -294,6 +233,7 @@ class ShortcutsFile:
         self.root = root
         if not isinstance(self.root.get("shortcuts"), vdf.KeyValues):
             self.root.set("shortcuts", vdf.KeyValues(), vdf.MAP)
+        self.saved = self.dumps()
 
     @classmethod
     def load(cls, path: Path) -> "ShortcutsFile":
@@ -304,6 +244,10 @@ class ShortcutsFile:
         except vdf.VdfError as exc:
             raise SteamError(f"{path} is not a valid shortcuts file: {exc}") from exc
         return cls(path, root)
+
+    @property
+    def changed(self) -> bool:
+        return self.dumps() != self.saved
 
     @property
     def shortcuts(self) -> vdf.KeyValues:
@@ -327,7 +271,7 @@ class ShortcutsFile:
         """Add or refresh the shortcut whose executable is ``spec.exe``.
 
         ``overwrite`` sets the name and launch options back to ``spec``; without it, a name
-        the user gave and options they added stay. The overlay always follows ``spec``.
+        the user gave and options they added stay. Steam's overlay is always turned off.
         """
         matches = self.find(spec.exe)
         if not matches:
@@ -345,9 +289,7 @@ class ShortcutsFile:
         entry.set("StartDir", quote(spec.start_dir))
         options = spec.launch_options if overwrite else merge_launch_options(str(entry.get("LaunchOptions", "")), spec.launch_options)
         entry.set("LaunchOptions", options)
-        entry.set("AllowOverlay", int(spec.overlay), vdf.INT32)
-        if spec.icon:
-            entry.set("icon", spec.icon)
+        entry.set("AllowOverlay", 0, vdf.INT32)
         appid = self.entry_appid(entry)
         if appid is None:
             appid = shortcut_appid(quote(spec.exe), str(entry.get("AppName", spec.name)))
@@ -377,11 +319,18 @@ class ShortcutsFile:
         for index, entry in enumerate(entries):
             self.shortcuts.set(str(index), entry, vdf.MAP)
 
-    def save(self, backup: bool = True) -> None:
-        data = self.dumps()
-        if backup and self.path.exists():
-            atomic_write_bytes(self.path.with_name(self.path.name + BACKUP_SUFFIX), self.path.read_bytes())
-        atomic_write_bytes(self.path, data)
+    def save(self) -> None:
+        """Write the file, if anything in it changed, with a backup of the file as it was."""
+        if self.changed:
+            if self.path.exists():
+                atomic_write_bytes(self.path.with_name(self.path.name + BACKUP_SUFFIX), self.path.read_bytes())
+            self.saved = self.dumps()
+            atomic_write_bytes(self.path, self.saved)
+
+
+def open_shortcuts(root: Path, accounts: Iterable[int]) -> Dict[int, ShortcutsFile]:
+    """Each account's shortcuts, read once, to change with the functions below and then to save."""
+    return {account: ShortcutsFile.load(config_dir(root, account) / "shortcuts.vdf") for account in accounts}
 
 
 def artwork_targets(grid_dir: Path, appid: int) -> Iterable[Path]:
@@ -401,24 +350,19 @@ class ArtworkRecord:
     """What NonSteamApps last wrote into Steam's grid folders, by file, to tell its artwork from artwork chosen since."""
 
     def __init__(self, path: Optional[Path] = None) -> None:
-        self.path = Path(path) if path else None
-        self.files: Dict[str, str] = {}
-        try:
-            data = json.loads(self.path.read_text(encoding="utf-8")) if self.path else {}
-        except (OSError, ValueError):
-            data = {}
-        if isinstance(data, dict):
-            self.files = {name: digest for name, digest in data.items() if isinstance(digest, str)}
+        self.path = path
+        self.files: Dict[str, str] = read_json(path) if path else {}
 
-    def note(self, path: Path) -> None:
-        self.files[str(path)] = _digest(Path(path).read_bytes())
+    def write(self, path: Path, data: bytes) -> None:
+        atomic_write_bytes(path, data)
+        self.files[str(path)] = _digest(data)
 
-    def custom(self, path: Path, wanted: Optional[str] = None) -> bool:
-        """Whether ``path`` holds something NonSteamApps neither wrote nor would write now (``wanted``, a digest)."""
-        if not Path(path).is_file():
+    def custom(self, path: Path, wanted: Optional[bytes] = None) -> bool:
+        """Whether ``path`` holds something NonSteamApps neither wrote nor would write now (``wanted``)."""
+        if not path.is_file():
             return False
-        digest = _digest(Path(path).read_bytes())
-        return digest != self.files.get(str(path)) and digest != wanted
+        held = path.read_bytes()
+        return held != wanted and _digest(held) != self.files.get(str(path))
 
     def moved(self, old: Path, new: Path) -> None:
         """Follow a file NonSteamApps wrote from ``old`` to ``new``."""
@@ -430,56 +374,42 @@ class ArtworkRecord:
             atomic_write_json(self.path, {name: digest for name, digest in sorted(self.files.items()) if Path(name).is_file()})
 
 
-def _artwork_plan(grid_dir: Path, appid: int, sources: Dict[str, Path], record: ArtworkRecord, keep_custom: bool) -> Dict[str, Tuple[Path, Path]]:
-    """Map each slot to write to its source and destination; with ``keep_custom``, slots holding the user's artwork are left out."""
-    plan: Dict[str, Tuple[Path, Path]] = {}
-    for slot, source in sources.items():
-        if slot not in ARTWORK_SLOTS:
-            raise SteamError(f"unknown artwork slot {slot!r}")
-        source = Path(source)
-        if not source.is_file():
-            raise SteamError(f"artwork file not found: {source}")
-        stem = ARTWORK_SLOTS[slot].format(appid=appid)
-        destination = grid_dir / f"{stem}{source.suffix.lower() or '.png'}"
-        if keep_custom:
-            wanted = _digest(source.read_bytes())
-            candidates = [grid_dir / f"{stem}{extension}" for extension in ARTWORK_EXTENSIONS]
-            if any(record.custom(path, wanted if path == destination else None) for path in candidates):
-                continue
-        plan[slot] = (source, destination)
-    return plan
-
-
 def install_artwork(
     grid_dir: Path,
     appid: int,
     sources: Dict[str, Path],
-    logo_position: Optional[LogoPosition] = None,
+    logo_size: Optional[Tuple[float, float]] = None,
     record: Optional[ArtworkRecord] = None,
     keep_custom: bool = False,
+    dry_run: bool = False,
 ) -> Dict[str, Path]:
-    """Copy artwork into Steam's grid folder using the names Steam looks up, and note it in ``record``.
+    """Put artwork into Steam's grid folder under the names Steam looks up, and note it in ``record``; return where, by slot.
 
-    With ``keep_custom``, a slot, or the logo position, holding artwork the user chose since stays as it is.
+    ``logo_size`` is how much of the hero's width and height the logo may take, in per cent, from its bottom left.
+    With ``keep_custom``, a slot, or the logo's size, holding what the user chose since stays as it is. With ``dry_run``
+    nothing is written.
     """
     appid = to_unsigned32(appid)
-    grid_dir = Path(grid_dir)
     record = record if record is not None else ArtworkRecord()
     installed: Dict[str, Path] = {}
-    for slot, (source, destination) in _artwork_plan(grid_dir, appid, sources, record, keep_custom).items():
-        for extension in ARTWORK_EXTENSIONS:
-            stale = destination.with_suffix(extension)
-            if stale != destination and stale.exists():
-                stale.unlink()
-        atomic_copy(source, destination)
-        record.note(destination)
+    for slot, source in sources.items():
+        data = source.read_bytes()
+        stem = ARTWORK_SLOTS[slot].format(appid=appid)
+        destination = grid_dir / f"{stem}{source.suffix}"
+        others = [path for extension in ARTWORK_EXTENSIONS if (path := grid_dir / f"{stem}{extension}") != destination and path.exists()]
+        if keep_custom and (record.custom(destination, data) or any(map(record.custom, others))):
+            continue
         installed[slot] = destination
-    if logo_position is not None:
+        if not dry_run:
+            for stale in others:
+                stale.unlink()
+            record.write(destination, data)
+    if logo_size and not dry_run:
         destination = grid_dir / f"{appid}.json"
-        content = json.dumps(logo_position.to_json(), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-        if not (keep_custom and record.custom(destination, _digest(content))):
-            atomic_write_bytes(destination, content)
-            record.note(destination)
+        place = {"pinnedPosition": "BottomLeft", "nWidthPct": logo_size[0], "nHeightPct": logo_size[1]}
+        content = json.dumps({"nVersion": 1, "logoPosition": place}, separators=(",", ":")).encode("utf-8")
+        if not (keep_custom and record.custom(destination, content)):
+            record.write(destination, content)
             installed["logo_position"] = destination
     return installed
 
@@ -519,75 +449,56 @@ def collect_artwork(directory: Path) -> Dict[str, Path]:
 
 
 def add_shortcut(
-    root: Path,
-    accounts: Sequence[int],
+    files: Mapping[int, ShortcutsFile],
     spec: ShortcutSpec,
     artwork: Optional[Dict[str, Path]] = None,
-    logo_position: Optional[LogoPosition] = None,
+    logo_size: Optional[Tuple[float, float]] = None,
     overwrite: bool = True,
-    backup: bool = True,
     record: Optional[ArtworkRecord] = None,
     create: bool = True,
     dry_run: bool = False,
-    save: bool = True,
 ) -> List[ShortcutResult]:
-    """Create or refresh the shortcut and its artwork for every account in ``accounts``.
+    """Create or refresh the shortcut and its artwork for every account in ``files``, whose files the caller saves.
 
     ``overwrite`` makes the shortcut, its icon and its artwork NonSteamApps' again. Without it, what the
     user changed stays (see :meth:`ShortcutsFile.upsert` and :func:`install_artwork`), and without ``create``
-    an account that lacks the shortcut is skipped. ``dry_run`` writes nothing and ``save=False`` writes only
-    the artwork; each result says whether the shortcut itself changed.
+    an account that lacks the shortcut is skipped. With ``dry_run`` the artwork is not written; each result says
+    whether the shortcut itself changed.
     """
     results = []
     record = record if record is not None else ArtworkRecord()
-    for account in accounts:
-        directory = config_dir(root, account)
-        shortcuts = ShortcutsFile.load(directory / "shortcuts.vdf")
+    for account, shortcuts in files.items():
         if not create and not shortcuts.find(spec.exe):
             continue
-        before = shortcuts.dumps() if shortcuts.path.exists() else b""
+        before = shortcuts.dumps()
         options = spec.launch_options.replace(ACCOUNT_PLACEHOLDER, str(account))
         entry, appid, created = shortcuts.upsert(dataclasses.replace(spec, launch_options=options), overwrite=overwrite)
-        grid = directory / "grid"
-        if dry_run:
-            planned = _artwork_plan(grid, to_unsigned32(appid), artwork or {}, record, not overwrite)
-            installed = {slot: destination for slot, (_, destination) in planned.items()}
-        else:
-            installed = install_artwork(grid, appid, artwork or {}, logo_position, record, keep_custom=not overwrite)
+        grid = shortcuts.path.with_name("grid")
+        wanted = {slot: path for slot, path in (artwork or {}).items() if slot == "icon" or not dry_run}
+        installed = install_artwork(grid, appid, wanted, logo_size, record, keep_custom=not overwrite, dry_run=dry_run)
         icon = installed.get("icon")
         if icon and (overwrite or str(entry.get("icon", "")) in ("", str(icon))):
             entry.set("icon", str(icon))
-        changed = shortcuts.dumps() != before
-        if changed and save and not dry_run:
-            shortcuts.save(backup=backup)
-        files = [] if dry_run else list(installed.values())
-        results.append(ShortcutResult(account, appid, str(entry.get("AppName", spec.name)), created, files, changed))
+        results.append(ShortcutResult(account, appid, str(entry.get("AppName", spec.name)), created,
+                                      [] if dry_run else list(installed.values()), shortcuts.dumps() != before))
     return results
 
 
-def move_shortcut(root: Path, accounts: Sequence[int], old: Sequence[str], spec: ShortcutSpec, record: Optional[ArtworkRecord] = None,
-                  backup: bool = True, dry_run: bool = False) -> List[Tuple[int, int, int]]:
+def move_shortcut(files: Mapping[int, ShortcutsFile], old: Sequence[str], spec: ShortcutSpec,
+                  record: Optional[ArtworkRecord] = None) -> List[Tuple[int, int, int]]:
     """Point each account's shortcut whose executable is one of ``old`` at ``spec.exe``, under the app ID Steam derives
     from it, with its artwork, so that it stays as it was but for the play time Steam counted under the old ID.
 
     A name the user gave stays, and so does artwork chosen in Steam. Where the account already has a shortcut for
     ``spec.exe``, or more than one for ``old``, the others go, with their artwork. Returns ``(account, old app ID,
-    new app ID)`` for each shortcut moved; ``dry_run`` changes nothing and returns 0 for the new IDs.
+    new app ID)`` for each shortcut moved.
     """
     moved = []
-    for account in accounts:
-        directory = config_dir(root, account)
-        path = directory / "shortcuts.vdf"
-        if not path.exists():
-            continue
-        shortcuts = ShortcutsFile.load(path)
+    for account, shortcuts in files.items():
         found = [entry for exe in old for entry in shortcuts.find(exe)]
         if not found:
             continue
-        if dry_run:
-            moved.extend((account, shortcuts.entry_appid(entry) or 0, 0) for entry in found)
-            continue
-        grid = directory / "grid"
+        grid = shortcuts.path.with_name("grid")
         keep = None if shortcuts.find(spec.exe) else found[0]
         for entry in found:
             before = shortcuts.entry_appid(entry)
@@ -607,37 +518,18 @@ def move_shortcut(root: Path, accounts: Sequence[int], old: Sequence[str], spec:
                     entry.set("icon", icons[icon])
                 moved.append((account, before, after))
         shortcuts._renumber()
-        shortcuts.save(backup=backup)
     return moved
 
 
-def remove_shortcut(root: Path, accounts: Sequence[int], exe: str, backup: bool = True) -> List[ShortcutResult]:
+def remove_shortcut(files: Mapping[int, ShortcutsFile], exe: str) -> List[ShortcutResult]:
     results = []
-    for account in accounts:
-        directory = config_dir(root, account)
-        path = directory / "shortcuts.vdf"
-        if not path.exists():
-            continue
-        shortcuts = ShortcutsFile.load(path)
+    for account, shortcuts in files.items():
         names = {shortcuts.entry_appid(entry): str(entry.get("AppName", "")) for entry in shortcuts.find(exe)}
-        removed = shortcuts.remove(exe)
-        if not removed and not names:
-            continue
-        shortcuts.save(backup=backup)
-        for appid in removed:
-            artwork = remove_artwork(directory / "grid", appid)
-            results.append(ShortcutResult(account, appid, names.get(appid, ""), False, artwork))
+        for appid in shortcuts.remove(exe):
+            results.append(ShortcutResult(account, appid, names[appid], False, remove_artwork(shortcuts.path.with_name("grid"), appid)))
     return results
 
 
-def shortcut_status(root: Path, accounts: Sequence[int], exe: str) -> List[ShortcutResult]:
-    results = []
-    for account in accounts:
-        path = config_dir(root, account) / "shortcuts.vdf"
-        if not path.exists():
-            continue
-        for entry in ShortcutsFile.load(path).find(exe):
-            appid = ShortcutsFile.entry_appid(entry)
-            if appid is not None:
-                results.append(ShortcutResult(account, appid, str(entry.get("AppName", ""))))
-    return results
+def shortcut_status(files: Mapping[int, ShortcutsFile], exe: str) -> List[ShortcutResult]:
+    return [ShortcutResult(account, appid, str(entry.get("AppName", ""))) for account, shortcuts in files.items() for entry in shortcuts.find(exe)
+            if (appid := shortcuts.entry_appid(entry)) is not None]

@@ -7,8 +7,10 @@ from pathlib import Path
 from unittest import mock
 
 import _fakes
-from nonsteamapps import helium, net
-from nonsteamapps.helium import HeliumError, Runtime
+import _paths
+from nonsteamapps import net
+from nonsteamapps.builds import Build, BuildError
+from nonsteamapps.helium import Runtime
 
 
 def gpg(home, *args, **kwargs):
@@ -38,7 +40,7 @@ class SignatureTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_a_signed_archive_installs(self):
-        self.assertTrue(self.runtime.verify(self.archive))
+        self.assertEqual(self.runtime.flaw(self.archive, Build("0.0.0.1")), "")
         self.assertEqual(self.runtime.install(self.archive), "0.0.0.1")
         self.assertEqual(self.runtime.current(), "0.0.0.1")
         self.assertTrue(os.access(self.runtime.executable, os.X_OK))
@@ -46,8 +48,7 @@ class SignatureTests(unittest.TestCase):
     def test_a_tampered_or_foreign_archive_is_refused(self):
         with open(self.archive, "ab") as handle:
             handle.write(b"tampered")
-        self.assertFalse(self.runtime.verify(self.archive))
-        with self.assertRaises(HeliumError):
+        with self.assertRaisesRegex(BuildError, "Helium 0.0.0.1 failed its check: it is not signed with Helium's key"):
             self.runtime.install(self.archive)
         self.assertIsNone(self.runtime.current())
         signed = self.dir / "signed"
@@ -55,7 +56,15 @@ class SignatureTests(unittest.TestCase):
         archive = _fakes.make_helium_archive(signed, "0.0.0.2")
         gpg(self.keys, "--armor", "--detach-sign", "--output", f"{archive}.asc", str(archive))
         stranger = Runtime(self.dir / "helium", self.dir / "key.asc", fingerprint="0" * 40)
-        self.assertFalse(stranger.verify(archive))
+        self.assertIn("not signed with Helium's key", stranger.flaw(archive, Build("0.0.0.2")))
+
+    def test_a_check_that_cannot_be_made_says_why(self):
+        (self.dir / "key.asc").write_text("not a key")
+        self.assertIn(f"gpg could not read Helium's key, {self.dir / 'key.asc'}", self.runtime.flaw(self.archive, Build("0.0.0.1")))
+        with mock.patch("nonsteamapps.helium.shutil.which", return_value=None):
+            self.assertIn("are not installed", self.runtime.flaw(self.archive, Build("0.0.0.1")))
+        Path(f"{self.archive}.asc").unlink()
+        self.assertIn(f"{self.archive.name}.asc, is not beside it", self.runtime.flaw(self.archive, Build("0.0.0.1")))
 
 
 class RuntimeTests(unittest.TestCase):
@@ -63,7 +72,7 @@ class RuntimeTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self.tmp.name)
         self.runtime = Runtime(self.dir / "helium", self.dir / "missing.asc")
-        self.quiet = mock.patch("nonsteamapps.helium.ui")
+        self.quiet = mock.patch("nonsteamapps.builds.ui")
         self.quiet.start()
 
     def tearDown(self):
@@ -77,7 +86,7 @@ class RuntimeTests(unittest.TestCase):
 
     def test_unsigned_archives_need_skip_verify(self):
         archive = _fakes.make_helium_archive(self.dir)
-        with self.assertRaises(HeliumError):
+        with self.assertRaises(BuildError):
             self.runtime.install(archive)
         self.assertEqual(self.runtime.install(archive, verify=False), "0.0.0.1")
 
@@ -88,48 +97,69 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(self.runtime.current(), "1.1.0.1")
         self.assertEqual(self.runtime.rollback(), "1.0.1.1")
         self.assertEqual(self.runtime.current(), "1.0.1.1")
+        with self.assertRaisesRegex(BuildError, "no older build of Helium"):
+            self.runtime.rollback()
+        self.assertEqual(self.runtime.current(), "1.0.1.1")
         self.install("1.2.0.1")
         self.assertEqual(self.runtime.versions(), ["1.2.0.1", "1.1.0.1"])
+
+    def test_the_weekly_update_leaves_out_the_version_a_rollback_left_until_a_newer_one_is_out(self):
+        for version in ("1.0.0.1", "1.1.0.1"):
+            self.install(version)
+        self.runtime.rollback()
+        with mock.patch.object(self.runtime, "latest", return_value=Build("1.1.0.1")):
+            self.assertIsNone(self.runtime.update(asked=False))
+            self.assertEqual((self.runtime.current(), self.runtime.left()), ("1.0.0.1", "1.1.0.1"))
+            self.assertEqual(self.runtime.update(), "1.1.0.1")
+            self.assertEqual((self.runtime.current(), self.runtime.left()), ("1.1.0.1", ""))
+        self.runtime.rollback()
+        with mock.patch.object(self.runtime, "latest", return_value=Build("1.2.0.1")), \
+                mock.patch.object(self.runtime, "download", side_effect=lambda build: _fakes.make_helium_archive(self.dir, build.tag)), \
+                mock.patch.object(self.runtime, "flaw", return_value=""):
+            self.assertEqual(self.runtime.update(asked=False), "1.2.0.1")
+            self.assertEqual(self.runtime.left(), "")
 
     def test_rejects_archives_that_are_not_helium(self):
         bad = self.dir / "helium-2.0.0.1-x86_64_linux.tar.xz"
         (self.dir / "junk").mkdir()
         (self.dir / "junk" / "README").write_text("not a browser")
         subprocess.run(["tar", "-cJf", str(bad), "-C", str(self.dir), "junk"], check=True)
-        with self.assertRaises(HeliumError):
+        with self.assertRaises(BuildError):
             self.runtime.install(bad, verify=False)
-        with self.assertRaises(HeliumError):
+        with self.assertRaises(BuildError):
             self.runtime.install(self.dir / "browser.tar.xz", verify=False)
         self.assertEqual(self.runtime.versions(), [])
 
     def test_finds_the_latest_release_through_the_api_or_the_redirect(self):
         with mock.patch.object(net, "fetch_text", return_value='{"tag_name": "0.20.3.1"}'):
-            self.assertEqual(self.runtime.latest(), "0.20.3.1")
+            self.assertEqual(self.runtime.latest().tag, "0.20.3.1")
         with mock.patch.object(net, "fetch_text", side_effect=OSError("403")), \
                 mock.patch.object(net, "final_url", return_value="https://github.com/x/y/releases/tag/0.20.4.1"):
-            self.assertEqual(self.runtime.latest(), "0.20.4.1")
+            self.assertEqual(self.runtime.latest().tag, "0.20.4.1")
         with mock.patch.object(net, "fetch_text", side_effect=OSError), \
-                mock.patch.object(net, "final_url", side_effect=OSError):
-            with self.assertRaises(HeliumError):
+                mock.patch.object(net, "final_url", side_effect=OSError("no network")):
+            with self.assertRaisesRegex(BuildError, "GitHub could not be asked for Helium's latest release: no network"):
                 self.runtime.latest()
 
     def test_update_installs_only_newer_releases(self):
         self.install("1.0.0.1")
-        with mock.patch.object(Runtime, "latest", return_value="1.0.0.1"):
+        with mock.patch.object(Runtime, "latest", return_value=Build("1.0.0.1")):
             self.assertIsNone(self.runtime.update())
         newer = self.dir / "dl"
         newer.mkdir()
         archive = _fakes.make_helium_archive(newer, "1.1.0.1")
-        with mock.patch.object(Runtime, "latest", return_value="1.1.0.1"), \
+        with mock.patch.object(Runtime, "latest", return_value=Build("1.1.0.1")), \
                 mock.patch.object(Runtime, "download", return_value=archive), \
-                mock.patch.object(Runtime, "verify", return_value=True):
+                mock.patch.object(Runtime, "flaw", return_value=""):
             self.assertEqual(self.runtime.update(), "1.1.0.1")
         self.assertEqual(self.runtime.current(), "1.1.0.1")
 
     def test_asset_names_follow_helium_releases(self):
-        self.assertEqual(helium.asset_name("0.20.3.1", "x86_64"), "helium-0.20.3.1-x86_64_linux.tar.xz")
-        self.assertTrue(helium.valid_version("0.20.3.1"))
-        self.assertFalse(helium.valid_version("latest"))
+        self.assertEqual(self.runtime.asset("0.20.3.1"), "helium-0.20.3.1-x86_64_linux.tar.xz")
+        with _paths.on_device("steam-frame"):
+            self.assertEqual(self.runtime.asset("0.23.2.1"), "helium-0.23.2.1-arm64_linux.tar.xz")
+        self.assertTrue(self.runtime.valid("0.20.3.1"))
+        self.assertFalse(self.runtime.valid("latest"))
 
 
 if __name__ == "__main__":

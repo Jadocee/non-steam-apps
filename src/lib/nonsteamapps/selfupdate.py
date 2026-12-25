@@ -7,7 +7,6 @@ into place, so the new version lays out its own files, then hands over to the ne
 
 from __future__ import annotations
 
-import json
 import os
 import subprocess
 from pathlib import Path
@@ -15,13 +14,16 @@ from typing import Mapping
 
 from . import net, ui
 from .config import Paths
-from .fsutil import atomic_write_json
+from .fsutil import atomic_write_json, read_json
 
 SOURCE_VARIABLE = "NONSTEAMAPPS_SOURCE"
 COPY_ONLY_VARIABLE = "NONSTEAMAPPS_COPY_ONLY"
 UPDATED_FROM_VARIABLE = "NONSTEAMAPPS_UPDATED_FROM"
-DEFAULT_SOURCE = "https://github.com/Jadocee/NonSteamApps/archive/main.tar.gz"
-RENAMED_SOURCE = "https://github.com/jadocee/steamos-yt/archive/main.tar.gz"
+DEFAULT_SOURCE = "https://github.com/Jadocee/non-steam-apps/archive/main.tar.gz"
+FORMER_SOURCES = (
+    "https://github.com/jadocee/nonsteamapps/archive/main.tar.gz",
+    "https://github.com/jadocee/steamos-yt/archive/main.tar.gz",
+)
 
 
 class UpdateError(RuntimeError):
@@ -38,17 +40,15 @@ def remember(paths: Paths, environ: Mapping[str, str]) -> None:
 def source(paths: Paths) -> str:
     """The recorded source, or NonSteamApps' GitHub archive when there is none or the recorded folder is gone.
 
-    An archive recorded under the repository's former name, ``steamos-yt``, is read as the archive under its own.
+    An archive recorded under one of the repository's former names, ``NonSteamApps`` and ``steamos-yt``, is read as the
+    archive under its own: GitHub redirects a former name only until a repository takes it again.
     """
-    try:
-        value = json.loads(paths.source.read_text(encoding="utf-8")).get("source")
-    except (OSError, ValueError, AttributeError):
-        value = None
+    value = read_json(paths.source).get("source")
     if not isinstance(value, str) or not value.strip():
         return DEFAULT_SOURCE
     if os.path.isabs(value) and not (Path(value) / "install.sh").is_file():
         return DEFAULT_SOURCE
-    if value.strip().lower() == RENAMED_SOURCE:
+    if value.strip().lower() in FORMER_SOURCES:
         return DEFAULT_SOURCE
     return value
 
@@ -90,4 +90,4 @@ def copy(tree: Path, program: Path, environ: Mapping[str, str]) -> None:
     )
     if result.returncode != 0:
         lines = result.stderr.strip().splitlines()
-        raise UpdateError(lines[-1] if lines else f"its install.sh failed with status {result.returncode}")
+        raise UpdateError(lines[-1].removeprefix("error: ") if lines else f"its install.sh failed with status {result.returncode}")

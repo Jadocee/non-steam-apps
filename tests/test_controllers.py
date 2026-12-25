@@ -51,8 +51,8 @@ class ControllerTests(unittest.TestCase):
 
     def test_assigns_under_steams_name_for_the_shortcut_and_releases_only_its_own(self):
         layouts = controllers.find_templates(self.root, "Web Browser")
-        self.assertEqual(controllers.assign(self.root, ACCOUNT, "Prime Video", layouts), ["controller_neptune", "controller_xboxone"])
-        self.assertEqual(controllers.assign(self.root, ACCOUNT, "Prime Video", layouts), ["controller_neptune", "controller_xboxone"])
+        self.assertEqual(controllers.assign(self.root, ACCOUNT, {"Prime Video": layouts}), ["controller_neptune", "controller_xboxone"])
+        self.assertEqual(controllers.assign(self.root, ACCOUNT, {"Prime Video": layouts}), [])
         entry = self.configset("controller_neptune").get("prime video")
         self.assertEqual(entry.get("template"), "controller_neptune_webbrowser.vdf")
         self.assertEqual(controllers.entry_name('H.B/O: Max?'), "hbo max")
@@ -64,7 +64,7 @@ class ControllerTests(unittest.TestCase):
         path.parent.mkdir(parents=True)
         path.write_text('"controller_config"\n{\n\t"helium"\n\t{\n\t\t"workshop"\t\t"12345"\n\t}\n\t"other game"\n\t{\n\t\t"template"\t\t"x.vdf"\n\t}\n}\n')
         layouts = controllers.find_templates(self.root, "Web Browser")
-        self.assertEqual(controllers.assign(self.root, ACCOUNT, "Helium", layouts), ["controller_xboxone"])
+        self.assertEqual(controllers.assign(self.root, ACCOUNT, {"Helium": layouts}), ["controller_xboxone"])
         section = self.configset("controller_neptune")
         self.assertEqual(section.get("helium").get("workshop"), "12345")
         self.assertEqual(section.get("other game").get("template"), "x.vdf")
@@ -73,18 +73,18 @@ class ControllerTests(unittest.TestCase):
 
     def test_an_install_puts_its_layout_back_over_the_users_and_pending_says_when_a_refresh_would_write(self):
         layouts = controllers.find_templates(self.root, "Web Browser")
-        self.assertTrue(controllers.pending(self.root, ACCOUNT, "Helium", layouts))
-        controllers.assign(self.root, ACCOUNT, "Helium", layouts)
-        self.assertFalse(controllers.pending(self.root, ACCOUNT, "Helium", layouts))
+        self.assertTrue(controllers.assign(self.root, ACCOUNT, {"Helium": layouts}, dry_run=True))
+        controllers.assign(self.root, ACCOUNT, {"Helium": layouts})
+        self.assertFalse(controllers.assign(self.root, ACCOUNT, {"Helium": layouts}, dry_run=True))
         path = controllers.config_dir(self.root, ACCOUNT) / "configset_controller_neptune.vdf"
         path.write_text(path.read_text().replace('"nonsteamapps"\t\t"1"', '"workshop"\t\t"12345"'))
-        self.assertFalse(controllers.pending(self.root, ACCOUNT, "Helium", layouts))
-        self.assertEqual(controllers.assign(self.root, ACCOUNT, "Helium", layouts), ["controller_xboxone"])
+        self.assertFalse(controllers.assign(self.root, ACCOUNT, {"Helium": layouts}, dry_run=True))
+        self.assertEqual(controllers.assign(self.root, ACCOUNT, {"Helium": layouts}), [])
         self.assertEqual(self.configset("controller_neptune").get("helium").get("workshop"), "12345")
-        self.assertEqual(controllers.assign(self.root, ACCOUNT, "Helium", layouts, force=True), ["controller_neptune", "controller_xboxone"])
+        self.assertEqual(controllers.assign(self.root, ACCOUNT, {"Helium": layouts}, force=True), ["controller_neptune"])
         entry = self.configset("controller_neptune").get("helium")
         self.assertEqual((entry.get("template"), entry.get("workshop")), ("controller_neptune_webbrowser.vdf", None))
-        self.assertTrue(controllers.pending(self.root, ACCOUNT, "Helium", controllers.find_templates(self.root, "Gamepad")))
+        self.assertTrue(controllers.assign(self.root, ACCOUNT, {"Helium": controllers.find_templates(self.root, "Gamepad")}, dry_run=True))
 
 
 if __name__ == "__main__":

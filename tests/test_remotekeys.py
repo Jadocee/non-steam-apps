@@ -2,8 +2,11 @@ import os
 import queue
 import select
 import shutil
+import signal
+import socket
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -17,7 +20,7 @@ from nonsteamapps import appmenu, cecwatch, remote, remotekeys
 
 DEVICE_PATH = "/com/steampowered/CecDaemon1/Devices/cec0"
 MANAGER = "com.steampowered.SteamOSManager1"
-MAPPED = {b"\x00": 28, b"\x01": 103, b"\x02": 108, b"\x60": 207}
+MAPPED = {b"\x00": 28, b"\x01": 103, b"\x02": 108, b"\x0d": 1, b"\x60": 207}
 MS = 1_000_000
 DEVICES = """I: Bus=0003 Vendor=046d Product=c52b Version=0111
 N: Name="Logitech USB Receiver"
@@ -35,11 +38,11 @@ class FakeKeyboard:
 
     def __init__(self, codes, name, ids):
         self.codes, self.name, self.ids = sorted(set(codes)), name, ids
-        self.events, self.closed = [], False
+        self.typed, self.closed = [], False
         FakeKeyboard.made.append(self)
 
-    def key(self, code, value):
-        self.events.append((code, value))
+    def tap(self, code):
+        self.typed.append(code)
 
     def close(self):
         self.closed = True
@@ -128,61 +131,119 @@ class KeysTests(unittest.TestCase):
         self.keyboard = FakeKeyboard([], "cecd DP-1", (0x1E, 0, 0, 0))
         self.keys = remotekeys.Keys(self.keyboard, MAPPED)
 
-    def test_a_press_and_its_release_type_the_key(self):
-        self.assertEqual(self.keys.press(b"\x01", 1000 * MS, 1003 * MS), "key 103 down")
-        self.assertIsNone(self.keys.due(1500 * MS))
-        self.assertEqual(self.keys.release(), "key 103 up")
-        self.assertEqual(self.keyboard.events, [(103, 1), (103, 0)])
-        self.assertIsNone(self.keys.due(2000 * MS))
-        self.assertEqual(self.keys.release(), "no key held")
+    def play(self, messages, until=9000):
+        """Send the TV's messages at their times in milliseconds, each a press's operands or ``None`` for a release, with
+        the steps between them as the service takes them; return the times at which a key was typed."""
+        times, now = [], 0
 
-    def test_a_key_without_its_release_is_let_go_550_ms_after_the_tv_sent_the_press(self):
-        self.keys.press(b"\x01", 1000 * MS, 1100 * MS)
-        self.assertAlmostEqual(self.keys.wait(1100 * MS, 1.0), 0.45)
-        self.assertIsNone(self.keys.due(1549 * MS))
-        self.assertEqual(self.keys.due(1550 * MS), "key 103 (up) let go: the TV's release had not arrived 550 ms after its press")
-        self.assertEqual(self.keyboard.events, [(103, 1), (103, 0)])
-        self.assertEqual(self.keys.wait(1600 * MS, 1.0), 1.0)
+        def note():
+            times.extend([now // MS] * (len(self.keyboard.typed) - len(times)))
 
-    def test_a_button_held_on_the_tv_types_its_key_again_with_each_repeat_as_cecd_does(self):
-        for sent in (1000, 1400, 1800):
-            self.assertEqual(self.keys.press(b"\x02", sent * MS, (sent + 5) * MS), "key 108 down")
-        self.assertEqual(self.keys.release(), "key 108 up")
-        self.assertEqual(self.keyboard.events, [(108, 1), (108, 0), (108, 1), (108, 0), (108, 1), (108, 0)])
+        self.keyboard.typed.clear()
+        for at, operands in [*messages, (until, b"")]:
+            while (waiting := self.keys.wait(now)) is not None and now + round(waiting * 1e9) <= at * MS:
+                now += round(waiting * 1e9)
+                self.keys.step(now)
+                note()
+            now = at * MS
+            if operands is None:
+                self.keys.release()
+            elif operands:
+                self.keys.press(operands, now, now)
+                note()
+        self.assertIsNone(self.keys.stepping)
+        return times
 
-    def test_while_cecd_wakes_the_tv_its_late_messages_type_no_more(self):
-        self.keys.press(b"\x01", 1000 * MS, 1004 * MS)
-        self.assertIsNotNone(self.keys.due(1550 * MS))
-        for sent in (1300, 1600, 1900):
-            self.assertEqual(self.keys.press(b"\x01", sent * MS, 3100 * MS), "a late repeat of a press already let go, dropped")
-        self.assertEqual(self.keys.release(), "no key held")
-        self.assertEqual(self.keyboard.events, [(103, 1), (103, 0)])
+    def test_each_press_types_its_key_once_and_its_release_nothing(self):
+        for start in (1000, 1200):
+            self.assertEqual(self.keys.press(b"\x00", start * MS, (start + 3) * MS), "typed key 28")
+            self.keys.release()
+        self.assertEqual(self.keyboard.typed, [28, 28])
 
-    def test_a_late_press_of_its_own_is_typed_once(self):
-        self.assertEqual(self.keys.press(b"\x00", 1000 * MS, 3000 * MS), "late, so key 28 pressed and let go at once")
+    def test_a_held_arrow_steps_at_the_tvs_pace_and_then_as_a_held_key_does_until_it_is_let_go(self):
+        samsung = [(at, b"\x02") for at in range(0, 1000, 152)] + [(1066, None)]
+        self.assertEqual(self.play(samsung), [0, 152, 304, 456, 561, 666, 771, 876, 981])
+
+    def test_a_tv_that_sends_no_release_after_a_held_arrow_stops_it_with_its_silence(self):
+        philips = [(at, b"\x02") for at in range(0, 2000, 460)]
+        times = self.play(philips)
+        self.assertEqual(times[:4], [0, 460, 565, 670])
+        self.assertLessEqual(times[-1], 1840 + 550)
+        self.assertEqual({later - sooner for sooner, later in zip(times[1:], times[2:])}, {105})
+        quick = [(at, b"\x02") for at in range(0, 1000, 100)]
+        self.assertLessEqual(self.play(quick)[-1], 900 + 150)
+
+    def test_nothing_is_typed_for_a_held_arrow_while_cecd_passes_nothing_on(self):
+        self.assertLessEqual(self.play([(0, b"\x02"), (450, b"\x02")])[-1], 1000)
+        self.assertEqual(self.keys.press(b"\x02", 900 * MS, 3000 * MS), "a repeat that came too late, so not typed")
+        self.assertIsNone(self.keys.wait(3000 * MS))
+
+    def test_another_button_ends_a_held_arrow(self):
+        times = self.play([(0, b"\x02"), (450, b"\x02"), (500, b"\x00"), (580, None)])
+        self.assertEqual((times, self.keyboard.typed), ([0, 450, 500], [108, 108, 28]))
+
+    def test_a_held_ok_or_back_is_typed_once(self):
         self.keys.release()
-        self.assertEqual(self.keys.press(b"\x00", 1200 * MS, 3001 * MS), "late, so key 28 pressed and let go at once")
-        self.assertEqual(self.keyboard.events, [(28, 1), (28, 0), (28, 1), (28, 0)])
-        self.assertIsNone(self.keys.held)
+        for pressed, key in ((b"\x00", 28), (b"\x0d", 1)):
+            with self.subTest(key=key):
+                self.keyboard.typed.clear()
+                self.assertEqual(self.keys.press(pressed, 1000 * MS, 1003 * MS), f"typed key {key}")
+                for sent in (1400, 1700, 2000):
+                    self.assertEqual(self.keys.press(pressed, sent * MS, (sent + 3) * MS), "still held, so not typed again")
+                self.keys.release()
+                self.assertEqual(self.keys.press(pressed, 2100 * MS, 2103 * MS), f"typed key {key}")
+                self.keys.release()
+                self.assertEqual(self.keyboard.typed, [key, key])
 
-    def test_another_button_lets_the_held_key_go_and_one_without_a_key_types_nothing(self):
-        self.keys.press(b"\x01", 1000 * MS, 1001 * MS)
-        self.keys.press(b"\x02", 1100 * MS, 1101 * MS)
-        self.assertEqual(self.keys.press(b"\x0d", 1200 * MS, 1201 * MS), "no key")
-        self.assertEqual(self.keyboard.events, [(103, 1), (103, 0), (108, 1), (108, 0)])
+    def test_on_a_tv_that_never_sends_a_release_each_press_of_ok_is_typed(self):
+        self.assertEqual(self.play([(0, b"\x00"), (300, b"\x00")]), [0, 300])
+
+    def test_the_volume_changes_with_each_of_the_tvs_presses(self):
+        self.keys.mapping[b"\x41"] = 115
+        self.assertEqual(self.play([(at, b"\x41") for at in range(0, 1000, 200)]), [0, 200, 400, 600, 800])
+
+    def test_the_same_button_much_later_is_a_press_of_its_own_even_without_a_release(self):
+        self.keys.release()
+        self.keys.press(b"\x00", 1000 * MS, 1003 * MS)
+        self.assertEqual(self.keys.press(b"\x00", 1551 * MS, 1553 * MS), "typed key 28")
+
+    def test_what_arrives_after_cecd_woke_the_tv_is_typed_once_for_each_button_pressed(self):
+        self.assertEqual(self.keys.press(b"\x01", 1000 * MS, 3100 * MS), "typed key 103")
+        for sent in (1300, 1600, 1900):
+            self.assertEqual(self.keys.press(b"\x01", sent * MS, 3100 * MS), "a repeat that came too late, so not typed")
+        self.keys.release()
+        self.assertEqual(self.keys.press(b"\x01", 2200 * MS, 3101 * MS), "typed key 103")
+        self.assertEqual(self.keyboard.typed, [103, 103])
+
+    def test_a_button_without_a_key_types_nothing_and_ends_the_one_before(self):
+        self.keys.release()
+        self.keys.press(b"\x00", 1000 * MS, 1001 * MS)
+        self.assertEqual(self.keys.press(b"\x09", 1100 * MS, 1101 * MS), "no key")
+        self.assertEqual(self.keys.press(b"\x00", 1200 * MS, 1201 * MS), "typed key 28")
+        self.assertEqual(self.keyboard.typed, [28, 28])
 
     def test_operands_count_only_for_the_commands_that_take_them(self):
         self.assertEqual(remotekeys.button(b"\x00\xff"), b"\x00")
         self.assertEqual(remotekeys.button(b"\x60\x24"), b"\x60\x24")
         self.assertEqual(self.keys.press(b"\x60\x24", 1000 * MS, 1001 * MS), "no key")
-        self.assertEqual(self.keys.press(b"\x60", 1100 * MS, 1101 * MS), "key 207 down")
+        self.assertEqual(self.keys.press(b"\x60", 1100 * MS, 1101 * MS), "typed key 207")
         self.assertEqual(remotekeys.command_name(b"\x60\x24"), "play-function 24")
         self.assertEqual(remotekeys.command_name(b"\x99"), "99")
 
+    def test_only_buttons_that_move_or_change_something_step_by_step_repeat(self):
+        self.assertEqual([remotekeys.COMMANDS[command][0] for command in sorted(remotekeys.MOVING)],
+                         ["up", "down", "left", "right", "right-up", "right-down", "left-up", "left-down", "page-up", "page-down",
+                          "rewind", "fast-forward"])
+        self.assertEqual([remotekeys.COMMANDS[command][0] for command in sorted(remotekeys.COUNTED)],
+                         ["channel-up", "channel-down", "volume-up", "volume-down"])
+
     def test_while_steams_setting_is_off_nothing_is_typed(self):
+        self.keys.press(b"\x01", 0, 0)
+        self.keys.press(b"\x01", 450 * MS, 450 * MS)
         self.keys.enabled = False
-        self.assertIn("SteamOS's setting", self.keys.press(b"\x01", 1000 * MS, 1001 * MS))
-        self.assertEqual(self.keyboard.events, [])
+        self.assertIn("SteamOS's setting", self.keys.press(b"\x01", 500 * MS, 500 * MS))
+        self.assertIsNone(self.keys.wait(500 * MS))
+        self.assertEqual(self.keyboard.typed, [103, 103])
 
 
 class KeyboardTests(unittest.TestCase):
@@ -193,6 +254,20 @@ class KeyboardTests(unittest.TestCase):
         self.assertEqual(setup[8:88].rstrip(b"\0"), b"cecd DP-1")
         self.assertEqual(len(remotekeys.setup("x" * 200, (0, 0, 0, 0))[8:88].rstrip(b"\0")), 79)
         self.assertEqual(remotekeys.event(1, 103, 1), struct.pack("llHHi", 0, 0, 1, 103, 1))
+
+    def test_a_tap_is_one_write_so_that_the_key_is_up_again_before_the_keyboard_can_move(self):
+        reader, writer = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self.addCleanup(reader.close)
+        self.addCleanup(writer.close)
+        keyboard = object.__new__(remotekeys.Keyboard)
+        keyboard.fd, keyboard.free = writer.fileno(), 0.0
+        started = time.monotonic()
+        for _ in range(3):
+            keyboard.tap(106)
+        self.assertGreaterEqual(time.monotonic() - started, 2 * remotekeys.TAP_GAP)
+        for _ in range(3):
+            events = [fields[2:] for fields in struct.iter_unpack("llHHi", reader.recv(4096))]
+            self.assertEqual(events, [(1, 106, 1), (0, 0, 0), (1, 106, 0), (0, 0, 0)])
 
     def test_a_file_that_is_not_uinput_makes_no_keyboard(self):
         with tempfile.NamedTemporaryFile() as handle:
@@ -315,19 +390,22 @@ class ServiceTests(unittest.TestCase):
         return fake
 
     def serve(self, make_keyboard=FakeKeyboard, expect_ready=True):
-        stopping, ready, lines, result = threading.Event(), threading.Event(), [], []
+        stopping, asked = os.pipe()
+        ready, lines, result = threading.Event(), [], []
         thread = threading.Thread(target=lambda: result.append(remotekeys.serve(
-            stopping.is_set, self.environ, lines.append, make_keyboard, self.devices, interval=0.02, ready=ready.set)))
+            stopping, self.environ, lines.append, make_keyboard, self.devices, ready.set)))
         thread.start()
-        self.addCleanup(thread.join, 10)
-        self.addCleanup(stopping.set)
-        if expect_ready:
-            self.assertTrue(ready.wait(10), lines)
 
         def stop():
-            stopping.set()
+            os.write(asked, b"\0")
             thread.join(10)
             return result
+
+        for fd in (stopping, asked):
+            self.addCleanup(os.close, fd)
+        self.addCleanup(stop)
+        if expect_ready:
+            self.assertTrue(ready.wait(10), lines)
 
         return lines, stop, thread
 
@@ -335,15 +413,14 @@ class ServiceTests(unittest.TestCase):
         cecd = self.cecd()
         lines, stop, _ = self.serve()
         keyboard = FakeKeyboard.made[-1]
-        self.assertEqual((keyboard.codes, keyboard.name, keyboard.ids), ([28, 103, 108, 207], "cecd DP-1", (0x1E, 0, 0, 0)))
+        self.assertEqual((keyboard.codes, keyboard.name, keyboard.ids), ([1, 28, 103, 108, 207], "cecd DP-1", (0x1E, 0, 0, 0)))
         self.assertTrue(self.link.is_symlink())
         self.assertEqual(cecd.reloads, 1)
         cecd.receive(b"\x44\x01", time.monotonic_ns())
-        self.assertTrue(wait_for(lambda: keyboard.events == [(103, 1), (103, 0)]), keyboard.events)
-        self.assertTrue(wait_for(lambda: any("let go: the TV's release had not arrived 550 ms" in line for line in lines)), lines)
-        self.assertTrue(any(line.startswith("TV pressed up (44 01), ") and line.endswith(": key 103 down") for line in lines), lines)
+        self.assertTrue(wait_for(lambda: keyboard.typed == [103]), keyboard.typed)
+        self.assertTrue(wait_for(lambda: any(line.startswith("TV pressed up (44 01), ") and line.endswith(": typed key 103") for line in lines)), lines)
         cecd.receive(b"\x44\x00", time.monotonic_ns() - 2_000 * MS)
-        self.assertTrue(wait_for(lambda: keyboard.events[2:] == [(28, 1), (28, 0)]), keyboard.events)
+        self.assertTrue(wait_for(lambda: keyboard.typed[1:] == [28]), keyboard.typed)
         cecd.receive(b"\x45", time.monotonic_ns())
         cecd.receive(b"\x8f", time.monotonic_ns())
         cecd.receive(b"\x80\x10\x00\x20\x00", time.monotonic_ns())
@@ -353,8 +430,26 @@ class ServiceTests(unittest.TestCase):
         self.assertFalse(self.link.is_symlink())
         self.assertFalse((self.folder / "run" / remotekeys.RUNTIME_FILE).exists())
         self.assertEqual(cecd.reloads, 2)
-        self.assertTrue(any("TV let go (45)" in line and line.endswith(": no key held") for line in lines), lines)
+        self.assertTrue(any(line.startswith("TV let go (45), ") for line in lines), lines)
         self.assertFalse(any("(8f)" in line for line in lines), lines)
+
+    def test_a_held_arrow_goes_on_between_the_tvs_messages_until_the_tv_lets_go(self):
+        for release in (b"\x45", b"\x8b\x01"):
+            with self.subTest(release=release.hex(" ")):
+                cecd = self.cecd()
+                _, stop, _ = self.serve()
+                keyboard = FakeKeyboard.made[-1]
+                now = time.monotonic_ns()
+                cecd.receive(b"\x44\x02", now - 500 * MS)
+                cecd.receive(b"\x44\x02", now)
+                self.assertTrue(wait_for(lambda: len(keyboard.typed) >= 4), keyboard.typed)
+                cecd.receive(release, time.monotonic_ns())
+                time.sleep(0.05)
+                typed = len(keyboard.typed)
+                time.sleep(0.25)
+                self.assertEqual(keyboard.typed, [108] * typed)
+                stop()
+                cecd.stop()
 
     def test_makeactive_and_wake_are_logged(self):
         self.cecd()
@@ -379,7 +474,7 @@ class ServiceTests(unittest.TestCase):
         cecd.changed()
         self.assertTrue(wait_for(lambda: "SteamOS's setting turned the remote's keys on" in lines), lines)
         cecd.receive(b"\x44\x01", time.monotonic_ns())
-        self.assertTrue(wait_for(lambda: keyboard.events[:1] == [(103, 1)]), keyboard.events)
+        self.assertTrue(wait_for(lambda: keyboard.typed == [103]), keyboard.typed)
         stop()
 
     def test_a_cecd_that_keeps_its_keys_is_left_with_them(self):
@@ -425,10 +520,30 @@ class ServiceTests(unittest.TestCase):
         self.assertTrue(wait_for(lambda: cecd.reloads == 1))
         self.assertEqual(lines, ["cecd types the TV remote's keys again"])
 
+    def test_systemd_stops_the_service_at_once_and_cecd_gets_its_keys_back(self):
+        cecd = self.cecd()
+        program = ("import functools\n"
+                   "from nonsteamapps import remotekeys\n"
+                   "class Silent:\n"
+                   "    def __init__(self, *details): pass\n"
+                   "    def close(self): pass\n"
+                   "remotekeys.serve = functools.partial(remotekeys.serve, make_keyboard=Silent)\n"
+                   "raise SystemExit(remotekeys.run(False))\n")
+        environ = {**os.environ, **self.environ, "PYTHONPATH": str(Path(remotekeys.__file__).parents[1]), "PYTHONDONTWRITEBYTECODE": "1"}
+        service = subprocess.Popen([sys.executable, "-c", program], env=environ, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(service.stdout.close)
+        self.addCleanup(service.kill)
+        self.assertIn("typing the TV remote's buttons", service.stdout.readline())
+        self.assertTrue(self.link.is_symlink())
+        service.send_signal(signal.SIGTERM)
+        self.assertEqual(service.wait(10), 0)
+        self.assertFalse(self.link.is_symlink())
+        self.assertEqual(cecd.reloads, 2)
+
     def test_without_a_runtime_folder_nothing_is_taken_over(self):
         environ = {key: value for key, value in self.environ.items() if key != "XDG_RUNTIME_DIR"}
         lines = []
-        self.assertEqual(remotekeys.serve(lambda: True, environ, lines.append, FakeKeyboard, self.devices), 0)
+        self.assertEqual(remotekeys.serve(0, environ, lines.append, FakeKeyboard, self.devices), 0)
         self.assertEqual(lines, ["there is no session bus or runtime folder, so the remote's keys stay cecd's"])
 
 
@@ -442,8 +557,8 @@ class UnitTests(unittest.TestCase):
         shutil.copyfile(Path(__file__).resolve().parents[1] / "src" / "share" / "systemd" / f"{remotekeys.UNIT}.service",
                         program / f"{remotekeys.UNIT}.service")
         self.calls, self.cecd_running = [], False
-        patches = [mock.patch("nonsteamapps.remotekeys._available", return_value=True),
-                   mock.patch("nonsteamapps.remotekeys._systemctl", side_effect=self.systemctl)]
+        patches = [mock.patch("nonsteamapps.systemd.available", return_value=True),
+                   mock.patch("nonsteamapps.systemd.systemctl", side_effect=self.systemctl)]
         for patch in patches:
             patch.start()
             self.addCleanup(patch.stop)
@@ -479,7 +594,7 @@ class UnitTests(unittest.TestCase):
         self.assertEqual(remotekeys.status(self.paths), "cecd's keyboard")
 
     def test_without_systemd_nothing_is_installed(self):
-        with mock.patch("nonsteamapps.remotekeys._available", return_value=False):
+        with mock.patch("nonsteamapps.systemd.available", return_value=False):
             self.assertIsNone(remotekeys.install(self.paths))
         self.assertFalse((self.paths.systemd / f"{remotekeys.UNIT}.service").exists())
 

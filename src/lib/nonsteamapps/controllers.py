@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Mapping
 
 from . import vdf
 from .fsutil import atomic_write_bytes
@@ -51,6 +51,8 @@ def find_templates(root: Path, title: str) -> Dict[str, str]:
     if not directory.is_dir():
         return found
     for path in sorted(directory.glob("*.vdf"), key=lambda path: ("_joystick" not in path.name, path.name)):
+        if MARKER in path.name:
+            continue
         try:
             mappings = vdf.loads_text(path.read_text(encoding="utf-8", errors="replace")).get("controller_mappings")
         except (OSError, vdf.VdfError):
@@ -87,47 +89,31 @@ def _state(entry, template: str) -> str:
     return "current" if entry.get("template") == template else "ours"
 
 
-def pending(root: Path, account: int, title: str, layouts: Dict[str, str]) -> bool:
-    """Whether :func:`assign`, keeping the user's layouts, would change anything for the shortcut ``title``."""
-    name = entry_name(title)
-    for kind, template in layouts.items():
-        try:
-            section = _load(config_dir(root, account) / f"configset_{kind}.vdf").get("controller_config")
-        except (OSError, vdf.VdfError):
-            continue
-        entry = section.get(name) if isinstance(section, vdf.KeyValues) else None
-        if _state(entry, template) in ("missing", "ours"):
-            return True
-    return False
+def assign(root: Path, account: int, wanted: Mapping[str, Mapping[str, str]], force: bool = False, dry_run: bool = False) -> List[str]:
+    """Give each shortcut in ``wanted`` its layouts, by controller type; return the controller types whose file changes.
 
-
-def assign(root: Path, account: int, title: str, layouts: Dict[str, str], force: bool = False) -> List[str]:
-    """Give the shortcut ``title`` these layouts; return the controller types that have one.
-
-    A layout the user picked stays, unless ``force``.
+    A layout the user picked stays, unless ``force``. ``dry_run`` writes nothing.
     """
-    assigned = []
-    name = entry_name(title)
-    for kind, template in sorted(layouts.items()):
+    changed = []
+    for kind in sorted({kind for layouts in wanted.values() for kind in layouts}):
         path = config_dir(root, account) / f"configset_{kind}.vdf"
         try:
             data = _load(path)
         except (OSError, vdf.VdfError):
             continue
         section = _section(data)
-        state = _state(section.get(name), template)
-        if state == "user" and not force:
-            continue
-        if state == "current":
-            assigned.append(kind)
-            continue
-        fresh = vdf.KeyValues()
-        fresh.set("template", template, vdf.STRING)
-        fresh.set(MARKER, "1", vdf.STRING)
-        section.set(name, fresh, vdf.MAP)
-        atomic_write_bytes(path, vdf.dumps_text(data).encode("utf-8"))
-        assigned.append(kind)
-    return assigned
+        stale = [(entry_name(title), layouts[kind]) for title, layouts in wanted.items() if kind in layouts
+                 and _state(section.get(entry_name(title)), layouts[kind]) in ("missing", "ours", *(["user"] if force else []))]
+        for name, template in stale:
+            fresh = vdf.KeyValues()
+            fresh.set("template", template, vdf.STRING)
+            fresh.set(MARKER, "1", vdf.STRING)
+            section.set(name, fresh, vdf.MAP)
+        if stale:
+            changed.append(kind)
+            if not dry_run:
+                atomic_write_bytes(path, vdf.dumps_text(data).encode("utf-8"))
+    return changed
 
 
 def release(root: Path, account: int, title: str) -> List[str]:

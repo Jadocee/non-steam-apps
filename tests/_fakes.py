@@ -322,7 +322,7 @@ def controller_layout(kind, title, groups, settings=(("left_trackpad_mode", "0")
         sources.append((str(index), f"{source} {'active' if not active or active[0] else 'inactive'}"))
     mappings.append(("preset", [("id", "0"), ("name", "Default"), ("group_source_bindings", sources)]))
     mappings.append(("settings", [tuple(setting) for setting in settings]))
-    return vdf.dumps_pairs([("controller_mappings", mappings)])
+    return vdf.dumps_text([("controller_mappings", mappings)])
 
 
 XBOX_SWITCH = ("button_escape", "button_menu", "left_bumper", "right_bumper", "button_capture")

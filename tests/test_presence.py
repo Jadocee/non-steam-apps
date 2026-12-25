@@ -41,16 +41,6 @@ class SettingTests(unittest.TestCase):
             self.assertIsNone(presence.desired_state(path))
         self.assertEqual([presence.status_name(state) for state in (presence.AWAY, presence.ONLINE, None, 4)], ["away", "online", "online", "online"])
 
-    def test_a_process_counts_until_it_has_ended(self):
-        child = subprocess.Popen(["sleep", "30"])
-        begun = presence.started(child.pid)
-        self.assertTrue(begun and begun.isdigit())
-        self.assertEqual(presence.started(child.pid), begun)
-        child.kill()
-        child.wait()
-        self.assertIsNone(presence.started(child.pid))
-        self.assertIsNotNone(presence.started(os.getpid()))
-
 
 class PresenceTests(unittest.TestCase):
     def setUp(self):

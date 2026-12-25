@@ -49,7 +49,7 @@ check() {
 
 # shellcheck disable=SC2317,SC2329 # run through check
 installed() {
-    run flatpak list --user --app --columns=application | grep -qx "$APP"
+    grep -qx "$APP" <<<"$(run flatpak list --user --app --columns=application)"
 }
 
 # shellcheck disable=SC2317,SC2329 # run through check

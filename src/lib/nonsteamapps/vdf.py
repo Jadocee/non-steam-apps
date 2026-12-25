@@ -7,6 +7,7 @@ each value's binary type so files can be rewritten without losing information.
 
 from __future__ import annotations
 
+import re
 import struct
 from typing import Iterator, List, Optional, Tuple, Union
 
@@ -244,152 +245,73 @@ def _write_map(out: bytearray, node: KeyValues) -> None:
             raise VdfError(f"cannot encode value type 0x{vtype:02x} for key {key!r}")
 
 
+_TOKEN = re.compile(r'("[^"\\]*+(?:\\.[^"\\]*+)*+"|[{}"]|(?!//)[^\s{}"]+)|//[^\n]*', re.S)
+_ESCAPE = re.compile(r"\\(.)", re.S)
 _ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "\\": "\\", '"': '"'}
-
-
-def _tokenize(text: str) -> Iterator[Tuple[str, str]]:
-    length = len(text)
-    pos = 0
-    while pos < length:
-        char = text[pos]
-        if char.isspace():
-            pos += 1
-        elif text.startswith("//", pos):
-            newline = text.find("\n", pos)
-            pos = length if newline < 0 else newline + 1
-        elif char in "{}":
-            yield char, char
-            pos += 1
-        elif char == '"':
-            pos += 1
-            chunks = []
-            while True:
-                if pos >= length:
-                    raise VdfError("unterminated quoted string")
-                char = text[pos]
-                if char == "\\" and pos + 1 < length:
-                    chunks.append(_ESCAPES.get(text[pos + 1], "\\" + text[pos + 1]))
-                    pos += 2
-                elif char == '"':
-                    pos += 1
-                    break
-                else:
-                    chunks.append(char)
-                    pos += 1
-            yield "str", "".join(chunks)
-        else:
-            start = pos
-            while pos < length and not text[pos].isspace() and text[pos] not in '{}"':
-                pos += 1
-            token = text[start:pos]
-            if token.startswith("[") and token.endswith("]"):
-                yield "cond", token
-            else:
-                yield "str", token
-
-
-def loads_text(text: str) -> KeyValues:
-    """Decode text VDF such as ``loginusers.vdf``; every leaf is a string. A leading byte-order mark is ignored."""
-    tokens = [token for token in _tokenize(text.lstrip("\ufeff")) if token[0] != "cond"]
-    root = KeyValues()
-    stack = [root]
-    index = 0
-    while index < len(tokens):
-        kind, value = tokens[index]
-        if kind == "}":
-            if len(stack) == 1:
-                raise VdfError("unbalanced closing brace")
-            stack.pop()
-            index += 1
-            continue
-        if kind != "str":
-            raise VdfError(f"expected a key, found {value!r}")
-        if index + 1 >= len(tokens):
-            raise VdfError(f"key {value!r} has no value")
-        next_kind, next_value = tokens[index + 1]
-        if next_kind == "{":
-            child = KeyValues()
-            stack[-1].set(value, child, MAP)
-            stack.append(child)
-        elif next_kind == "str":
-            stack[-1].set(value, next_value, STRING)
-        else:
-            raise VdfError(f"unexpected {next_value!r} after key {value!r}")
-        index += 2
-    if len(stack) != 1:
-        raise VdfError("unbalanced opening brace")
-    return root
-
-
 Pairs = List[Tuple[str, Union[str, "Pairs"]]]
 
 
+def _string(token: str) -> str:
+    if token[0] != '"':
+        return token
+    return _ESCAPE.sub(lambda found: _ESCAPES.get(found[1], found[0]), token[1:-1]) if "\\" in token else token[1:-1]
+
+
 def loads_pairs(text: str) -> Pairs:
-    """Decode text VDF as ordered ``(key, value)`` pairs, keeping repeated keys, as controller layouts repeat ``group``."""
-    tokens = [token for token in _tokenize(text.lstrip("\ufeff")) if token[0] != "cond"]
+    """Decode text VDF as ordered ``(key, value)`` pairs, keeping repeated keys, as controller layouts repeat ``group``.
+
+    Every leaf is a string. A leading byte-order mark, comments and conditions such as ``[$X360]`` are left out.
+    """
+    tokens = iter([token for token in _TOKEN.findall(text.lstrip("\ufeff")) if token and not (token[0] == "[" and token[-1] == "]")])
     root: Pairs = []
     stack = [root]
-    index = 0
-    while index < len(tokens):
-        kind, value = tokens[index]
-        if kind == "}":
-            if len(stack) == 1:
-                raise VdfError("unbalanced closing brace")
+    for key in tokens:
+        if key == "}":
             stack.pop()
-            index += 1
+            if not stack:
+                raise VdfError("unbalanced closing brace")
             continue
-        if kind != "str" or index + 1 >= len(tokens):
-            raise VdfError(f"expected a key and its value at {value!r}")
-        next_kind, next_value = tokens[index + 1]
-        if next_kind == "{":
+        value = next(tokens, "")
+        if key in ("{", '"') or value in ("", "}", '"'):
+            raise VdfError(f"expected a key and its value at {key!r}")
+        if value == "{":
             child: Pairs = []
-            stack[-1].append((value, child))
+            stack[-1].append((_string(key), child))
             stack.append(child)
-        elif next_kind == "str":
-            stack[-1].append((value, next_value))
         else:
-            raise VdfError(f"unexpected {next_value!r} after key {value!r}")
-        index += 2
+            stack[-1].append((_string(key), _string(value)))
     if len(stack) != 1:
         raise VdfError("unbalanced opening brace")
     return root
 
 
-def dumps_pairs(pairs: Pairs) -> str:
-    """Encode pairs from :func:`loads_pairs` as tab-indented text VDF."""
-    lines: List[str] = []
+def loads_text(text: str) -> KeyValues:
+    """Decode text VDF such as ``loginusers.vdf``; every leaf is a string."""
+    return _keyed(loads_pairs(text))
 
-    def write(node: Pairs, depth: int) -> None:
-        indent = "\t" * depth
-        for key, value in node:
-            if isinstance(value, list):
-                lines.extend((f"{indent}{_quote(key)}", f"{indent}{{"))
-                write(value, depth + 1)
-                lines.append(f"{indent}}}")
-            else:
-                lines.append(f"{indent}{_quote(key)}\t\t{_quote(value)}")
 
-    write(pairs, 0)
-    return "\n".join(lines) + "\n"
+def _keyed(pairs: Pairs) -> KeyValues:
+    node = KeyValues()
+    node._entries = [[key, MAP, _keyed(value)] if isinstance(value, list) else [key, STRING, value] for key, value in pairs]
+    return node
 
 
 def _quote(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def dumps_text(root: KeyValues) -> str:
+def dumps_text(root: Union[KeyValues, Pairs]) -> str:
     """Encode ``root`` as text VDF in Steam's tab-indented layout; leaves are written as strings."""
     lines: List[str] = []
-    _write_text(lines, root, 0)
+
+    def write(node: Union[KeyValues, Pairs], indent: str) -> None:
+        for key, value in node.items() if isinstance(node, KeyValues) else node:
+            if isinstance(value, (KeyValues, list)):
+                lines.extend((f"{indent}{_quote(key)}", f"{indent}{{"))
+                write(value, indent + "\t")
+                lines.append(f"{indent}}}")
+            else:
+                lines.append(f"{indent}{_quote(key)}\t\t{_quote(str(value))}")
+
+    write(root, "")
     return "\n".join(lines) + "\n"
-
-
-def _write_text(lines: List[str], node: KeyValues, depth: int) -> None:
-    indent = "\t" * depth
-    for key, value in node.items():
-        if isinstance(value, KeyValues):
-            lines += [f"{indent}{_quote(key)}", f"{indent}{{"]
-            _write_text(lines, value, depth + 1)
-            lines.append(f"{indent}}}")
-        else:
-            lines.append(f"{indent}{_quote(key)}\t\t{_quote(str(value))}")

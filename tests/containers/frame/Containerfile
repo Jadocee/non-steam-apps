@@ -1,0 +1,27 @@
+# A SteamOS-like system for NonSteamApps' tests on a Steam Frame's processor and packages: Valve's ARM64 snapshot of Arch
+# Linux that SteamOS 0.5, the Steam Frame's, is built from, so that the tests run on its Python, D-Bus, Flatpak, Xvfb and
+# KWallet. It has none of Valve's own packages for the Steam Frame, which are not on its public mirror, so no Steam,
+# gamescope session or KDE presets. An Arch Linux stage of the host's own processor installs the packages into an empty
+# root, which becomes the image; on another processor, their scripts and the tests run through QEMU, which the host needs
+# to know: docker run --privileged --rm tonistiigi/binfmt --install arm64
+# compose.yaml builds and runs it; SNAPSHOT chooses the snapshot.
+FROM --platform=$BUILDPLATFORM archlinux:latest AS bootstrap
+ARG SNAPSHOT=mash-20260305
+ARG MIRROR=https://steamdeck-packages.steamos.cloud/archlinux-deckard/archlinux
+RUN set -eu \
+    && printf '[options]\nArchitecture = aarch64\nSigLevel = Never\nDisableSandbox\n' > /tmp/frame.conf \
+    && for repo in core extra; do printf '\n[%s]\nServer = %s/%s/$repo/os/$arch\n' "$repo" "$MIRROR" "$SNAPSHOT" >> /tmp/frame.conf; done \
+    && mkdir -p /rootfs/var/lib/pacman \
+    && pacman --config /tmp/frame.conf --root /rootfs -Sy --noconfirm \
+        base bubblewrap dbus dolphin flatpak git gnupg kdialog kwallet diffutils procps-ng python xdg-utils xorg-server-xvfb xz \
+    && rm -rf /var/cache/pacman/pkg/*
+
+FROM scratch
+COPY --from=bootstrap /rootfs/ /
+ENV LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1
+RUN ldconfig \
+    && update-ca-trust \
+    && systemd-sysusers \
+    && systemd-machine-id-setup \
+    && useradd --create-home --uid 1000 steamos
+USER steamos
