@@ -2,8 +2,9 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
-import _paths  # noqa: F401
+import _paths
 from nonsteamapps import hdmiaudio
 
 TV = "monitor_present\t\t1\neld_valid\t\t1\nmonitor_name\t\tLG TV\nsad_count\t\t2\nsad0_coding_type\t[0x1] LPCM\nsad0_channels\t\t2\n" \
@@ -89,56 +90,61 @@ class PlanTests(unittest.TestCase):
 
 class SinkTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name) / "asound"
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = self.tmp / "asound"
         (self.root / "card1").mkdir(parents=True)
-        self.record = Path(self.tmp.name) / "state" / hdmiaudio.RECORD
+        self.record = self.tmp / "state" / hdmiaudio.RECORD
+        self.enterContext(mock.patch("nonsteamapps.hdmiaudio.ASOUND", self.root))
+
+    def pactl(self, answers):
+        self.enterContext(mock.patch("nonsteamapps.hdmiaudio._pactl", answers))
+        return answers
 
     def test_pactls_json_is_read(self):
-        pactl = FakePactl(sink(), sink(channels=8, name="alsa_output.usb.analog-surround-71", card="2", index=60, formats=["pcm", "ac3-iec61937"]))
-        found = hdmiaudio.sinks(pactl)
+        self.pactl(FakePactl(sink(), sink(channels=8, name="alsa_output.usb.analog-surround-71", card="2", index=60, formats=["pcm", "ac3-iec61937"])))
+        found = hdmiaudio.sinks()
         self.assertEqual([(entry.index, entry.card, entry.channels, entry.hdmi) for entry in found], [(52, 1, 2, True), (60, 2, 8, False)])
         self.assertEqual(found[1].formats, frozenset({"pcm", "ac3-iec61937"}))
-        self.assertEqual(hdmiaudio.default_sink(pactl).index, 52)
-        self.assertIsNone(hdmiaudio.default_sink(lambda args: None))
-        self.assertEqual(hdmiaudio.sinks(lambda args: "not json"), [])
+        self.assertEqual(hdmiaudio.default_sink().index, 52)
+        self.pactl(lambda args: None)
+        self.assertIsNone(hdmiaudio.default_sink())
+        self.pactl(lambda args: "not json")
+        self.assertEqual(hdmiaudio.sinks(), [])
 
     def test_the_formats_needed_are_allowed_once_and_what_was_allowed_before_is_put_back(self):
         (self.root / "card1" / "eld#0.0").write_text(RECEIVER)
-        pactl = FakePactl(sink(formats=["pcm", "mpeg-iec61937"]))
-        plan, line = hdmiaudio.choose(self.record, self.root, pactl)
+        pactl = self.pactl(FakePactl(sink(formats=["pcm", "mpeg-iec61937"])))
+        plan, line = hdmiaudio.choose(self.record)
         self.assertEqual((plan.device, plan.passthrough), ("spdif", frozenset({"ac3", "dts"})))
         self.assertEqual(pactl.sinks[0]["formats"], ["pcm", "ac3-iec61937", "dts-iec61937", "mpeg-iec61937"])
         self.assertEqual(json.loads(self.record.read_text()), {"alsa_output.pci-0000_03_00.1.hdmi-stereo": ["mpeg-iec61937", "pcm"]})
         self.assertIn("AVR plays PCM on 8 channels and Dolby Digital", line)
         self.assertIn("sending Dolby Digital, DTS passed through, and other surround sound encoded to Dolby Digital", line)
         calls = len(pactl.calls)
-        hdmiaudio.choose(self.record, self.root, pactl)
+        hdmiaudio.choose(self.record)
         self.assertFalse(any(call[0] == "set-sink-formats" for call in pactl.calls[calls:]))
-        self.assertEqual(hdmiaudio.restore(self.record, pactl), ["alsa_output.pci-0000_03_00.1.hdmi-stereo"])
+        self.assertEqual(hdmiaudio.restore(self.record), ["alsa_output.pci-0000_03_00.1.hdmi-stereo"])
         self.assertEqual(pactl.sinks[0]["formats"], ["mpeg-iec61937", "pcm"])
         self.assertFalse(self.record.exists())
-        self.assertEqual(hdmiaudio.restore(self.record, pactl), [])
+        self.assertEqual(hdmiaudio.restore(self.record), [])
 
     def test_a_format_the_sink_refuses_is_not_passed_through(self):
         (self.root / "card1" / "eld#0.0").write_text(RECEIVER)
-        plan, line = hdmiaudio.choose(self.record, self.root, FakePactl(sink(), refuse={"dts-iec61937"}))
+        self.pactl(FakePactl(sink(), refuse={"dts-iec61937"}))
+        plan, line = hdmiaudio.choose(self.record)
         self.assertEqual(plan.passthrough, frozenset({"ac3"}))
         self.assertIn("did not allow dts-iec61937", line)
-        plan, _ = hdmiaudio.choose(self.record, self.root, FakePactl(sink(), refuse={"dts-iec61937", "ac3-iec61937"}))
+        self.pactl(FakePactl(sink(), refuse={"dts-iec61937", "ac3-iec61937"}))
+        plan, _ = hdmiaudio.choose(self.record)
         self.assertEqual(plan, hdmiaudio.STEREO_PLAN)
 
     def test_without_pipewire_hdmi_or_a_device_the_sound_is_stereo_and_nothing_is_changed(self):
-        self.assertEqual(hdmiaudio.choose(self.record, self.root, lambda args: None)[0], hdmiaudio.STEREO_PLAN)
-        speakers = FakePactl(sink(name="alsa_output.pci-0000_04_00.6.analog-stereo"))
-        self.assertEqual(hdmiaudio.choose(self.record, self.root, speakers)[1], "sound: alsa_output.pci-0000_04_00.6.analog-stereo is not HDMI, so stereo")
-        pactl = FakePactl(sink())
-        plan, line = hdmiaudio.choose(self.record, self.root, pactl)
+        self.pactl(lambda args: None)
+        self.assertEqual(hdmiaudio.choose(self.record)[0], hdmiaudio.STEREO_PLAN)
+        speakers = self.pactl(FakePactl(sink(name="alsa_output.pci-0000_04_00.6.analog-stereo")))
+        self.assertEqual(hdmiaudio.choose(self.record)[1], "sound: alsa_output.pci-0000_04_00.6.analog-stereo is not HDMI, so stereo")
+        pactl = self.pactl(FakePactl(sink()))
+        plan, line = hdmiaudio.choose(self.record)
         self.assertEqual((plan, line.endswith("so stereo")), (hdmiaudio.STEREO_PLAN, True))
         self.assertFalse(any(call[0] == "set-sink-formats" for call in pactl.calls + speakers.calls))
         self.assertFalse(self.record.exists())
-
-
-if __name__ == "__main__":
-    unittest.main()

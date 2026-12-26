@@ -8,8 +8,8 @@ Helium's release, the one KytyPS5's or Lichii's project keeps with the build ins
 Helium, the icon the site names. So no app's own icon is in NonSteamApps' repository.
 
 NonSteamApps' own Helium draws it, headless, driven through the DevTools protocol on a pipe (:class:`Browser`).
-Artwork is made again only when the icon or the template changes; an app whose icon cannot be had, or is too small,
-keeps the shipped artwork.
+Artwork is made again only once the icon, the project's own artwork or this design (:data:`VERSION`) changes; an app
+whose icon cannot be had, or is too small, keeps the shipped artwork.
 """
 
 from __future__ import annotations
@@ -17,7 +17,6 @@ from __future__ import annotations
 import base64
 import codecs
 import hashlib
-import http.client
 import json
 import os
 import re
@@ -27,13 +26,12 @@ import subprocess
 import tempfile
 import time
 import urllib.parse
-import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
-from . import devtools, net
-from .fsutil import atomic_write_bytes, atomic_write_json
+from . import devtools, net, ui
+from .fsutil import atomic_write_bytes, atomic_write_json, read_json
 
 VERSION = 1
 SLOTS: Tuple[Tuple[str, str, int, int], ...] = (
@@ -228,8 +226,7 @@ class Browser:
     """A headless Chromium, such as NonSteamApps' Helium, driven through the DevTools protocol on the pipe ``--remote-debugging-pipe`` opens.
 
     Chromium reads the protocol's messages on its file descriptor 3 and writes its own on 4, each ending in a NUL.
-    It loads no extension, unless ``extensions`` names unpacked ones, as the tests of NonSteamApps' own do; Google's
-    branded Chrome then needs ``DisableLoadExtensionCommandLineSwitch`` turned off to honour ``--load-extension``.
+    It loads no extension, unless ``extensions`` names unpacked ones, as the tests of NonSteamApps' own do.
     """
 
     def __init__(self, program: Path, timeout: float = 45.0, environment: Optional[Dict[str, str]] = None,
@@ -249,8 +246,8 @@ class Browser:
         self.profile = tempfile.mkdtemp(prefix="nonsteamapps-artwork.")
         arguments = [
             "--headless", devtools.SWITCH, f"--user-data-dir={self.profile}", "--no-first-run", "--no-default-browser-check",
-            *([f"--load-extension={','.join(self.extensions)}", "--disable-features=DisableLoadExtensionCommandLineSwitch"]
-              if self.extensions else ["--disable-extensions"]), "--disable-sync", "--disable-background-networking", "--hide-scrollbars", "--mute-audio",
+            f"--load-extension={','.join(self.extensions)}" if self.extensions else "--disable-extensions",
+            "--disable-sync", "--disable-background-networking", "--hide-scrollbars", "--mute-audio",
             "--force-device-scale-factor=1", "--allow-file-access-from-files", *(["--no-sandbox"] if os.geteuid() == 0 else []), "about:blank",
         ]
         self._log = Path(self.profile) / "browser.log"
@@ -268,12 +265,12 @@ class Browser:
             raise BrowserError(f"{exc}" + (f" ({said})" if said else "")) from exc
 
     def _said(self) -> str:
-        """The last thing the browser wrote to its log."""
+        """Why the browser ended, as its log has it: its fatal message, or else the signal that ended it, or else the last line."""
         try:
             lines = [line.strip() for line in self._log.read_text(encoding="utf-8", errors="replace").splitlines() if line.strip()]
         except (OSError, AttributeError):
             return ""
-        return lines[-1][:200] if lines else ""
+        return next((line for sign in (":FATAL:", "Received signal", "") for line in reversed(lines) if sign in line), "")[:200]
 
     def close(self) -> None:
         if self.process and self.process.poll() is None:
@@ -333,7 +330,7 @@ class Browser:
         try:
             os.write(self._writer, devtools.command(self._last, method, params, session))
         except OSError as exc:
-            raise BrowserError(f"could not reach the browser: {exc}") from exc
+            raise BrowserError("the browser closed its DevTools pipe") from exc
         deadline = time.monotonic() + (timeout or self.timeout)
         while True:
             reply = self._message(deadline)
@@ -369,12 +366,15 @@ class Browser:
         return session
 
     def load(self, session: str, url: str, width: int, height: int, transparent: bool = True, timeout: Optional[float] = None) -> bool:
-        """Show ``url`` at ``width`` by ``height`` pixels; return whether it finished loading in time."""
+        """Show ``url`` at ``width`` by ``height`` pixels; return whether it finished loading in time. One that cannot be reached is an
+        :class:`ArtworkError`."""
         self.call("Emulation.setDeviceMetricsOverride", {"width": width, "height": height, "deviceScaleFactor": 1, "mobile": False}, session)
         background = {"color": {"r": 0, "g": 0, "b": 0, "a": 0}} if transparent else {}
         self.call("Emulation.setDefaultBackgroundColorOverride", background, session)
         self._events = [event for event in self._events if event.get("sessionId") != session]
-        self.call("Page.navigate", {"url": url}, session)
+        reason = self.call("Page.navigate", {"url": url}, session).get("errorText")
+        if reason:
+            raise ArtworkError(f"could not load {url.partition('?')[0]}: {reason}")
         return self.wait_for("Page.loadEventFired", session, timeout) is not None
 
     def evaluate(self, session: str, expression: str, timeout: Optional[float] = None) -> object:
@@ -398,10 +398,9 @@ def fetch(url: str) -> bytes:
     if urllib.parse.urlsplit(url).scheme != "https":
         raise ArtworkError(f"{url} is not an https address")
     try:
-        with urllib.request.urlopen(net.request(url), timeout=net.TIMEOUT) as response:
-            data = response.read(MAX_ICON + 1)
-    except (OSError, ValueError, http.client.HTTPException) as exc:
-        raise ArtworkError(f"could not download {url}: {exc}") from exc
+        data = net.fetch_bytes(url, most=MAX_ICON + 1)
+    except (OSError, ValueError) as exc:
+        raise ArtworkError(f"could not download {url}: {ui.reason(exc)}") from exc
     if len(data) > MAX_ICON:
         raise ArtworkError(f"{url} is larger than an icon")
     return data
@@ -491,22 +490,14 @@ class Studio:
 
     def files(self, app_id: str) -> Dict[str, Path]:
         """The artwork made for ``app_id`` with its own icon, by slot, or nothing while any of it is missing or out of date."""
-        folder = self.folder / app_id
-        try:
-            record = json.loads((folder / RECORD).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return {}
-        found = {slot: folder / name for slot, name, _, _ in SLOTS}
-        if not isinstance(record, dict) or record.get("version") != VERSION or not all(path.is_file() for path in found.values()):
-            return {}
-        return found
+        found = {slot: self.folder / app_id / name for slot, name, _, _ in SLOTS}
+        return found if self._record(app_id).get("version") == VERSION and all(path.is_file() for path in found.values()) else {}
 
     def _record(self, app_id: str) -> dict:
-        try:
-            record = json.loads((self.folder / app_id / RECORD).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return {}
-        return record if isinstance(record, dict) else {}
+        """What was drawn for ``app_id`` last, with its project's own artwork, by slot, as ``official``."""
+        record = read_json(self.folder / app_id / RECORD)
+        official = record.get("official") if isinstance(record.get("official"), dict) else {}
+        return {**record, "official": {slot: entry for slot, entry in official.items() if isinstance(entry, dict)}}
 
     def origin(self, app_id: str) -> str:
         """Where the icon of the artwork made for ``app_id`` came from, and which slots its project's own artwork fills, as
@@ -516,8 +507,8 @@ class Studio:
         record = self._record(app_id)
         kind, _, location = str(record.get("source", "")).partition(":")
         icon = f"the icon {urllib.parse.urlsplit(location).netloc} names" if kind == "site" else location
-        official = sorted(record.get("official") or {}) if isinstance(record.get("official"), dict) else []
-        return icon + (f"; its project's own library artwork for the {', '.join(official)}" if official else "")
+        official = ", ".join(sorted(record["official"]))
+        return icon + (f"; its project's own library artwork for the {official}" if official else "")
 
     def forget(self, app_id: str) -> None:
         shutil.rmtree(self.folder / app_id, ignore_errors=True)
@@ -557,11 +548,8 @@ class Studio:
         """Put the icon ``source`` names in the app's folder, as ``original`` with its file type; return it and its SHA-256."""
         folder = self.folder / app_id
         folder.mkdir(parents=True, exist_ok=True)
-        if source.kind == "file":
-            candidates = [source.location]
-        elif source.kind == "url":
-            candidates = [source.location]
-        else:
+        candidates = [source.location]
+        if source.kind == "site":
             candidates = self._site_icons(source.location, [source.manifest] if source.manifest else [])
             if not candidates:
                 raise ArtworkError(f"{urllib.parse.urlsplit(source.location).netloc} names no icon")
@@ -592,10 +580,9 @@ class Studio:
         address is the same, otherwise downloaded and checked. A slot whose artwork cannot be had, or is smaller than
         :data:`MIN_ART` pixels, is left out, and gets NonSteamApps' design.
         """
-        known = record.get("official") if isinstance(record.get("official"), dict) else {}
         found: Dict[str, Tuple[Path, str, str]] = {}
         for slot, url in sorted(official.items()):
-            entry = known.get(slot) if isinstance(known.get(slot), dict) else {}
+            entry = record["official"].get(slot, {})
             kept = self.folder / app_id / str(entry.get("file", ""))
             if not refresh and entry.get("url") == url and entry.get("file") and kept.is_file():
                 found[slot] = (kept, str(entry.get("sha256", "")), url)
@@ -629,8 +616,7 @@ class Studio:
         official = dict(official or {})
         record = self._record(app_id)
         complete = bool(self.files(app_id))
-        known = record.get("official") if isinstance(record.get("official"), dict) else {}
-        same_art = official == {slot: entry.get("url") for slot, entry in known.items() if isinstance(entry, dict)}
+        same_art = official == {slot: entry.get("url") for slot, entry in record["official"].items()}
         if complete and same_art and record.get("source") == source.key and source.kind != "file" and not refresh:
             return "kept"
         if complete and same_art and source.kind == "file" and record.get("source") == source.key:
@@ -642,12 +628,11 @@ class Studio:
                 return "kept"
         icon, digest = self._fetch(app_id, source)
         art = self._official(app_id, official, record, refresh)
-        drawn_art = {slot: entry.get("sha256") for slot, entry in known.items() if isinstance(entry, dict)}
+        drawn_art = {slot: entry.get("sha256") for slot, entry in record["official"].items()}
         entries = {slot: {"url": url, "sha256": sha, "file": path.name} for slot, (path, sha, url) in art.items()}
-        updated = {"version": VERSION, "source": source.key, "icon": digest, "file": icon.name, "official": entries}
+        updated = {"version": VERSION, "source": source.key, "icon": digest, "official": entries}
         if complete and digest == record.get("icon") and {slot: sha for slot, (_, sha, _) in art.items()} == drawn_art:
-            if updated != record:
-                atomic_write_json(self.folder / app_id / RECORD, updated)
+            atomic_write_json(self.folder / app_id / RECORD, updated)
             return "kept"
         colours = COLOURS.get(app_id, ("#1a9fff", "#66c0f4"))
         browser, session = self._page()

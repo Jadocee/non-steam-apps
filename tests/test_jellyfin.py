@@ -3,15 +3,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import _paths  # noqa: F401
+import _paths
 from nonsteamapps import hdmiaudio, jellyfin
 
 
 class SettingsTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.folder = Path(self.tmp.name)
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.conf = self.folder / jellyfin.SETTINGS
 
     def sections(self):
@@ -63,12 +61,36 @@ class SettingsTests(unittest.TestCase):
         jellyfin.apply(self.folder, jellyfin.sound(receiver))
         self.assertEqual((self.sections()["audio"]["channels"], self.sections()["audio"]["devicetype"]), ("5.1,2.0", "hdmi"))
 
+    def test_a_choice_of_sound_stays_after_a_start_whose_device_matched_it(self):
+        soundbar = hdmiaudio.Plan("hdmi", "5.1,2.0", frozenset({"ac3"}))
+        jellyfin.apply(self.folder, jellyfin.sound(soundbar))
+        data = json.loads(self.conf.read_text())
+        data["sections"]["audio"].update({"devicetype": "basic", "channels": "2.0", "passthrough.ac3": False})
+        self.conf.write_text(json.dumps(data))
+        for plan in (soundbar, hdmiaudio.STEREO_PLAN, soundbar):
+            self.assertEqual(jellyfin.apply(self.folder, jellyfin.sound(plan)), [])
+            self.assertEqual(self.sections(), data["sections"])
+
+    def test_the_sound_still_follows_the_device_after_its_record_was_lost(self):
+        soundbar = hdmiaudio.Plan("hdmi", "5.1,2.0", frozenset({"ac3"}))
+        jellyfin.apply(self.folder, jellyfin.sound(soundbar))
+        (self.folder / jellyfin.RECORD).unlink()
+        self.assertEqual(jellyfin.apply(self.folder, jellyfin.sound(soundbar)), [])
+        jellyfin.apply(self.folder, jellyfin.sound(hdmiaudio.STEREO_PLAN))
+        self.assertEqual((self.sections()["audio"]["devicetype"], self.sections()["audio"]["channels"]), ("basic", "2.0"))
+
     def test_a_file_that_is_not_jellyfins_json_is_left_alone(self):
         self.conf.write_text("not json")
         self.assertEqual(jellyfin.apply(self.folder, jellyfin.TV), [])
         self.assertEqual(self.conf.read_text(), "not json")
         self.conf.write_text(json.dumps({"version": 7, "sections": []}))
         self.assertEqual(jellyfin.apply(self.folder, jellyfin.TV), [])
+
+    def test_a_damaged_record_of_what_was_written_counts_as_none(self):
+        for damaged in (None, 3, "x", ["video.cache"]):
+            self.conf.unlink(missing_ok=True)
+            (self.folder / jellyfin.RECORD).write_text(json.dumps({"settings": damaged}))
+            self.assertEqual(len(jellyfin.apply(self.folder, jellyfin.TV)), len(jellyfin.TV))
 
     def test_the_remotes_buttons_get_a_key_map_of_their_own(self):
         self.assertTrue(jellyfin.place_key_map(self.folder))
@@ -77,7 +99,3 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual((found["name"], found["idmatcher"]), ("NonSteamApps TV remote", "Keyboard.*"))
         self.assertEqual(found["mapping"], {"Red": "cycle_subtitles", "Green": "cycle_audio", "Yellow": "step_backward",
                                             "Blue": "step_forward", "Channel Up": "step_forward", "Channel Down": "step_backward"})
-
-
-if __name__ == "__main__":
-    unittest.main()

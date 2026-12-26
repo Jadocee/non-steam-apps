@@ -17,8 +17,9 @@ import select
 import signal
 import subprocess
 import time
+import urllib.parse
 from pathlib import Path
-from typing import Callable, Dict, List, Mapping, Optional, Protocol, Sequence, Tuple
+from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 MAX_URL = 8192
 WEB_SCHEMES = ("http", "https")
@@ -44,11 +45,14 @@ def kind(url: str, schemes: Sequence[str]) -> Optional[str]:
     """``web`` for a web link, ``callback`` for a link in one of the app's ``schemes``, and ``None`` for anything else."""
     if not url or len(url) > MAX_URL or any(ord(character) < 32 or ord(character) == 127 for character in url):
         return None
-    scheme, separator, rest = url.partition(":")
+    scheme, separator, _ = url.partition(":")
     if not separator:
         return None
     if scheme.lower() in WEB_SCHEMES:
-        return "web" if rest.startswith("//") and len(rest) > 2 else None
+        try:
+            return "web" if urllib.parse.urlsplit(url).netloc else None
+        except ValueError:
+            return None
     return "callback" if scheme.lower() in {name.lower() for name in schemes} else None
 
 
@@ -89,33 +93,20 @@ def browser_environment(environ: Mapping[str, str], scripts: Path, pipe: Path, s
     return environment
 
 
-class Source(Protocol):
-    """Something else the launcher follows while it passes links on, such as a sign-in's Helium window or the clipboard."""
-
-    def fileno(self) -> int:
-        """What to wait on."""
-
-    def handle(self) -> bool:
-        """Read what is waiting; return whether to keep following it."""
-
-    def close(self) -> None:
-        """Let it go."""
-
-
 def serve(child: subprocess.Popen, fd: int, schemes: Sequence[str], open_web: Callable[[str], None], deliver: Callable[[str], None],
-          sources: Optional[List[Source]] = None) -> int:
+          sources: Optional[list] = None) -> int:
     """Pass each link from the pipe on until the app exits; return the app's exit status.
 
-    Meanwhile, each of ``sources`` that has something waiting is handled, and closed once it ends; ``open_web`` may
-    add to them.
+    Meanwhile, each of ``sources``, a sign-in's Helium window or the clipboard, is handled when it has something
+    waiting, and closed once its ``handle`` says it has ended; ``open_web`` may add to them.
     """
     sources = [] if sources is None else sources
-    pending = b""
+    pending, ended = b"", os.pidfd_open(child.pid)
     while child.poll() is None:
+        ready, _, _ = select.select([ended, fd, *sources], [], [])
         try:
-            ready, _, _ = select.select([fd, *sources], [], [], 0.25)
             chunk = os.read(fd, 65536) if fd in ready else b""
-        except (InterruptedError, BlockingIOError):
+        except BlockingIOError:
             continue
         for source in ready:
             if not isinstance(source, int) and not source.handle():
@@ -126,10 +117,14 @@ def serve(child: subprocess.Popen, fd: int, schemes: Sequence[str], open_web: Ca
         for line in lines:
             url = line.decode("utf-8", "replace").strip()
             found = kind(url, schemes)
-            if found == "web":
-                open_web(url)
-            elif found == "callback":
-                deliver(url)
+            try:
+                if found == "web":
+                    open_web(url)
+                elif found == "callback":
+                    deliver(url)
+            except (OSError, ValueError) as exc:
+                print(f"  could not pass a link on: {exc}")
+    os.close(ended)
     return child.returncode if child.returncode >= 0 else 128 - child.returncode
 
 

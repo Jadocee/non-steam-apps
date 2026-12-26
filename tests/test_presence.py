@@ -1,17 +1,13 @@
-import contextlib
-import io
 import json
 import os
-import signal
 import subprocess
 import tempfile
-import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
 import _fakes
-import _paths  # noqa: F401
+from _fakes import ALPHA, BETA
 from nonsteamapps import presence
 
 LOCALCONFIG = '"UserLocalConfigStore"\n{\n\t"friends"\n\t{\n\t\t"VoiceReceiveVolume"\t\t"0"\n\t\t"PersonaStateDesired"\t\t"%s"\n\t}\n}\n'
@@ -41,28 +37,20 @@ class SettingTests(unittest.TestCase):
             self.assertIsNone(presence.desired_state(path))
         self.assertEqual([presence.status_name(state) for state in (presence.AWAY, presence.ONLINE, None, 4)], ["away", "online", "online", "online"])
 
-    def test_a_process_counts_until_it_has_ended(self):
-        child = subprocess.Popen(["sleep", "30"])
-        begun = presence.started(child.pid)
-        self.assertTrue(begun and begun.isdigit())
-        self.assertEqual(presence.started(child.pid), begun)
-        child.kill()
-        child.wait()
-        self.assertIsNone(presence.started(child.pid))
-        self.assertIsNotNone(presence.started(os.getpid()))
-
 
 class PresenceTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.state = Path(self.tmp.name) / "state"
-        self.localconfig = Path(self.tmp.name) / "localconfig.vdf"
-        self.steam = _fakes.FakeSteam(Path(self.tmp.name))
-        patch = mock.patch.dict(os.environ, self.steam.env)
-        patch.start()
-        self.addCleanup(patch.stop)
-        self.keeper = presence.Presence(self.state, self.localconfig, self.steam.command)
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.state = self.tmp / "state"
+        self.localconfig = self.tmp / "localconfig.vdf"
+        self.steam = _fakes.FakeSteam(self.tmp)
+        self.enterContext(mock.patch.dict(os.environ, {**self.steam.env, "HOME": str(self.tmp)}))
+        self.pipe = self.tmp / ".steam" / "steam.pipe"
+        self.pipe.parent.mkdir()
+        os.mkfifo(self.pipe)
+        self.steam_reads = os.open(self.pipe, os.O_RDONLY | os.O_NONBLOCK)
+        self.addCleanup(lambda: os.close(self.steam_reads))
+        self.keeper = presence.Presence(self.state, ALPHA, self.localconfig, self.steam.command)
         self.apps = []
 
     def tearDown(self):
@@ -80,7 +68,12 @@ class PresenceTests(unittest.TestCase):
         process.wait()
 
     def record(self):
-        return json.loads((self.state / "presence.json").read_text())
+        return json.loads((self.state / f"presence-{ALPHA}.json").read_text())
+
+    def a_minute_later(self):
+        record = self.record()
+        record["restored"] -= presence.RECENT
+        (self.state / f"presence-{ALPHA}.json").write_text(json.dumps(record))
 
     def test_the_first_app_hides_the_account_and_the_last_one_to_close_brings_it_back(self):
         first, second = self.app(), self.app()
@@ -96,6 +89,17 @@ class PresenceTests(unittest.TestCase):
         self.assertEqual(self.steam.calls(), [["-ifrunning", "steam://friends/status/online"]])
         self.assertEqual({key: value for key, value in self.record().items() if key != "restored"}, {"previous": None, "changed": False})
 
+    def test_apps_that_end_at_once_bring_the_status_back_once_and_leave_it_on_record(self):
+        self.localconfig.write_text(LOCALCONFIG % "3")
+        running = [self.app(), self.app()]
+        for app in running:
+            self.keeper.hide(app.pid)
+        for app in running:
+            self.end(app)
+        self.assertEqual([self.keeper.release(app.pid) for app in running], ["set the Steam account back to away", None])
+        self.localconfig.write_text(LOCALCONFIG % "7")
+        self.assertTrue(self.keeper.hide(self.app().pid)[0])
+
     def test_an_app_started_just_after_the_status_came_back_uses_it_rather_than_localconfig(self):
         self.localconfig.write_text(LOCALCONFIG % "3")
         app = self.app()
@@ -106,9 +110,7 @@ class PresenceTests(unittest.TestCase):
         self.assertTrue(self.keeper.hide(again.pid)[0])
         self.assertEqual(self.record()["previous"], 3)
         self.keeper.release(again.pid)
-        record = self.record()
-        record["restored"] -= presence.RECENT
-        (self.state / "presence.json").write_text(json.dumps(record))
+        self.a_minute_later()
         later = self.app()
         self.assertEqual(self.keeper.hide(later.pid), (False, "the Steam account is already invisible or offline, so friends cannot see the app"))
 
@@ -131,35 +133,68 @@ class PresenceTests(unittest.TestCase):
         self.end(lost)
         self.localconfig.write_text(LOCALCONFIG % "7")
         later = self.app()
-        self.assertEqual(self.keeper.hide(later.pid), (False, None))
+        self.assertTrue(self.keeper.hide(later.pid)[0])
         self.assertEqual([app["pid"] for app in self.record()["apps"]], [later.pid])
         self.assertEqual(self.keeper.release(later.pid), "set the Steam account back to away")
 
+    def test_a_status_the_account_chose_after_apps_ended_without_a_word_is_the_one_replaced_and_brought_back(self):
+        self.localconfig.write_text(LOCALCONFIG % "1")
+        for chosen, hides, brought_back in (("3", True, "set the Steam account back to away"), ("0", False, None)):
+            with self.subTest(chosen=chosen):
+                lost = self.app()
+                self.assertTrue(self.keeper.hide(lost.pid)[0])
+                self.end(lost)
+                self.localconfig.write_text(LOCALCONFIG % chosen)
+                later = self.app()
+                self.assertEqual(self.keeper.hide(later.pid)[0], hides)
+                self.assertEqual(self.keeper.release(later.pid), brought_back)
+                (self.state / f"presence-{ALPHA}.json").unlink(missing_ok=True)
+
+    def test_a_status_that_could_not_be_set_back_as_steam_closed_too_comes_back_with_the_next_app(self):
+        self.localconfig.write_text(LOCALCONFIG % "3")
+        app = self.app()
+        self.assertTrue(self.keeper.hide(app.pid)[0])
+        os.close(self.steam_reads)
+        self.assertEqual(self.keeper.release(app.pid), "could not set the Steam account back to away")
+        self.assertEqual(self.steam.calls(), [])
+        self.steam_reads = os.open(self.pipe, os.O_RDONLY | os.O_NONBLOCK)
+        self.a_minute_later()
+        self.localconfig.write_text(LOCALCONFIG % "7")
+        later = self.app()
+        self.assertTrue(self.keeper.hide(later.pid)[0])
+        self.assertEqual(self.keeper.release(later.pid), "set the Steam account back to away")
+
+    def test_what_3_4_0_kept_in_one_file_counts_for_the_next_account_to_start_an_app(self):
+        app = self.app()
+        self.state.mkdir()
+        running = {"previous": 3, "changed": True, "apps": [{"pid": app.pid, "start": presence.started(app.pid)}]}
+        (self.state / "presence.json").write_text(json.dumps(running))
+        later = self.app()
+        self.assertEqual(self.keeper.hide(later.pid), (False, None))
+        self.assertFalse((self.state / "presence.json").exists())
+        self.end(app)
+        self.assertEqual(self.keeper.release(later.pid), "set the Steam account back to away")
+
+    def test_the_status_of_one_account_is_never_given_to_another(self):
+        self.localconfig.write_text(LOCALCONFIG % "3")
+        chosen = self.tmp / "other.vdf"
+        chosen.write_text(LOCALCONFIG % "7")
+        other = presence.Presence(self.state, BETA, chosen, self.steam.command)
+        for ended_well in (False, True):
+            with self.subTest(ended_well=ended_well):
+                first, second = self.app(), self.app()
+                self.keeper.hide(first.pid)
+                if ended_well:
+                    self.keeper.release(first.pid)
+                else:
+                    self.end(first)
+                self.assertIn("already invisible", other.hide(second.pid)[1] or "")
+                self.assertIsNone(other.release(second.pid))
+
     def test_without_the_steam_command_nothing_is_changed(self):
-        keeper = presence.Presence(self.state, None)
+        keeper = presence.Presence(self.state, ALPHA, None)
         app = self.app()
         with mock.patch("nonsteamapps.presence.steamclient.command", return_value=None):
             self.assertEqual(keeper.hide(app.pid), (False, "the steam command was not found, so friends see the app"))
             self.assertIsNone(keeper.release(app.pid))
             self.assertFalse(keeper.send("online"))
-
-    def test_the_watcher_hides_the_account_then_brings_it_back_when_the_app_ends_or_steam_stops_it(self):
-        app = self.app("0.3")
-        with contextlib.redirect_stdout(io.StringIO()):
-            watcher = self.keeper.watch(app.pid, self.keeper.hide(app.pid)[0])
-        app.wait()
-        self.assertEqual(os.waitpid(watcher, 0)[1], 0)
-        self.assertEqual(self.steam.statuses(), ["invisible", "online"])
-        app = self.app()
-        with contextlib.redirect_stdout(io.StringIO()):
-            watcher = self.keeper.watch(app.pid, self.keeper.hide(app.pid)[0])
-        self.assertEqual(self.steam.statuses(count=3)[2:], ["invisible"])
-        time.sleep(0.2)
-        os.kill(watcher, signal.SIGTERM)
-        self.assertEqual(os.waitpid(watcher, 0)[1], 0)
-        self.assertEqual(self.steam.statuses(), ["invisible", "online", "invisible", "online"])
-        self.assertIsNone(app.poll())
-
-
-if __name__ == "__main__":
-    unittest.main()

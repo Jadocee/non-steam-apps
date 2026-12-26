@@ -3,8 +3,11 @@ import unittest
 from pathlib import Path
 
 import _fakes
-import _paths  # noqa: F401
-from nonsteamapps import apps, controllers, layouts, vdf
+import _paths
+from nonsteamapps import apps, layouts, vdf
+
+DECK, XBOX = "controller_neptune_gamepad_joystick.vdf", "controller_xboxone_gamepad_joystick.vdf"
+ARROWS = [["key_press UP_ARROW, ⏫"], ["key_press DOWN_ARROW, ⏬"], ["key_press RIGHT_ARROW, ⏩"], ["key_press LEFT_ARROW, ⏪"]]
 
 
 def find(pairs, key):
@@ -24,18 +27,17 @@ def bindings(group, button, kind="Full_Press"):
 
 class FilesLayoutTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.folder = _fakes.add_controller_templates(self.root)
-
-    def tearDown(self):
-        self.tmp.cleanup()
 
     def read(self, name):
         return vdf.loads_pairs((self.folder / name).read_text(encoding="utf-8"))
 
+    def built(self, layout, pad, *shift):
+        return layouts.build(layout, self.read(layout.base), self.read(pad), *shift)
+
     def test_the_deck_gets_the_web_browser_layout_changed_for_a_file_manager(self):
-        layout = layouts.build(layouts.FILES, self.read(layouts.FILES.base), self.read("controller_neptune_gamepad_joystick.vdf"))
+        layout = self.built(layouts.FILES, DECK)
         mappings = find(layout, "controller_mappings")
         self.assertEqual(find(mappings, "title"), layouts.FILES.title)
         self.assertEqual(find(mappings, "controller_type"), "controller_neptune")
@@ -61,7 +63,7 @@ class FilesLayoutTests(unittest.TestCase):
         self.assertEqual(ids, [str(index) for index in range(len(ids))])
 
     def test_other_controllers_keep_only_the_inputs_they_have(self):
-        layout = layouts.build(layouts.FILES, self.read(layouts.FILES.base), self.read("controller_xboxone_gamepad_joystick.vdf"))
+        layout = self.built(layouts.FILES, XBOX)
         mappings = find(layout, "controller_mappings")
         found = groups(layout)
         self.assertNotIn("left_trackpad", found)
@@ -73,7 +75,7 @@ class FilesLayoutTests(unittest.TestCase):
         self.assertEqual(find(mappings, "settings"), [("xbox", "1")])
 
     def test_minecraft_starts_from_the_wasd_layout_with_minecrafts_keys(self):
-        layout = layouts.build(layouts.MINECRAFT, self.read(layouts.MINECRAFT.base), self.read("controller_xboxone_gamepad_joystick.vdf"))
+        layout = self.built(layouts.MINECRAFT, XBOX)
         mappings = find(layout, "controller_mappings")
         self.assertEqual(find(mappings, "title"), layouts.MINECRAFT.title)
         found = groups(layout)
@@ -92,19 +94,15 @@ class FilesLayoutTests(unittest.TestCase):
         self.assertEqual(bindings(found["right_trigger"], "edge"), ["mouse_button LEFT"])
 
     def test_install_writes_a_layout_for_each_controller_and_remove_deletes_only_those(self):
-        written = layouts.install(self.root, layouts.FILES)
-        self.assertEqual(written, ["controller_neptune_nonsteamapps_files.vdf", "controller_xboxone_nonsteamapps_files.vdf"])
-        self.assertEqual(
-            controllers.find_templates(self.root, layouts.FILES.title),
-            {"controller_neptune": written[0], "controller_xboxone": written[1]},
-        )
+        written = ["controller_neptune_nonsteamapps_files.vdf", "controller_xboxone_nonsteamapps_files.vdf"]
+        files = {layouts.FILES.title: {"controller_neptune": written[0], "controller_xboxone": written[1]}}
+        self.assertEqual(layouts.install(self.root, [layouts.FILES]), (files, [layouts.FILES.title]))
         stamp = (self.folder / written[0]).stat().st_mtime_ns
-        self.assertEqual(layouts.install(self.root, layouts.FILES), [])
+        self.assertEqual(layouts.install(self.root, [layouts.FILES]), (files, []))
         self.assertEqual((self.folder / written[0]).stat().st_mtime_ns, stamp)
         (self.folder / written[1]).unlink()
-        self.assertEqual(layouts.install(self.root, layouts.FILES), written[1:])
-        minecraft = layouts.install(self.root, layouts.MINECRAFT)
-        self.assertEqual(minecraft, ["controller_neptune_nonsteamapps_minecraft.vdf", "controller_xboxone_nonsteamapps_minecraft.vdf"])
+        self.assertEqual(layouts.install(self.root, [layouts.FILES, layouts.MINECRAFT])[1], [layouts.FILES.title, layouts.MINECRAFT.title])
+        self.assertTrue((self.folder / written[1]).is_file())
         self.assertEqual(layouts.remove(self.root, layouts.FILES), written)
         self.assertEqual(sorted(path.name for path in self.folder.iterdir()), [
             "controller_mobile_touch_gamepad_joystick.vdf",
@@ -117,13 +115,44 @@ class FilesLayoutTests(unittest.TestCase):
             "controller_xboxone_nonsteamapps_minecraft.vdf",
         ])
 
+    def test_a_steam_frame_gets_its_layouts_from_a_switch_controllers_until_valve_has_its_own(self):
+        _fakes.add_switch_template(self.root)
+        frame, name = "controller_steamframe_pair", "controller_steamframe_pair_nonsteamapps_files.vdf"
+        self.assertNotIn(frame, layouts.install(self.root, [layouts.FILES])[0][layouts.FILES.title])
+        with _paths.on_device("steam-frame"):
+            self.assertEqual(layouts.install(self.root, [layouts.FILES])[0][layouts.FILES.title][frame], name)
+            layout = self.read(name)
+            self.assertEqual(find(find(layout, "controller_mappings"), "controller_type"), frame)
+            found = groups(layout)
+            self.assertEqual([key for key, _ in find(found["switch"], "inputs")], ["button_escape", "button_menu", "left_bumper", "right_bumper"])
+            self.assertFalse({"left_trackpad", "right_trackpad"} & set(found))
+            self.assertEqual(bindings(found["button_diamond"], "button_a"), ["key_press RETURN, Open"])
+            switch = self.read("controller_switch_pro_nonsteamapps_files.vdf")
+            self.assertIn("button_capture", [key for key, _ in find(groups(switch)["switch"], "inputs")])
+            own = _fakes.controller_layout(frame, "Gamepad", _fakes.gamepad_groups(("button_escape", "left_grip")))
+            (self.folder / "controller_steamframe_pair_gamepad_joystick.vdf").write_text(own, encoding="utf-8")
+            layouts.install(self.root, [layouts.FILES])
+            self.assertNotIn("left_bumper", [key for key, _ in find(groups(self.read(name))["switch"], "inputs")])
+
+    def test_a_template_that_is_no_layout_leaves_out_only_the_layouts_made_from_it(self):
+        (self.folder / layouts.FILES.base).write_text('"other"\n{\n}\n')
+        found, _ = layouts.install(self.root, [layouts.FILES, layouts.MINECRAFT])
+        self.assertEqual(found[layouts.FILES.title], {})
+        self.assertTrue(found[layouts.MINECRAFT.title])
+
+    def test_files_written_before_are_still_found_once_valves_base_layout_is_gone(self):
+        found, _ = layouts.install(self.root, [layouts.FILES])
+        self.assertTrue(found[layouts.FILES.title])
+        (self.folder / layouts.FILES.base).unlink()
+        self.assertEqual(layouts.install(self.root, [layouts.FILES]), (found, []))
+
     def test_without_valves_base_layout_nothing_is_written(self):
         (self.folder / layouts.FILES.base).unlink()
-        self.assertEqual(layouts.install(self.root, layouts.FILES), [])
-        self.assertEqual(layouts.install(self.root / "elsewhere", layouts.MINECRAFT), [])
+        self.assertEqual(layouts.install(self.root, [layouts.FILES]), ({layouts.FILES.title: {}}, []))
+        self.assertEqual(layouts.install(self.root / "elsewhere", [layouts.MINECRAFT]), ({layouts.MINECRAFT.title: {}}, []))
 
     def test_tools_select_with_a_confirm_with_y_and_step_between_controls_with_the_dpad(self):
-        layout = layouts.build(layouts.TOOLS, self.read(layouts.TOOLS.base), self.read("controller_neptune_gamepad_joystick.vdf"))
+        layout = self.built(layouts.TOOLS, DECK)
         found = groups(layout)
         self.assertEqual(
             [bindings(found["button_diamond"], button) for button in ("button_a", "button_b", "button_x", "button_y")],
@@ -149,7 +178,7 @@ class FilesLayoutTests(unittest.TestCase):
     def test_holding_menu_quits_helium_and_files_and_a_short_press_still_closes_the_tab(self):
         for layout, quit_keys in ((layouts.BROWSER, ["key_press LEFT_CONTROL, Quit", "key_press LEFT_SHIFT", "key_press W", "key_press Q"]),
                                   (layouts.FILES, ["key_press LEFT_CONTROL, Quit", "key_press Q"])):
-            built = layouts.build(layout, self.read(layout.base), self.read("controller_xboxone_gamepad_joystick.vdf"))
+            built = self.built(layout, XBOX)
             switch = groups(built)["switch"]
             self.assertEqual(bindings(switch, layouts.MENU), ["key_press LEFT_CONTROL, Close tab", "key_press W"])
             self.assertEqual(bindings(switch, layouts.MENU, "Long_Press"), quit_keys)
@@ -157,7 +186,7 @@ class FilesLayoutTests(unittest.TestCase):
             self.assertEqual([kind for kind, _ in find(find(find(switch, "inputs"), layouts.VIEW), "activators")], ["Full_Press"])
             full = find(find(find(find(switch, "inputs"), layouts.MENU), "activators"), "Full_Press")
             self.assertEqual(find(full, "settings"), [("interruptable", "1")])
-        found = groups(layouts.build(layouts.BROWSER, self.read(layouts.BROWSER.base), self.read("controller_neptune_gamepad_joystick.vdf")))
+        found = groups(self.built(layouts.BROWSER, DECK))
         self.assertEqual(bindings(found["button_diamond"], "button_a"), ["key_press RETURN, ⏯️", "key_press SPACE"])
         switch = found["switch"]
         self.assertEqual([bindings(switch, bumper) for bumper in ("left_bumper", "right_bumper")], [["mouse_button BACK, ◀️"], ["mouse_button FORWARD, ▶️"]])
@@ -170,13 +199,13 @@ class FilesLayoutTests(unittest.TestCase):
                          ["bitwarden", "browser", "discord", "element", "files", "jellyfin", "localsend", "signal", "tools", "vlc"])
         for layout in made:
             with self.subTest(layout.slug):
-                deck = groups(layouts.build(layout, self.read(layout.base), self.read("controller_neptune_gamepad_joystick.vdf")))
+                deck = groups(self.built(layout, DECK))
                 self.assertEqual(bindings(deck["switch"], "always_on_action"), ["controller_action ts_n"])
-                xbox = groups(layouts.build(layout, self.read(layout.base), self.read("controller_xboxone_gamepad_joystick.vdf")))
+                xbox = groups(self.built(layout, XBOX))
                 self.assertNotIn("always_on_action", [name for name, _ in find(xbox["switch"], "inputs")])
 
     def test_localsend_selects_once_goes_back_with_b_and_quits_when_menu_is_held(self):
-        found = groups(layouts.build(layouts.LOCALSEND, self.read(layouts.LOCALSEND.base), self.read("controller_neptune_gamepad_joystick.vdf")))
+        found = groups(self.built(layouts.LOCALSEND, DECK))
         self.assertEqual(
             [bindings(found["button_diamond"], button) for button in ("button_a", "button_b", "button_x", "button_y")],
             [["key_press RETURN, Select"], ["key_press ESCAPE, Back"], ["controller_action SHOW_KEYBOARD, ⌨️"], ["key_press LEFT_CONTROL, Paste", "key_press V"]],
@@ -191,8 +220,8 @@ class FilesLayoutTests(unittest.TestCase):
         self.assertEqual(bindings(switch, layouts.VIEW), ["key_press LEFT_CONTROL, ⛔", "key_press W"])
 
     def test_jellyfin_gets_its_own_keys_and_b_never_holds_escape(self):
-        for pad in ("controller_neptune_gamepad_joystick.vdf", "controller_xboxone_gamepad_joystick.vdf"):
-            found = groups(layouts.build(layouts.JELLYFIN, self.read(layouts.JELLYFIN.base), self.read(pad)))
+        for pad in (DECK, XBOX):
+            found = groups(self.built(layouts.JELLYFIN, pad))
             diamond, switch = found["button_diamond"], found["switch"]
             self.assertEqual(
                 [bindings(diamond, button) for button in ("button_a", "button_b", "button_x", "button_y")],
@@ -214,11 +243,10 @@ class FilesLayoutTests(unittest.TestCase):
             self.assertEqual(layouts.JELLYFIN.revision, "3")
 
     def test_bitwarden_moves_with_the_d_pad_and_left_stick_and_reaches_what_its_hidden_menu_holds(self):
-        found = groups(layouts.build(layouts.BITWARDEN, self.read(layouts.BITWARDEN.base), self.read("controller_xboxone_gamepad_joystick.vdf")))
-        arrows = [["key_press UP_ARROW, ⏫"], ["key_press DOWN_ARROW, ⏬"], ["key_press RIGHT_ARROW, ⏩"], ["key_press LEFT_ARROW, ⏪"]]
+        found = groups(self.built(layouts.BITWARDEN, XBOX))
         for source in ("dpad", "joystick"):
             self.assertEqual((find(found[source], "mode"), [bindings(found[source], f"dpad_{way}") for way in ("north", "south", "east", "west")]),
-                             ("dpad", arrows), source)
+                             ("dpad", ARROWS), source)
         self.assertEqual([bindings(found["button_diamond"], f"button_{key}") for key in "abxy"],
                          [["key_press RETURN, Select"], ["key_press ESCAPE, Back"], ["controller_action SHOW_KEYBOARD, ⌨️"], ["key_press SPACE, Tick"]])
         switch = found["switch"]
@@ -230,7 +258,6 @@ class FilesLayoutTests(unittest.TestCase):
         self.assertEqual(bindings(switch, layouts.MENU, "Long_Press"), ["key_press LEFT_CONTROL, Quit", "key_press Q"])
 
     def test_element_signal_and_discord_move_with_the_d_pad_and_left_stick_and_change_room_with_the_bumpers(self):
-        arrows = [["key_press UP_ARROW, ⏫"], ["key_press DOWN_ARROW, ⏬"], ["key_press RIGHT_ARROW, ⏩"], ["key_press LEFT_ARROW, ⏪"]]
         menus = {
             layouts.ELEMENT: (["key_press LEFT_CONTROL, User menu", "key_press BACK_TICK"], ["key_press LEFT_CONTROL, Jump to room", "key_press K"],
                               ["key_press F6, Next area"], ["key_press LEFT_CONTROL, Quit", "key_press LEFT_SHIFT", "key_press W", "key_press Q"]),
@@ -241,9 +268,9 @@ class FilesLayoutTests(unittest.TestCase):
         }
         for layout, (menu, view, held_view, held_menu) in menus.items():
             with self.subTest(layout=layout.slug):
-                found = groups(layouts.build(layout, self.read(layout.base), self.read("controller_xboxone_gamepad_joystick.vdf")))
+                found = groups(self.built(layout, XBOX))
                 for source in ("dpad", "joystick"):
-                    self.assertEqual([bindings(found[source], f"dpad_{way}") for way in ("north", "south", "east", "west")], arrows, source)
+                    self.assertEqual([bindings(found[source], f"dpad_{way}") for way in ("north", "south", "east", "west")], ARROWS, source)
                 self.assertEqual([bindings(found["button_diamond"], f"button_{key}") for key in "abxy"],
                                  [["key_press RETURN, Select"], ["key_press ESCAPE, Back"], ["controller_action SHOW_KEYBOARD, ⌨️"], ["key_press SPACE, Tick"]])
                 switch = found["switch"]
@@ -257,9 +284,9 @@ class FilesLayoutTests(unittest.TestCase):
                     self.assertEqual(bindings(switch, layouts.VIEW, "Long_Press"), held_view)
 
     def test_vlc_plays_seeks_and_opens_with_its_own_keys_and_a_selects_without_pausing(self):
-        for pad in ("controller_neptune_gamepad_joystick.vdf", "controller_xboxone_gamepad_joystick.vdf"):
+        for pad in (DECK, XBOX):
             with self.subTest(pad=pad):
-                found = groups(layouts.build(layouts.VLC, self.read(layouts.VLC.base), self.read(pad)))
+                found = groups(self.built(layouts.VLC, pad))
                 diamond, switch = found["button_diamond"], found["switch"]
                 self.assertEqual([bindings(diamond, f"button_{key}") for key in "abxy"],
                                  [["key_press RETURN, Select"], ["key_press ESCAPE, Back"], ["controller_action SHOW_KEYBOARD, ⌨️"],
@@ -277,30 +304,30 @@ class FilesLayoutTests(unittest.TestCase):
                 self.assertEqual(bindings(found["joystick"], "dpad_north"), ["mouse_wheel SCROLL_UP, ⏫"])
 
     def test_bottles_is_the_emulator_layout_under_a_name_of_its_own(self):
-        shift = self.read(layouts.EMULATOR.shift.template)
-        pad = self.read("controller_neptune_gamepad_joystick.vdf")
+        shift = self.read(layouts.WEB_BROWSER)
+        pad = self.read(DECK)
         built = find(layouts.build(layouts.BOTTLES, self.read(layouts.BOTTLES.base), pad, shift), "controller_mappings")
         emulator = find(layouts.build(layouts.EMULATOR, self.read(layouts.EMULATOR.base), pad, shift), "controller_mappings")
         self.assertEqual((find(built, "title"), find(built, "revision")), ("Bottles (NonSteamApps)", "1"))
         self.assertEqual([pair for pair in built if isinstance(pair[1], list)], [pair for pair in emulator if isinstance(pair[1], list)])
-        self.assertEqual((layouts.BOTTLES.base, layouts.BOTTLES.shift), (layouts.EMULATOR.base, layouts.EMULATOR.shift))
+        self.assertEqual((layouts.BOTTLES.base, layouts.BOTTLES.windows), (layouts.EMULATOR.base, layouts.EMULATOR.windows))
 
     def test_emulators_play_with_a_gamepad_and_the_trackpad_clicks_in_their_menus(self):
-        deck = groups(layouts.build(layouts.EMULATOR, self.read(layouts.EMULATOR.base), self.read("controller_neptune_gamepad_joystick.vdf")))
+        deck = groups(self.built(layouts.EMULATOR, DECK))
         self.assertEqual(find(deck["right_trackpad"], "mode"), "absolute_mouse")
         self.assertEqual(bindings(deck["right_trackpad"], "click", "Soft_Press"), ["mouse_button LEFT"])
-        self.assertNotIn("JOYSTICK_RIGHT", vdf.dumps_pairs([("group", deck["right_trackpad"])]))
+        self.assertNotIn("JOYSTICK_RIGHT", vdf.dumps_text([("group", deck["right_trackpad"])]))
         self.assertEqual(bindings(deck["button_diamond"], "button_a"), ["xinput_button A"])
         self.assertEqual((bindings(deck["switch"], layouts.MENU), bindings(deck["switch"], layouts.VIEW)), (["xinput_button start"], ["xinput_button select"]))
-        xbox = groups(layouts.build(layouts.EMULATOR, self.read(layouts.EMULATOR.base), self.read("controller_xboxone_gamepad_joystick.vdf")))
+        xbox = groups(self.built(layouts.EMULATOR, XBOX))
         self.assertNotIn("right_trackpad", xbox)
         self.assertEqual(bindings(xbox["button_diamond"], "button_y"), ["xinput_button Y"])
 
     def test_holding_view_turns_the_emulator_layout_into_a_pointer_for_launcher_windows(self):
-        shift = self.read(layouts.EMULATOR.shift.template)
-        for template in ("controller_neptune_gamepad_joystick.vdf", "controller_xboxone_gamepad_joystick.vdf"):
+        shift = self.read(layouts.WEB_BROWSER)
+        for template in (DECK, XBOX):
             with self.subTest(template=template):
-                built = layouts.build(layouts.EMULATOR, self.read(layouts.EMULATOR.base), self.read(template), shift)
+                built = self.built(layouts.EMULATOR, template, shift)
                 mappings = find(built, "controller_mappings")
                 by_id = {find(group, "id"): group for name, group in mappings if name == "group"}
                 bound = find(find(mappings, "preset"), "group_source_bindings")
@@ -320,15 +347,15 @@ class FilesLayoutTests(unittest.TestCase):
                 self.assertEqual(bindings(active["button_diamond"], "button_a"), ["xinput_button A"])
                 self.assertEqual(find(active["right_joystick"], "mode"), "joystick_move")
                 self.assertEqual(find(mappings, "revision"), "4")
-        alone = layouts.build(layouts.EMULATOR, self.read(layouts.EMULATOR.base), self.read("controller_xboxone_gamepad_joystick.vdf"))
+        alone = self.built(layouts.EMULATOR, XBOX)
         self.assertFalse(any(binding.endswith("modeshift") for _, binding in find(find(find(alone, "controller_mappings"), "preset"), "group_source_bindings")))
-        (self.folder / layouts.EMULATOR.shift.template).unlink()
-        self.assertEqual(len(layouts.install(self.root, layouts.EMULATOR)), 2)
+        (self.folder / layouts.WEB_BROWSER).unlink()
+        self.assertEqual(len(layouts.install(self.root, [layouts.EMULATOR])[0][layouts.EMULATOR.title]), 2)
 
     def test_youtube_stays_a_gamepad_and_holding_view_reloads_it(self):
-        for template in ("controller_neptune_gamepad_joystick.vdf", "controller_xboxone_gamepad_joystick.vdf"):
+        for template in (DECK, XBOX):
             with self.subTest(template=template):
-                found = groups(layouts.build(layouts.YOUTUBE, self.read(layouts.YOUTUBE.base), self.read(template)))
+                found = groups(self.built(layouts.YOUTUBE, template))
                 switch = found["switch"]
                 self.assertEqual(bindings(switch, layouts.VIEW), ["xinput_button select"])
                 self.assertEqual(bindings(switch, layouts.VIEW, "Long_Press"), ["key_press LEFT_CONTROL, Reload", "key_press R"])
@@ -339,11 +366,11 @@ class FilesLayoutTests(unittest.TestCase):
                 self.assertEqual(bindings(found["button_diamond"], "button_a"), ["xinput_button A"])
 
     def test_youtubes_triggers_seek_only_when_pulled_all_the_way(self):
-        gamepad = self.read("controller_neptune_gamepad_joystick.vdf")
+        gamepad = self.read(DECK)
         valves = groups(gamepad)
         for source, axis in (("left_trigger", "1"), ("right_trigger", "2")):
             find(valves[source], "settings").append(("output_trigger", axis))
-        for template in ("controller_neptune_gamepad_joystick.vdf", "controller_xboxone_gamepad_joystick.vdf"):
+        for template in (DECK, XBOX):
             with self.subTest(template=template):
                 found = groups(layouts.build(layouts.YOUTUBE, gamepad, self.read(template)))
                 for source, binding in (("left_trigger", "xinput_button TRIGGER_LEFT, Rewind"), ("right_trigger", "xinput_button TRIGGER_RIGHT, Fast forward")):
@@ -354,7 +381,7 @@ class FilesLayoutTests(unittest.TestCase):
 
     def test_remote_play_is_a_gamepad_with_the_ps_button_the_touchpad_and_chiaki_ngs_keys(self):
         base = self.read(layouts.REMOTE_PLAY.base)
-        deck = groups(layouts.build(layouts.REMOTE_PLAY, base, self.read("controller_neptune_gamepad_joystick.vdf")))
+        deck = groups(layouts.build(layouts.REMOTE_PLAY, base, self.read(DECK)))
         switch = deck["switch"]
         self.assertEqual(bindings(switch, layouts.MENU), ["xinput_button start"])
         self.assertEqual(bindings(switch, layouts.MENU, "Long_Press"), ["key_press LEFT_CONTROL, End the stream", "key_press Q"])
@@ -374,12 +401,12 @@ class FilesLayoutTests(unittest.TestCase):
         self.assertEqual(bindings(deck["right_trackpad"], "click", "Soft_Press"), ["key_press T, Touchpad press"])
         self.assertEqual(bindings(deck["right_trackpad"], "touch"), ["mouse_button LEFT, Touchpad"])
         self.assertEqual([bindings(deck["button_diamond"], button) for button in ("button_a", "button_y")], [["xinput_button A"], ["xinput_button Y"]])
-        xbox = groups(layouts.build(layouts.REMOTE_PLAY, base, self.read("controller_xboxone_gamepad_joystick.vdf")))
+        xbox = groups(layouts.build(layouts.REMOTE_PLAY, base, self.read(XBOX)))
         self.assertNotIn("left_trackpad", xbox)
         self.assertEqual([name for name, _ in find(xbox["switch"], "inputs") if name.startswith(("button_back", "always_on"))], [])
         self.assertEqual(bindings(xbox["switch"], layouts.VIEW, "Long_Press"), ["key_press ESCAPE, PS button"])
         self.assertEqual(layouts.used_by([apps.by_id("chiaki").controller]), [layouts.REMOTE_PLAY])
-        self.assertEqual(sorted(layouts.install(self.root, layouts.REMOTE_PLAY)),
+        self.assertEqual(sorted(layouts.install(self.root, [layouts.REMOTE_PLAY])[0][layouts.REMOTE_PLAY.title].values()),
                          ["controller_neptune_nonsteamapps_remoteplay.vdf", "controller_xboxone_nonsteamapps_remoteplay.vdf"])
 
     def test_apps_find_the_layouts_they_ask_for(self):
@@ -390,7 +417,3 @@ class FilesLayoutTests(unittest.TestCase):
         self.assertEqual(layouts.used_by([layouts.VLC.title, layouts.DISCORD.title, layouts.BOTTLES.title]),
                          [layouts.BOTTLES, layouts.DISCORD, layouts.VLC])
         self.assertEqual(layouts.used_by(["Gamepad", ""]), [])
-
-
-if __name__ == "__main__":
-    unittest.main()

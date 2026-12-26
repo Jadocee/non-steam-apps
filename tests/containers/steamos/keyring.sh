@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Checks what the README says about keyrings on SteamOS, with SteamOS's own KWallet and Valve's set-up of it, in the
+# Checks what docs/data-and-privacy.md says about keyrings on SteamOS, with SteamOS's own KWallet and Valve's set-up of it, in the
 # SteamOS image: that nothing starts a Secret Service on demand, as in Game Mode, and that the wallet SteamOS gives
 # every device opens without a password, as does a copy of it. A SteamOS release that changes this fails here, and
-# the README's "Protecting your data" should then be reviewed. The wallet is set up as Plasma sets it up at the first
+# that page should then be reviewed. The wallet is set up as Plasma sets it up at the first
 # sign-in, with the command of SteamOS's autostart entry, which Valve renamed in SteamOS 3.9.6.
 set -Eeuo pipefail
 WORK=$(mktemp -d)
@@ -31,7 +31,7 @@ start_kwallet() {
     in_home "$dir" ksecretd >"$dir/ksecretd.log" 2>&1 &
     pids+=("$!")
     for _ in $(seq 50); do
-        bus_call "$dir" NameHasOwner org.freedesktop.secrets | grep -q true && return 0
+        grep -q true <<<"$(bus_call "$dir" NameHasOwner org.freedesktop.secrets)" && return 0
         sleep 0.2
     done
     echo "    ksecretd did not take the Secret Service's name" >&2
@@ -58,7 +58,7 @@ check() {
 
 # shellcheck disable=SC2317,SC2329 # run through check
 not_activatable() {
-    ! bus_call "$1" ListActivatableNames | grep -q "'org.freedesktop.secrets'"
+    ! grep -q "'org.freedesktop.secrets'" <<<"$(bus_call "$1" ListActivatableNames)"
 }
 
 # shellcheck disable=SC2317,SC2329 # run through check

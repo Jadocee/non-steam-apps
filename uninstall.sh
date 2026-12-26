@@ -9,7 +9,10 @@ if [[ -x $launcher ]]; then
     exec "$launcher" uninstall "$@"
 fi
 
-settings="${XDG_CONFIG_HOME:-$HOME/.config}/nonsteamapps"
+left=()
+for folder in "${XDG_CONFIG_HOME:-$HOME/.config}/nonsteamapps" "$app_home/profiles"; do
+    [[ ! -d $folder ]] || left+=("$folder")
+done
 purge=0 assume_yes=0
 for argument in "$@"; do
     case $argument in
@@ -18,17 +21,18 @@ for argument in "$@"; do
     esac
 done
 
-if [[ ! -d $settings ]]; then
+if ((${#left[@]} == 0)); then
     printf 'NonSteamApps is not installed.\n' >&2
     exit 0
 fi
 if ((purge == 0)); then
-    printf 'NonSteamApps is already uninstalled. Run with --purge to delete its settings in %s\n' "$settings" >&2
+    printf 'NonSteamApps is already uninstalled. Run with --purge to delete its settings and sign-ins, in %s\n' "${left[*]}" >&2
     exit 0
 fi
 if ((assume_yes == 0)); then
-    read -r -p "Delete $settings? [y/N] " reply </dev/tty || reply=""
+    read -r -p "Delete ${left[*]}? [y/N] " reply </dev/tty || reply=""
     [[ ${reply,,} == y || ${reply,,} == yes ]] || exit 1
 fi
-rm -rf "$settings"
-printf 'Removed the remaining NonSteamApps settings.\n' >&2
+rm -rf "${left[@]}"
+rmdir "$app_home" 2>/dev/null || true
+printf 'Deleted %s. The sign-ins of apps from Flathub stay in ~/.var/app\n' "${left[*]}" >&2

@@ -1,7 +1,7 @@
 """The account NonSteamApps runs in, whose password ``sudo`` asks for, and what keeps that password from working.
 
-SteamOS names its user account ``deck`` on every device, a Steam Machine as much as a Steam Deck, so sudo's
-prompt, ``[sudo] password for deck:``, names the account, not the device. ``passwd -S`` tells the account itself
+SteamOS names its user account ``deck`` on a Steam Machine as much as on a Steam Deck, and ``steamos`` on a Steam Frame, so
+sudo's prompt, ``[sudo] password for deck:``, names the account, not the device. ``passwd -S`` tells the account itself
 whether it has a password (``P``), none (``NP``), with which sudo runs without asking, or a locked one (``L``),
 with which sudo asks and takes no answer.
 
@@ -18,10 +18,13 @@ import math
 import os
 import pwd
 import re
+import shlex
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Sequence
+
+from . import device, ui
 
 CONF = Path("/etc/security/faillock.conf")
 DEFAULTS = {"deny": 3, "fail_interval": 900, "unlock_time": 600}
@@ -35,6 +38,13 @@ def name() -> str:
         return pwd.getpwuid(os.getuid()).pw_name
     except KeyError:
         return os.environ.get("USER", "")
+
+
+def _where_set() -> str:
+    """Where the account gets its password, as Valve has it on this device."""
+    if device.current().frame:
+        return "in Steam, with Settings ▸ Developer ▸ Set User Password, once Settings ▸ System ▸ Enable Developer Mode is on"
+    return "with passwd in Konsole"
 
 
 def faillock_settings(conf: Path = CONF) -> Dict[str, int]:
@@ -81,6 +91,25 @@ def lockout(report: str, now: datetime.datetime, settings: Dict[str, int]) -> Op
     return max(0, math.ceil(settings["unlock_time"] - (now - last).total_seconds()))
 
 
+class SudoError(RuntimeError):
+    """A change through sudo that failed; ``commands`` are the ones still to run by hand."""
+
+    def __init__(self, reason: str, commands: Sequence[Sequence[str]]) -> None:
+        super().__init__(reason)
+        self.commands = ["sudo " + shlex.join([Path(command[0]).name, *command[1:]]) for command in commands]
+
+
+def sudo(commands: Sequence[Sequence[str]], program: str = "sudo") -> None:
+    """Run ``commands`` through ``sudo``, which asks for the password on the terminal; when one fails, raise with it and the ones after it."""
+    for index, command in enumerate(commands):
+        try:
+            result = subprocess.run([program, *command], stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
+        except OSError as exc:
+            raise SudoError(ui.reason(exc), commands[index:]) from exc
+        if result.returncode:
+            raise SudoError((result.stderr.strip().splitlines() or [f"exit status {result.returncode}"])[-1], commands[index:])
+
+
 def refused(error: str) -> bool:
     """Whether sudo's ``error`` says it took no password, rather than that the command it ran failed."""
     return any(words in error.lower() for words in _REFUSED)
@@ -111,10 +140,10 @@ class Account:
         fields = self._output([self.passwd, "-S", self.user]).split()
         return fields[1] if len(fields) > 1 and fields[0] == self.user else ""
 
-    def locked_for(self, now: Optional[datetime.datetime] = None) -> Optional[int]:
+    def locked_for(self) -> Optional[int]:
         """The seconds SteamOS still refuses the account's password, even the right one: 0 for none, ``None`` until reset."""
         report = self._output([self.faillock, "--user", self.user])
-        return lockout(report, now or datetime.datetime.now(), faillock_settings(self.conf))
+        return lockout(report, datetime.datetime.now(), faillock_settings(self.conf))
 
     def _lockout(self, seconds: Optional[int]) -> str:
         deny = faillock_settings(self.conf)["deny"]
@@ -126,8 +155,7 @@ class Account:
     def blocker(self) -> str:
         """Why sudo cannot run now, before it is asked, or ``""``: a locked password, or a lockout after wrong ones."""
         if self.password() == "L":
-            return (f"your account, {self.user}, has a locked password, which sudo takes no answer for: set one with passwd in "
-                    f"Konsole")
+            return f"your account, {self.user}, has a locked password, which sudo takes no answer for: set one {_where_set()}"
         seconds = self.locked_for()
         return self._lockout(seconds) if seconds != 0 else ""
 
@@ -136,16 +164,16 @@ class Account:
         seconds = self.locked_for()
         if seconds != 0:
             lockout_text = self._lockout(seconds)
-            return f"{lockout_text[0].upper()}{lockout_text[1:]}; then run the installer again."
+            return f"{lockout_text[0].upper()}{lockout_text[1:]}."
         settings = faillock_settings(self.conf)
-        return (f"sudo asks for the password of your account, {self.user}, the one set with passwd in Konsole, not your Steam "
+        return (f"sudo asks for the password of your account, {self.user}, the one set {_where_set()}, not your Steam "
                 f"password; after {settings['deny']} wrong ones, SteamOS refuses even the right one for "
                 f"{max(1, math.ceil(settings['unlock_time'] / 60))} minutes.")
 
     def status(self) -> str:
         """The account and whether sudo can take its password, as ``nonsteamapps doctor`` shows them."""
         state = {"P": "has a password", "NP": "has no password, so sudo runs without one",
-                 "L": "has a locked password; set one with passwd for sudo"}.get(self.password(), "its password could not be checked")
+                 "L": f"has a locked password; for sudo, set one {_where_set()}"}.get(self.password(), "its password could not be checked")
         seconds = self.locked_for()
         lock = f"; {self._lockout(seconds)}" if seconds != 0 else ""
         return f"{self.user} {state}{lock}"

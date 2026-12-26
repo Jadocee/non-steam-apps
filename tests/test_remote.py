@@ -1,18 +1,19 @@
 import json
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
+import _fakes
 import _paths  # noqa: F401
 from nonsteamapps import remote
 
 
 class RemoteTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.settings = Path(self.tmp.name) / "config" / remote.FILE
-        self.record = Path(self.tmp.name) / "state" / remote.RECORD
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.settings = self.tmp / "config" / remote.FILE
+        self.record = self.tmp / "state" / remote.RECORD
 
     def test_what_nonsteamapps_up_to_2_52_turned_off_is_put_back_where_it_is_still_theirs(self):
         self.settings.parent.mkdir()
@@ -35,28 +36,23 @@ class RemoteTests(unittest.TestCase):
 
 class CecdTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.config = Path(self.tmp.name) / "config"
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.config = self.tmp / "config"
         self.fragment = self.config / remote.CECD_FRAGMENT
-        self.record = Path(self.tmp.name) / "state" / remote.CECD_RECORD
+        self.record = self.tmp / "state" / remote.CECD_RECORD
 
     def test_the_mappings_keep_cecds_own_but_the_tv_menus_whose_keys_tvs_leave_pressed(self):
         names = dict(remote.CECD_MAPPINGS)
         self.assertEqual(len(names), len(remote.CECD_MAPPINGS))
-        self.assertFalse(set(names) & set(remote.CECD_LEFT_OUT))
+        self.assertFalse(set(names) & set(_fakes.CECD_LEFT_OUT))
         self.assertEqual({name: names[name] for name in ("select", "up", "down", "left", "right", "back", "play", "pause", "f1")},
                          {"select": 28, "up": 103, "down": 108, "left": 105, "right": 106, "back": 1, "play": 200, "pause": 201, "f1": 401})
-        self.assertEqual((len(names), len(remote.CECD_LEFT_OUT)), (60, 14))
-        self.assertIn("device-root-menu", remote.CECD_LEFT_OUT)
+        self.assertEqual((len(names), len(_fakes.CECD_LEFT_OUT)), (60, 14))
+        self.assertIn("device-root-menu", _fakes.CECD_LEFT_OUT)
         text = remote.cecd_fragment()
         self.assertTrue(text.startswith("# NonSteamApps: "))
         self.assertIn('[mappings]\n"select" = 28\n', text)
         self.assertNotIn("root-menu", text)
-        try:
-            import tomllib
-        except ImportError:
-            return
         self.assertEqual(tomllib.loads(text), {"mappings": names})
 
     def test_an_install_writes_the_mappings_an_update_keeps_what_the_user_changed_and_an_uninstall_removes_them(self):
@@ -89,12 +85,8 @@ class CecdTests(unittest.TestCase):
         self.assertEqual(self.fragment.read_text(), remote.cecd_fragment())
 
     def test_cecd_counts_only_where_its_unit_is_installed(self):
-        units = Path(self.tmp.name) / "units"
+        units = self.tmp / "units"
         self.assertFalse(remote.cecd_present([units]))
         units.mkdir()
         (units / remote.CECD_UNIT).write_text("[Unit]\n")
         self.assertTrue(remote.cecd_present([units]))
-
-
-if __name__ == "__main__":
-    unittest.main()

@@ -11,12 +11,11 @@ as it was written.
 
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional
 
-from .fsutil import atomic_write_bytes, atomic_write_json
+from .fsutil import atomic_write_bytes, atomic_write_json, read_json
 
 NAME = "nonsteamapps"
 BEGIN = "# >>> NonSteamApps: its command on PATH >>>"
@@ -40,11 +39,7 @@ def bashrc(home: Path) -> Path:
 
 
 def _record(record: Path) -> Dict[str, bool]:
-    try:
-        data = json.loads(Path(record).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    return {key: bool(value) for key, value in data.items()} if isinstance(data, dict) else {}
+    return {key: bool(value) for key, value in read_json(record).items()}
 
 
 def ours(link: Path, launcher: Path) -> bool:
@@ -57,35 +52,38 @@ def ours(link: Path, launcher: Path) -> bool:
 
 def add_once(launcher: Path, home: Path, record: Path) -> List[str]:
     """Link the command and put its folder on ``PATH`` in ``~/.bashrc``, each unless done before; return what was done
-    now, or found in the way, as ``link``, ``bashrc`` and ``taken``, for a ``~/.local/bin/nonsteamapps`` of someone else's."""
+    now, or found in the way, as ``link``, ``bashrc`` and ``taken``, for a ``~/.local/bin/nonsteamapps`` of someone else's.
+    Raise the error of one that cannot be done, once the other is."""
     done = _record(record)
     changed: List[str] = []
+    failure: Optional[OSError] = None
     if not done.get("link"):
         link = link_path(home)
-        if not os.path.lexists(link):
-            link.parent.mkdir(parents=True, exist_ok=True)
-            link.symlink_to(launcher)
-            changed.append("link")
-            done["link"] = True
-        elif ours(link, launcher):
-            done["link"] = True
-        else:
-            changed.append("taken")
+        try:
+            if not os.path.lexists(link):
+                link.parent.mkdir(parents=True, exist_ok=True)
+                link.symlink_to(launcher)
+                changed.append("link")
+                done["link"] = True
+            elif ours(link, launcher):
+                done["link"] = True
+            else:
+                changed.append("taken")
+        except OSError as exc:
+            failure = exc
     if not done.get("bashrc"):
         path = bashrc(home)
         try:
-            text = path.read_text(encoding="utf-8")
-        except FileNotFoundError:
-            text = ""
-        except (OSError, UnicodeDecodeError):
-            text = None
-        if text is not None:
-            if BEGIN not in text:
-                atomic_write_bytes(path, (text + ("\n" if text and not text.endswith("\n") else "") + BLOCK).encode("utf-8"))
+            held = path.read_bytes() if os.path.lexists(path) else b""
+            if BEGIN.encode() not in held:
+                atomic_write_bytes(path, held + (b"\n" if held and not held.endswith(b"\n") else b"") + BLOCK.encode())
                 changed.append("bashrc")
             done["bashrc"] = True
-    if done != _record(record):
-        atomic_write_json(record, done)
+        except OSError as exc:
+            failure = exc
+    atomic_write_json(record, done)
+    if failure:
+        raise failure
     return changed
 
 
@@ -98,10 +96,10 @@ def remove(launcher: Path, home: Path) -> List[str]:
         removed.append("link")
     path = bashrc(home)
     try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        held = path.read_bytes()
+    except OSError:
         return removed
-    if BLOCK in text:
-        atomic_write_bytes(path, text.replace(BLOCK, "", 1).encode("utf-8"))
+    if BLOCK.encode() in held:
+        atomic_write_bytes(path, held.replace(BLOCK.encode(), b"", 1))
         removed.append("bashrc")
     return removed

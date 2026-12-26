@@ -10,15 +10,14 @@ removes the entry to undo a forced tool, edits the file only while Steam is clos
 
 from __future__ import annotations
 
-import shutil
 from pathlib import Path
 from typing import Dict, Iterable, Optional
 
 from . import vdf
-from .fsutil import atomic_write_bytes
+from .fsutil import atomic_write_bytes, back_up
+from .steam import BACKUP_SUFFIX
 
 MAPPING_PATH = ("InstallConfigStore", "Software", "Valve", "Steam", "CompatToolMapping")
-BACKUP_SUFFIX = ".nonsteamapps.bak"
 
 
 def config_file(root: Path) -> Path:
@@ -56,22 +55,23 @@ def forced(root: Path, appids: Iterable[int]) -> Dict[int, str]:
     return {wanted[key]: _tool(entry) for key, entry in mapping or [] if key in wanted and _tool(entry)}
 
 
-def clear(root: Path, appids: Iterable[int], everything: bool = False) -> Dict[int, str]:
-    """Undo the tools forced on these shortcuts, or with ``everything`` drop their entries too; return what was forced.
+def clear(root: Path, appids: Iterable[int] = (), gone: Iterable[int] = ()) -> Dict[int, str]:
+    """Undo the tools forced on the shortcuts ``appids``, and drop the entries of the shortcuts ``gone``; return what was forced.
 
     Call it only while Steam is closed, which rewrites the file when it exits.
     """
     wanted = {str(appid): appid for appid in appids}
+    dropped = set(map(str, gone))
     data = _load(root)
     mapping = _mapping(data or [])
     if not mapping:
         return {}
     found = {wanted[key]: _tool(entry) for key, entry in mapping if key in wanted and _tool(entry)}
-    kept = [(key, entry) for key, entry in mapping if key not in wanted or not (everything or _tool(entry))]
+    kept = [(key, entry) for key, entry in mapping if key not in dropped and not (key in wanted and _tool(entry))]
     if len(kept) == len(mapping):
         return found
     mapping[:] = kept
     path = config_file(root)
-    shutil.copy2(path, path.with_name(path.name + BACKUP_SUFFIX))
-    atomic_write_bytes(path, vdf.dumps_pairs(data).encode("utf-8"))
+    back_up(path, BACKUP_SUFFIX)
+    atomic_write_bytes(path, vdf.dumps_text(data).encode("utf-8"))
     return found

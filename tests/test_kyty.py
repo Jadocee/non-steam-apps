@@ -1,13 +1,18 @@
+import errno
+import fcntl
 import json
 import os
 import shutil
+import tarfile
 import tempfile
+import threading
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
 import _fakes
-import _paths  # noqa: F401
 from nonsteamapps import builds, kyty
 
 TAG = _fakes.KYTY_TAG
@@ -16,66 +21,66 @@ OLDER = "KytyPS5-2026-10-30-0123abc"
 
 class ReleaseTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.archive = _fakes.make_kyty_archive(Path(self.tmp.name))
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.archive = _fakes.make_kyty_archive(self.tmp)
 
     def test_the_newest_release_with_a_linux_build_is_chosen(self):
         windows_only = {"tag_name": "KytyPS5-2026-11-03-1111111", "assets": [{"name": "KytyPS5-2026-11-03-1111111-Windows-x64.zip"}]}
         releases = [{"draft": True, "tag_name": "KytyPS5-2026-11-04-2222222"}, {"prerelease": True, "tag_name": "KytyPS5-2026-11-04-3333333"},
                     {"tag_name": "nightly"}, windows_only, _fakes.kyty_release(self.archive), _fakes.kyty_release(self.archive, OLDER)]
-        build = kyty.newest_build(releases)
-        self.assertEqual((build.tag, build.size, build.published), (TAG, self.archive.stat().st_size, "2026-11-02T08:00:00Z"))
+        build = kyty.Runtime(Path()).newest(releases)
+        self.assertEqual((build.tag, build.size, build.sha256), (TAG, self.archive.stat().st_size, builds.sha256(self.archive)))
         self.assertTrue(build.url.startswith("https://github.com/KytyPS5/KytyPS5/releases/download/"))
-        self.assertEqual(kyty.describe(TAG), "2026-11-02 (dfec14a)")
+        self.assertEqual(kyty.Runtime(Path()).describe(TAG), "2026-11-02 (dfec14a)")
 
     def test_a_build_without_githubs_checksum_or_from_elsewhere_is_refused(self):
         for digest in ("", "md5:0123", "sha256:XYZ", None):
             with self.subTest(digest=digest):
                 release = _fakes.kyty_release(self.archive)
                 release["assets"][1]["digest"] = digest
-                with self.assertRaisesRegex(kyty.KytyError, "no SHA-256"):
-                    kyty.newest_build([release])
+                with self.assertRaisesRegex(builds.BuildError, "no SHA-256"):
+                    kyty.Runtime(Path()).newest([release])
         release = _fakes.kyty_release(self.archive)
         release["assets"][1]["browser_download_url"] = "https://example.org/kyty.tar.gz"
-        with self.assertRaisesRegex(kyty.KytyError, "not among"):
-            kyty.newest_build([release])
-        with self.assertRaisesRegex(kyty.KytyError, "has a Linux build"):
-            kyty.newest_build([])
+        with self.assertRaisesRegex(builds.BuildError, "not among"):
+            kyty.Runtime(Path()).newest([release])
+        with self.assertRaisesRegex(builds.BuildError, "has a build"):
+            kyty.Runtime(Path()).newest([])
 
-    def test_an_unpacked_build_may_only_hold_files_folders_and_links_inside_it(self):
-        root = Path(self.tmp.name) / "tree"
-        (root / "lib").mkdir(parents=True)
-        (root / "lib" / "libfoo.so.1").write_text("")
-        os.symlink("libfoo.so.1", root / "lib" / "libfoo.so")
-        kyty.check_tree(root)
-        for target in ("../../outside", "/etc/passwd"):
-            with self.subTest(target=target):
-                os.symlink(target, root / "lib" / "escape")
-                with self.assertRaises(kyty.KytyError):
-                    kyty.check_tree(root)
-                (root / "lib" / "escape").unlink()
-        os.mkfifo(root / "pipe")
-        with self.assertRaisesRegex(kyty.KytyError, "neither a file nor a folder"):
-            kyty.check_tree(root)
+    def test_an_archive_may_only_hold_files_folders_and_links_inside_it(self):
+        for name, kind, target in (("lib/up", tarfile.SYMTYPE, "../../outside"), ("lib/abs", tarfile.SYMTYPE, "/etc/passwd"),
+                                   ("pipe", tarfile.FIFOTYPE, ""), ("lib/none", tarfile.LNKTYPE, "lib/missing"),
+                                   ("lib/n\0ul", tarfile.REGTYPE, ""), ("lib/late", tarfile.REGTYPE, "")):
+            with self.subTest(name=name):
+                archive = self.tmp / f"{TAG}-Linux-x86_64.tar.gz"
+                with tarfile.open(archive, "w:gz") as tar:
+                    member = tarfile.TarInfo("member")
+                    member.type, member.linkname = kind, target
+                    member.pax_headers = {"path": name, "mtime": "1e300" if name == "lib/late" else "0"}
+                    tar.addfile(member)
+                with self.assertRaisesRegex(builds.BuildError, "could not unpack"):
+                    kyty.Runtime(self.tmp / "kytyps5").install(archive, verify=False)
+
+    def test_a_damaged_archive_is_refused_even_unchecked(self):
+        data = bytearray(self.archive.read_bytes())
+        data[len(data) // 2] ^= 1
+        self.archive.write_bytes(data)
+        with self.assertRaises((builds.BuildError, OSError)):
+            kyty.Runtime(self.tmp / "kytyps5").install(self.archive, verify=False)
 
 
 class RuntimeTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.dir = Path(self.tmp.name)
+        self.dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.runtime = kyty.Runtime(self.dir / "kytyps5")
         self.archives = {tag: _fakes.make_kyty_archive(self.dir / tag, tag) for tag in (TAG, OLDER)}
         self.releases = [_fakes.kyty_release(self.archives[TAG])]
         patches = [
             mock.patch("nonsteamapps.builds.net.fetch_text", side_effect=lambda url, accept="": json.dumps(self.releases)),
             mock.patch("nonsteamapps.builds.net.download", side_effect=self.download),
-            mock.patch("nonsteamapps.builds.platform.machine", return_value="x86_64"),
         ]
         for patch in patches:
-            patch.start()
-            self.addCleanup(patch.stop)
+            self.enterContext(patch)
         self.downloads = []
 
     def download(self, url, target, progress=None):
@@ -87,7 +92,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(self.runtime.current(), TAG)
         build = self.runtime.root / TAG
         self.assertTrue(os.access(build / kyty.LAUNCHER, os.X_OK))
-        self.assertEqual(json.loads((build / builds.BUILD_RECORD).read_text())["published"], "2026-11-02T08:00:00Z")
+        self.assertEqual(json.loads((build / builds.BUILD_RECORD).read_text()), {"tag": TAG, "sha256": builds.sha256(self.archives[TAG])})
         self.assertFalse(self.runtime.downloads.exists())
         self.assertEqual(self.runtime.install(), TAG)
         self.assertEqual(len(self.downloads), 1)
@@ -114,20 +119,19 @@ class RuntimeTests(unittest.TestCase):
 
     def test_a_download_that_does_not_match_githubs_checksum_is_not_installed(self):
         self.releases = [_fakes.kyty_release(self.archives[TAG], digest="sha256:" + "f" * 64)]
-        with self.assertRaisesRegex(kyty.KytyError, "does not match"):
+        with self.assertRaisesRegex(builds.BuildError, "failed its check: the download does not have"):
             self.runtime.install()
         self.assertIsNone(self.runtime.current())
         self.assertEqual(self.runtime.versions(), [])
 
     def test_a_failed_download_is_reported_as_kytyps5s_own_error(self):
         with mock.patch("nonsteamapps.builds.net.download", side_effect=OSError("connection reset")):
-            with self.assertRaisesRegex(kyty.KytyError, "could not download .*connection reset"):
+            with self.assertRaisesRegex(builds.BuildError, "could not download .*connection reset"):
                 self.runtime.install()
         self.assertIsNone(self.runtime.current())
-
-    def test_only_x86_64_is_supported(self):
-        with mock.patch("nonsteamapps.builds.platform.machine", return_value="aarch64"), self.assertRaisesRegex(kyty.KytyError, "x86-64"):
-            self.runtime.install()
+        with mock.patch("nonsteamapps.builds.net.download", side_effect=OSError(errno.ENOSPC, "No space left on device")):
+            with self.assertRaisesRegex(builds.BuildError, r"could not download \S+: the disk is full$"):
+                self.runtime.install()
 
     def test_updates_keep_the_build_before_for_a_rollback_and_prune_older_ones(self):
         self.releases = [_fakes.kyty_release(self.archives[OLDER], OLDER, "2026-10-30T08:00:00Z")]
@@ -144,30 +148,58 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(self.runtime.update(), third)
         self.assertEqual(self.runtime.versions(), [third, TAG])
 
+    def test_a_rollback_leads_back_from_the_build_installed_last_whichever_that_is(self):
+        self.runtime.install()
+        long_ago = time.time() - 3600
+        for archive, last, before in ((self.archives[OLDER], OLDER, TAG), (None, TAG, OLDER), (self.archives[OLDER], OLDER, TAG)):
+            for tag in self.runtime.versions():
+                os.utime(self.runtime.root / tag / builds.BUILD_RECORD, (long_ago, long_ago))
+            self.assertEqual(self.runtime.install(archive, verify=archive is None), last)
+            self.assertEqual((self.runtime.current(), self.runtime.versions()), (last, [last, before]))
+            self.assertEqual((self.runtime.rollback(), self.runtime.current()), (before, before))
+        self.assertEqual(len(self.downloads), 1)
+
+    def test_an_install_waits_for_another_and_clears_what_an_interrupted_one_left(self):
+        left = self.runtime.root / ".unpack.0123"
+        left.mkdir(parents=True)
+        (left / "half").write_bytes(b"unpacked")
+        waiting = threading.Event()
+        with mock.patch("nonsteamapps.builds.ui.info", side_effect=lambda message: "Waiting" in message and waiting.set()), \
+                ThreadPoolExecutor(1) as pool, open(self.runtime.root / ".lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            install = pool.submit(self.runtime.install)
+            self.assertTrue(waiting.wait(10))
+            self.assertEqual((self.downloads, left.is_dir()), ([], True))
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            self.assertEqual(install.result(10), TAG)
+        self.runtime.downloads.mkdir()
+        (self.runtime.downloads / "half.part").write_bytes(b"downloaded")
+        self.runtime.install()
+        self.assertEqual(sorted(path.name for path in self.runtime.root.iterdir()), [".lock", TAG, "current"])
+
     def test_an_archive_is_checked_against_github_unless_told_not_to(self):
         self.assertEqual(self.runtime.install(self.archives[TAG]), TAG)
         self.assertEqual(self.downloads, [])
         other = kyty.Runtime(self.dir / "offline")
         with mock.patch("nonsteamapps.builds.net.fetch_text", side_effect=OSError("offline")):
-            with self.assertRaisesRegex(kyty.KytyError, "could not read"):
+            with self.assertRaisesRegex(builds.BuildError, "could not read"):
                 other.install(self.archives[TAG])
             self.assertEqual(other.install(self.archives[TAG], verify=False), TAG)
         renamed = self.dir / "kyty.tar.gz"
         shutil.copyfile(self.archives[TAG], renamed)
-        with self.assertRaisesRegex(kyty.KytyError, "not named like"):
+        with self.assertRaisesRegex(builds.BuildError, "not named like"):
             self.runtime.install(renamed)
 
 
 class HomeTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name) / "kytyps5"
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = self.tmp / "kytyps5"
         self.runtime = kyty.Runtime(self.root)
         for tag in (TAG, OLDER):
             _fakes.make_kyty_build(self.root / tag)
         self.runtime.activate(TAG)
-        self.home = Path(self.tmp.name) / "profiles" / "kytyps5" / "111"
+        self.home = self.tmp / "profiles" / "kytyps5" / "111"
 
     def test_an_accounts_folder_runs_the_current_build_and_keeps_its_own_data(self):
         launcher = self.runtime.prepare_home(self.home)
@@ -191,6 +223,16 @@ class HomeTests(unittest.TestCase):
         self.assertTrue((self.home / "_SaveData").is_dir())
         self.assertEqual((self.home / kyty.SETTINGS_FILE).read_text(), "[MainDialog]\n")
         self.assertEqual((self.home / "notes.txt").read_text(), "mine")
+
+    def test_a_start_on_a_full_disk_works_and_forgets_no_link_so_that_the_next_build_takes_every_place(self):
+        self.runtime.activate(OLDER)
+        self.runtime.prepare_home(self.home)
+        with _fakes.full_disk():
+            self.runtime.prepare_home(self.home)
+        self.runtime.activate(TAG)
+        self.runtime.prepare_home(self.home)
+        for name in (kyty.LAUNCHER, kyty.EMULATOR):
+            self.assertTrue(os.path.samefile(self.home / name, self.root / TAG / name))
 
     def test_the_links_can_be_taken_out_again_leaving_the_data(self):
         self.runtime.prepare_home(self.home)
@@ -222,22 +264,35 @@ class HomeTests(unittest.TestCase):
 
     def test_a_new_account_gets_the_game_folders_saved_last(self):
         older, newer, empty = (self.home.parent / name / kyty.SETTINGS_FILE for name in ("1", "2", "3"))
-        for path, text in ((older, "[Launcher]\ngame_dirs=/old\n"), (newer, "[MainDialog]\ngame_dirs=/not-here\n[Launcher]\ngame_dirs=/run/media/deck/SD/PS5, /home/deck/PS5\n"),
+        for path, text in ((older, "[Launcher]\ngame_dirs = /old\n"), (newer, "[MainDialog]\ngame_dirs=/not-here\n[Launcher]\ngame_dirs=/run/media/deck/SD/PS5, /home/deck/PS5\n"),
                            (empty, "[Launcher]\nsize=0\n")):
             path.parent.mkdir(parents=True)
             path.write_text(text)
         os.utime(older, (1, 1))
         self.assertEqual(kyty.game_folders([older, newer, empty]), "/run/media/deck/SD/PS5, /home/deck/PS5")
+        self.assertEqual(kyty.game_folders([older]), "/old")
         self.assertIsNone(kyty.game_folders([empty, self.home / "missing.ini"]))
 
     def test_a_users_own_file_in_the_folder_is_never_replaced(self):
-        self.home.mkdir(parents=True)
-        (self.home / "lib").mkdir()
+        (self.home / "lib").mkdir(parents=True)
         (self.home / "lib" / "mine").write_text("")
-        self.runtime.prepare_home(self.home)
-        self.assertFalse((self.home / "lib").is_symlink())
+        (self.home / "qt.conf").write_text("mine")
+        for tag in (TAG, TAG, OLDER):
+            self.runtime.activate(tag)
+            self.runtime.prepare_home(self.home)
+        self.assertEqual(sorted(kyty.unlink_home(self.home)), ["kyty_emulator", "kyty_launcher", "plugins"])
         self.assertTrue((self.home / "lib" / "mine").is_file())
+        self.assertEqual((self.home / "qt.conf").read_text(), "mine")
 
+    def test_the_programs_follow_the_build_even_where_the_record_of_the_links_is_damaged(self):
+        self.runtime.prepare_home(self.home)
+        (self.home / kyty.LINK_RECORD).write_text("[")
+        self.runtime.activate(OLDER)
+        self.runtime.prepare_home(self.home)
+        for name in (kyty.LAUNCHER, kyty.EMULATOR):
+            self.assertTrue(os.path.samefile(self.home / name, self.root / OLDER / name))
+
+    @_fakes.not_emulated
     def test_a_build_runs_on_through_its_links_and_is_then_kept(self):
         (self.root / OLDER / kyty.EMULATOR).unlink()
         _fakes.sleeper(self.root / OLDER / kyty.EMULATOR)
@@ -248,7 +303,3 @@ class HomeTests(unittest.TestCase):
         self.addCleanup(game.kill)
         self.assertTrue(self.runtime.in_use(OLDER))
         self.assertFalse(self.runtime.in_use(TAG))
-
-
-if __name__ == "__main__":
-    unittest.main()

@@ -5,18 +5,15 @@ import unittest
 from pathlib import Path
 
 import _fakes
-import _paths  # noqa: F401
+import _paths
 from nonsteamapps import browser
 
 
 class PreferencesTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.profile = Path(self.tmp.name) / "profile"
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.profile = self.tmp / "profile"
         self.preferences = self.profile / "Default" / "Preferences"
-
-    def tearDown(self):
-        self.tmp.cleanup()
 
     def read(self):
         return json.loads(self.preferences.read_text())
@@ -192,13 +189,9 @@ class PreferencesTests(unittest.TestCase):
 
 class ProfileTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.dir = Path(self.tmp.name)
+        self.dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.profile = self.dir / "profile"
         self.profile.mkdir()
-
-    def tearDown(self):
-        self.tmp.cleanup()
 
     def test_widevine_plays_on_the_streaming_sites_once_its_terms_are_accepted(self):
         widevine = self.dir / "widevine"
@@ -225,6 +218,7 @@ class ProfileTests(unittest.TestCase):
         self.assertFalse(os.path.lexists(self.profile / "SingletonSocket"))
         self.assertFalse(browser.clear_stale_lock(self.profile))
 
+    @_fakes.not_emulated
     def test_a_profile_is_in_use_while_a_running_helium_holds_its_lock(self):
         self.assertFalse(browser.in_use(self.profile))
         program = self.dir / "helium"
@@ -331,7 +325,3 @@ class FlagTests(unittest.TestCase):
         self.assertIn("--ozone-platform-hint=auto", arguments)
         self.assertNotIn("--kiosk", arguments)
         self.assertFalse(any(flag.startswith("--force-device-scale-factor") for flag in arguments))
-
-
-if __name__ == "__main__":
-    unittest.main()

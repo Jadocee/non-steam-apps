@@ -16,16 +16,14 @@ from __future__ import annotations
 import json
 import os
 import re
-import struct
 from pathlib import Path
 from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
-from . import appmenu
+from . import appmenu, proctree
 from .apps import set_ini
-from .fsutil import atomic_write_bytes, atomic_write_json
+from .fsutil import atomic_write_bytes, atomic_write_json, read_json
 
 PLASMA = "org.kde.plasmashell"
-LAYOUT = "plasma-org.kde.plasma.desktop-appletsrc"
 TASK_MANAGERS = ("org.kde.plasma.taskmanager", "org.kde.plasma.icontasks")
 DEFAULT_LAUNCHERS = (
     "applications:systemsettings.desktop",
@@ -85,14 +83,7 @@ def program_entry(text: str, program: Path, icon: Path, wm_class: str) -> str:
 
 def write_entry(path: Path, text: str) -> bool:
     """Write the desktop file at ``path``; return whether it changed."""
-    try:
-        if Path(path).read_text(encoding="utf-8") == text:
-            return False
-    except (OSError, UnicodeDecodeError):
-        pass
-    Path(path).parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_bytes(Path(path), text.encode("utf-8"))
-    return True
+    return atomic_write_bytes(path, text.encode("utf-8"))
 
 
 def launcher(entry: Path) -> str:
@@ -111,10 +102,7 @@ def unpin(name: str, layout: Path, environ: Mapping[str, str] = os.environ) -> O
 
 
 def _recorded(record: Path) -> Dict[str, bool]:
-    try:
-        found = json.loads(Path(record).read_text(encoding="utf-8")).get("launchers")
-    except (OSError, ValueError, AttributeError):
-        return {}
+    found = read_json(record).get("launchers")
     return {name: pinned for name, pinned in found.items() if isinstance(pinned, bool)} if isinstance(found, dict) else {}
 
 
@@ -192,43 +180,23 @@ def _through_plasma(name: str, add: bool, environ: Mapping[str, str]) -> Tuple[b
         return False, None
     try:
         connection = appmenu.Connection(address, timeout=10.0)
-    except (OSError, ValueError):
+    except (OSError, *appmenu.UNREADABLE):
         return False, None
     try:
-        connection.bus("Hello")
-        if not appmenu.uint32(connection.bus("NameHasOwner", "s", bytes(appmenu.Writer().string(PLASMA).data))):
+        if not appmenu.uint32(connection.bus("NameHasOwner", "s", PLASMA)):
             return False, None
-        body = bytes(appmenu.Writer().string(script(name, add)).data)
-        reply = connection.call(PLASMA, "/PlasmaShell", "org.kde.PlasmaShell", "evaluateScript", "s", body)
-        printed = _string(reply).strip()
+        reply = connection.call(PLASMA, "/PlasmaShell", "org.kde.PlasmaShell", "evaluateScript", "s", script(name, add))
+        printed = appmenu.Reader(reply.body).string().strip()
         return True, printed.isdigit() and int(printed) > 0
-    except (OSError, EOFError, ValueError, struct.error):
+    except (OSError, *appmenu.UNREADABLE):
         return True, None
     finally:
         connection.close()
 
 
-def _string(message: appmenu.Message) -> str:
-    length = struct.unpack_from(message.order + "I", message.body)[0]
-    return message.body[4:4 + length].decode("utf-8", "replace")
-
-
-def plasma_running(proc: Path = Path("/proc")) -> bool:
+def plasma_running() -> bool:
     """Whether a Plasma shell runs for this user, which would write its settings over a change to the file."""
-    uid = os.getuid()
-    try:
-        entries = list(Path(proc).iterdir())
-    except OSError:
-        return False
-    for entry in entries:
-        if not entry.name.isdigit():
-            continue
-        try:
-            if entry.stat().st_uid == uid and (entry / "comm").read_text(encoding="utf-8").strip() == "plasmashell":
-                return True
-        except (OSError, UnicodeDecodeError):
-            continue
-    return False
+    return bool(proctree.named("plasmashell"))
 
 
 def _groups(lines: List[str]) -> Dict[str, Dict[str, str]]:

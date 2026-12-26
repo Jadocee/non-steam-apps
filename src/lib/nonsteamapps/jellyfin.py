@@ -6,7 +6,7 @@ Jellyfin Desktop keeps a profile's settings in ``jellyfin-desktop.conf`` in the 
 with its defaults, so NonSteamApps writes into the file Jellyfin made, keeping its version, and starts a missing file
 at version 7, as Jellyfin's own first save would. Each value in :data:`TV` and from :func:`sound` is set where it is
 missing, still Jellyfin's default, or still what NonSteamApps last wrote, which ``nonsteamapps.json`` in the profile
-records; a value changed in Jellyfin's settings stays, until an install sets them all again.
+records; a value changed in Jellyfin's settings stays, until an install sets those in :data:`TV` again.
 
 Jellyfin Desktop also reads key maps from the profile's ``inputmaps`` folder besides its own, and adds a map's actions
 to those of every other map whose ``idmatcher`` matches the input. Its keyboard names a key as Qt does, so the TV
@@ -21,7 +21,7 @@ import json
 from pathlib import Path
 from typing import Dict, List, Sequence, Tuple
 
-from .fsutil import atomic_write_bytes, atomic_write_json
+from .fsutil import atomic_write_json, read_json
 from .hdmiaudio import Plan
 
 SETTINGS = "jellyfin-desktop.conf"
@@ -78,9 +78,8 @@ def apply(folder: Path, values: Sequence[Value], force: bool = False) -> List[st
         data = {"version": VERSION, "sections": {}}
     if not isinstance(data, dict) or not isinstance(data.setdefault("sections", {}), dict):
         return []
-    record = _load(record_path)
-    written: Dict[str, object] = dict(record.get("settings", {})) if isinstance(record, dict) and isinstance(record.get("settings"), dict) else {}
-    before = dict(written)
+    known = read_json(record_path).get("settings")
+    written: Dict[str, object] = known if isinstance(known, dict) else {}
     changed = []
     for section, key, value, default in values:
         name = f"{section}.{key}"
@@ -88,18 +87,16 @@ def apply(folder: Path, values: Sequence[Value], force: bool = False) -> List[st
         if not isinstance(entries, dict):
             continue
         current, recorded = entries.get(key, _MISSING), written.get(name, _MISSING)
-        if current == value:
-            written[name] = value
-            continue
-        untouched = current is _MISSING or current == recorded or (recorded is _MISSING and current == default)
+        untouched = current is _MISSING or current == recorded or (recorded is _MISSING and current in (default, value))
         if not force and not untouched:
             continue
-        entries[key] = value
         written[name] = value
-        changed.append(name)
+        if current != value:
+            entries[key] = value
+            changed.append(name)
     if changed:
         atomic_write_json(path, data)
-    if written != before:
+    if written:
         atomic_write_json(record_path, {"settings": written})
     return changed
 
@@ -111,12 +108,4 @@ def key_map() -> Dict[str, object]:
 
 def place_key_map(folder: Path) -> bool:
     """Write :func:`key_map` into the profile at ``folder``; return whether it changed."""
-    path = Path(folder) / KEY_MAP
-    content = (json.dumps(key_map(), indent=2) + "\n").encode("utf-8")
-    try:
-        if path.read_bytes() == content:
-            return False
-    except OSError:
-        pass
-    atomic_write_bytes(path, content)
-    return True
+    return atomic_write_json(Path(folder) / KEY_MAP, key_map())

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import functools
 import os
 import re
-import shutil
 import subprocess
 from typing import Optional, Tuple
+
+from . import config
 
 TV_HEIGHT = 720
 TV_SIZED = 1000
@@ -14,9 +16,10 @@ HANDHELD_SCALE = 1.25
 _SCREEN = re.compile(r"current (\d+) x (\d+)")
 
 
+@functools.cache
 def screen_size() -> Optional[Tuple[int, int]]:
     """The width and height of the screen apps start on, as xrandr reports it; in Game Mode, the resolution Steam runs the app at."""
-    if not os.environ.get("DISPLAY") or not shutil.which("xrandr"):
+    if not os.environ.get("DISPLAY"):
         return None
     try:
         output = subprocess.run(
@@ -53,13 +56,9 @@ def scale(setting: str, game_mode: bool, height: Optional[int] = None, layout: i
     1280×800 a 1024×640 page, as Steam's own shortcut for Chrome on a Steam Deck does: text and links that a
     finger can reach on its 7-inch touchscreen.
     """
-    value = (setting or "auto").strip().lower()
-    if value != "auto":
-        try:
-            number = float(value)
-        except ValueError:
-            return None
-        return min(max(number, 0.5), 4.0) if number != 1 else None
+    number = config.scale(setting or "auto")
+    if number is not None:
+        return number if number != 1 else None
     if not game_mode:
         return None
     height = screen_height() if height is None else height

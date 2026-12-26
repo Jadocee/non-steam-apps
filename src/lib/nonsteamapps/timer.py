@@ -1,92 +1,85 @@
-"""The systemd user timer that keeps the apps NonSteamApps installed up to date."""
+"""The systemd user timer that updates the apps NonSteamApps installed every week."""
 
 from __future__ import annotations
 
-import shutil
-import subprocess
-from pathlib import Path
-from typing import Dict
+import contextlib
+import time
+from typing import List, Sequence, Tuple
 
-from . import ui
+from . import systemd, ui
 from .config import Paths
-from .fsutil import atomic_write_bytes
+from .fsutil import atomic_write_json, read_json
 
 UNIT = "nonsteamapps-update"
-
-
-def _systemctl(*args: str) -> bool:
-    try:
-        return subprocess.run(
-            ["systemctl", "--user", *args],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=False,
-        ).returncode == 0
-    except OSError:
-        return False
-
-
-def _units(paths: Paths) -> Dict[Path, bytes]:
-    templates = paths.program / "share" / "systemd"
-    service = (templates / f"{UNIT}.service").read_text(encoding="utf-8").replace("@LAUNCHER@", str(paths.launcher))
-    return {
-        paths.systemd / f"{UNIT}.service": service.encode("utf-8"),
-        paths.systemd / f"{UNIT}.timer": (templates / f"{UNIT}.timer").read_bytes(),
-    }
-
-
-def _write_units(paths: Paths) -> bool:
-    changed = False
-    for path, content in _units(paths).items():
-        if not path.is_file() or path.read_bytes() != content:
-            atomic_write_bytes(path, content)
-            changed = True
-    return changed
+RECORD = "updates.json"
+OVERDUE = 21 * 24 * 60 * 60
+UNITS = (f"{UNIT}.service", f"{UNIT}.timer")
 
 
 def install(paths: Paths) -> None:
-    if not shutil.which("systemctl"):
-        ui.warn(f"systemd is not available, so apps will not update automatically; run '{paths.launcher} update' now and then")
-        return
-    _write_units(paths)
-    if _systemctl("daemon-reload") and _systemctl("enable", "--now", f"{UNIT}.timer"):
-        ui.ok(f"Enabled weekly app updates ({UNIT}.timer)")
-    else:
-        ui.warn(f"could not enable {UNIT}.timer (no systemd user session?); run '{paths.launcher} update' now and then")
+    for name in UNITS:
+        systemd.write_unit(paths, name)
+    if not (systemd.succeeds("daemon-reload") and systemd.succeeds("enable", "--now", f"{UNIT}.timer")):
+        raise OSError("this session has no service manager")
+    ui.ok(f"Enabled weekly app updates ({UNIT}.timer)")
+
+
+def on(paths: Paths) -> bool:
+    """Whether the timer is switched on, which systemd keeps as a link."""
+    return (paths.systemd / "timers.target.wants" / f"{UNIT}.timer").exists()
 
 
 def refresh(paths: Paths) -> None:
     """Bring the timer's units up to date when it is installed, leaving it on or off as it is."""
-    if (paths.systemd / f"{UNIT}.timer").exists() and _write_units(paths) and shutil.which("systemctl"):
-        _systemctl("daemon-reload")
+    if (paths.systemd / f"{UNIT}.timer").exists() and any([systemd.write_unit(paths, name) for name in UNITS]):
+        systemd.succeeds("daemon-reload")
 
 
 def remove(paths: Paths) -> None:
-    files = [paths.systemd / f"{UNIT}.service", paths.systemd / f"{UNIT}.timer"]
+    files = [paths.systemd / name for name in UNITS]
     if not any(path.exists() for path in files):
         return
-    if shutil.which("systemctl"):
-        _systemctl("disable", "--now", f"{UNIT}.timer")
+    systemd.succeeds("disable", "--now", f"{UNIT}.timer")
+    systemd.succeeds("stop", f"{UNIT}.service")
     for path in files:
         path.unlink(missing_ok=True)
-    if shutil.which("systemctl"):
-        _systemctl("daemon-reload")
+    systemd.succeeds("daemon-reload")
+
+
+def note(paths: Paths, failed: Sequence[str]) -> None:
+    """Keep when an update ran, what it could not update, and since when that has been so, for :func:`status`; a disk too full for it
+    costs the update nothing."""
+    now = int(time.time())
+    with contextlib.suppress(OSError):
+        atomic_write_json(paths.state / RECORD, {"tried": now, "failed": list(failed), "since": (_last(paths)[1] or now) if failed else 0})
+
+
+def _last(paths: Paths) -> Tuple[int, int, List[str]]:
+    """When an update last ran, since when none has updated everything, each 0 for never, and what the last one could not update."""
+    found = read_json(paths.state / RECORD)
+    tried, since = (value if isinstance(value, int) and value > 0 else 0 for value in (found.get("tried"), found.get("since")))
+    failed = found.get("failed")
+    return tried, since, [line for line in failed if isinstance(line, str)] if isinstance(failed, list) else []
+
+
+def _when(seconds: int) -> str:
+    return time.strftime("%A %-d %B at %H:%M", time.localtime(seconds))
+
+
+def overdue(paths: Paths) -> str:
+    """Why the apps have not all been updated for three weeks, or ``""`` where they have."""
+    _, since, failed = _last(paths)
+    if not failed or not since or time.time() - since < OVERDUE:
+        return ""
+    return f"The apps have not all been updated since {_when(since)}: {'; '.join(failed)}"
 
 
 def status(paths: Paths) -> str:
-    if not (paths.systemd / f"{UNIT}.timer").exists():
-        return "not installed"
-    if not shutil.which("systemctl"):
-        return "installed (systemd unavailable)"
-    try:
-        state = subprocess.run(
-            ["systemctl", "--user", "is-enabled", f"{UNIT}.timer"],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            check=False,
-        ).stdout.strip()
-    except OSError:
-        state = ""
-    return f"weekly ({state or 'unknown'})"
+    """How the apps are updated, when they last were and what failed then."""
+    tried, since, failed = _last(paths)
+    how = "every week" if on(paths) else "by hand only"
+    if not tried:
+        return f"{how}; none noted yet"
+    if not failed:
+        return f"{how}; last on {_when(tried)}, all up to date"
+    return f"{how}; last on {_when(tried)}, but not all" + (f", as since {_when(since)}" if 0 < since < tried else "") + f": {'; '.join(failed)}"

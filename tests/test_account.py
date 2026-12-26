@@ -21,9 +21,8 @@ def report(*minutes_ago, valid="V"):
 
 class SettingsTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.conf = Path(self.tmp.name) / "faillock.conf"
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.conf = self.tmp / "faillock.conf"
 
     def test_pams_defaults_hold_without_the_file_or_with_its_settings_commented_out(self):
         self.assertEqual(account.faillock_settings(self.conf), {"deny": 3, "fail_interval": 900, "unlock_time": 600})
@@ -61,16 +60,18 @@ class LockoutTests(unittest.TestCase):
             self.assertFalse(account.refused(error), error)
 
 
+class SudoTests(unittest.TestCase):
+    def test_the_commands_to_run_by_hand_quote_what_the_shell_would_split(self):
+        error = account.SudoError("no", [["/usr/bin/install", "-m", "644", "/home/deck/my apps/x.policy", "/etc/x.policy"]])
+        self.assertEqual(error.commands, ["sudo install -m 644 '/home/deck/my apps/x.policy' /etc/x.policy"])
+
+
 class AccountTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.home = Path(self.tmp.name)
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.record = self.home / "faillock"
         self.account = _fakes.fake_account(self.home)
-        patcher = mock.patch.dict(os.environ, {"FAKE_FAILLOCK_RECORD": str(self.record)})
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.enterContext(mock.patch.dict(os.environ, {"FAKE_FAILLOCK_RECORD": str(self.record)}))
 
     def state(self, state):
         return mock.patch.dict(os.environ, {"FAKE_PASSWD_STATE": state})
@@ -99,15 +100,17 @@ class AccountTests(unittest.TestCase):
         with self.state("L"):
             self.assertEqual(self.account.blocker(),
                              "your account, deck, has a locked password, which sudo takes no answer for: set one with passwd in Konsole")
-            self.assertEqual(self.account.status(), "deck has a locked password; set one with passwd for sudo")
+            self.assertEqual(self.account.status(), "deck has a locked password; for sudo, set one with passwd in Konsole")
+            with _paths.on_device("steam-frame"):
+                self.assertTrue(self.account.blocker().endswith("set one in Steam, with Settings ▸ Developer ▸ Set User Password, once Settings ▸ "
+                                                                "System ▸ Enable Developer Mode is on"))
 
     def test_a_lockout_blocks_sudo_until_it_ends(self):
         self.failed(3, 2, 1)
         self.assertEqual(self.account.blocker(),
                          "after 3 wrong passwords, SteamOS refuses your account's password, even the right one, for 9 more minutes")
         self.assertEqual(self.account.advice(),
-                         "After 3 wrong passwords, SteamOS refuses your account's password, even the right one, for 9 more minutes; then run "
-                         "the installer again.")
+                         "After 3 wrong passwords, SteamOS refuses your account's password, even the right one, for 9 more minutes.")
         self.assertIn("deck has a password; after 3 wrong passwords", self.account.status())
         self.failed(9.5, 9.2, 9)
         self.assertIn("for 1 more minute", self.account.blocker())
@@ -123,7 +126,3 @@ class AccountTests(unittest.TestCase):
     def test_the_advice_names_the_account_and_its_password(self):
         self.assertEqual(self.account.advice(), "sudo asks for the password of your account, deck, the one set with passwd in Konsole, not "
                                                 "your Steam password; after 3 wrong ones, SteamOS refuses even the right one for 10 minutes.")
-
-
-if __name__ == "__main__":
-    unittest.main()

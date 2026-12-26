@@ -1,3 +1,5 @@
+import contextlib
+import io
 import os
 import signal
 import stat
@@ -7,6 +9,7 @@ import time
 import unittest
 from pathlib import Path
 
+import _fakes
 import _paths
 from nonsteamapps import links
 
@@ -21,7 +24,8 @@ class LinkKindTests(unittest.TestCase):
         self.assertEqual(links.kind("io.element.desktop:/vector/webapp/?no_universal_links=true#code=1", SCHEMES), "callback")
         self.assertEqual(links.kind("Element://vector/webapp/?element-desktop-ssoid=x", SCHEMES), "callback")
         for url in ("", "https:", "https:/x", "file:///etc/passwd", "mailto:a@b", "bitwarden://sso-callback", "/home/deck/a.pdf",
-                    "https://example.org/\nhttps://evil.example/", "https://example.org/\x7f", "https://example.org/" + "a" * links.MAX_URL):
+                    "https://example.org/\nhttps://evil.example/", "https://example.org/\x7f", "https://example.org/" + "a" * links.MAX_URL,
+                    "https://[broken", "https://?q"):
             with self.subTest(url=url[:40]):
                 self.assertIsNone(links.kind(url, SCHEMES))
 
@@ -45,13 +49,9 @@ class LinkKindTests(unittest.TestCase):
 
 class ChannelTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.dir = Path(self.tmp.name)
+        self.dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.pipe, self.fd = links.open_channel(self.dir / "app" / "nonsteamapps")
         self.addCleanup(os.close, self.fd)
-
-    def tearDown(self):
-        self.tmp.cleanup()
 
     def test_the_pipe_is_private_to_the_user(self):
         self.assertTrue(stat.S_ISFIFO(self.pipe.stat().st_mode))
@@ -67,6 +67,21 @@ class ChannelTests(unittest.TestCase):
         opened, delivered = [], []
         self.assertEqual(links.serve(child, self.fd, SCHEMES, opened.append, delivered.append), 3)
         self.assertEqual((opened, delivered), (["https://account.example.org/a"], ["io.element.desktop:/vector/webapp/#code=1"]))
+
+    def test_a_link_that_cannot_be_passed_on_leaves_the_app_and_the_links_after_it_alone(self):
+        opened = []
+
+        def open_web(url):
+            opened.append(url)
+            if len(opened) == 1:
+                raise BlockingIOError("no process can start")
+
+        writes = "printf 'https://a.example/\\nhttps://b.example/\\n' >\"$1\"; sleep 0.3; exit 3"
+        child = subprocess.Popen(["sh", "-c", writes, "sh", str(self.pipe)])
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(links.serve(child, self.fd, SCHEMES, open_web, print), 3)
+        self.assertEqual(opened, ["https://a.example/", "https://b.example/"])
+        self.assertEqual(output.getvalue(), "  could not pass a link on: no process can start\n")
 
     def test_other_sources_are_handled_meanwhile_and_closed_once_they_end(self):
         class Source:
@@ -106,13 +121,12 @@ class ChannelTests(unittest.TestCase):
         self.assertEqual(links.serve(child, self.fd, SCHEMES, print, print), 128 + 15)
 
     def test_stop_ends_a_browser_with_the_processes_it_started_and_waits_for_it(self):
-        browser = subprocess.Popen(["sh", "-c", "sleep 30 & sleep 30"], start_new_session=True)
+        browser = self.enterContext(subprocess.Popen(["sh", "-c", "sleep 30 & echo; wait"], start_new_session=True, stdout=subprocess.PIPE))
+        self.assertEqual(browser.stdout.readline(), b"\n")
         links.stop([browser])
         self.assertEqual(browser.returncode, -signal.SIGTERM)
-        time.sleep(0.2)
-        group = subprocess.run(["pgrep", "-g", str(browser.pid)], capture_output=True, text=True)
-        self.assertEqual(group.stdout.strip(), "")
-
+        alive = ["pgrep", "-r", "D,R,S,T", "-g", str(browser.pid)]
+        self.assertTrue(_fakes.wait_for(lambda: subprocess.run(alive, stdout=subprocess.DEVNULL).returncode == 1))
 
     def test_reap_waits_for_each_process_until_its_deadline(self):
         relay = subprocess.Popen(["true"])
@@ -125,10 +139,10 @@ class ChannelTests(unittest.TestCase):
         self.assertIsNone(lingering.returncode)
         self.assertLess(time.monotonic() - started, 5)
 
+
 class XdgOpenTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.dir = Path(self.tmp.name)
+        self.dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.pipe, self.fd = links.open_channel(self.dir / "pipe")
         self.addCleanup(os.close, self.fd)
         self.fallback_log = self.dir / "fallback.log"
@@ -137,14 +151,10 @@ class XdgOpenTests(unittest.TestCase):
         fallback.chmod(0o755)
         self.environment = {"PATH": os.environ["PATH"], "NONSTEAMAPPS_XDG_OPEN": str(fallback), "NONSTEAMAPPS_SCHEMES": " ".join(SCHEMES)}
 
-    def tearDown(self):
-        self.tmp.cleanup()
-
     def run_script(self, *arguments, **variables):
         return subprocess.run([str(SCRIPT), *arguments], env={**self.environment, **variables}, timeout=10).returncode
 
     def received(self):
-        time.sleep(0.05)
         try:
             return os.read(self.fd, 65536).decode().splitlines()
         except BlockingIOError:
@@ -169,7 +179,3 @@ class XdgOpenTests(unittest.TestCase):
         self.assertEqual(self.fallbacks(), [
             "/home/deck/Downloads/a.pdf", "bitwarden://sso-callback", "https://example.org/ --extra", "https://example.org/", "https://example.org/",
         ])
-
-
-if __name__ == "__main__":
-    unittest.main()

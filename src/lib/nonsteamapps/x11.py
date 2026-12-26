@@ -1,16 +1,16 @@
 """Ask for an app's windows to be full screen, which gamescope needs before it gives a window the whole screen.
 
-In Game Mode, gamescope gives a window that Steam started the screen's size only when the window is full screen.
-Any other window keeps the size it asked for, and is scaled to fit with black bars; gamescope ignores requests to
-maximise. Chromium makes a window one pixel smaller than the screen size it is given, but a full-screen request
-from another program makes it fill the screen while it keeps its tabs and address bar. This sends that request,
-as a desktop's window list would, to the windows of one ``WM_CLASS``, through libX11 with ctypes. Dialogs,
-windows that are transient for another shown window, keep their own size.
+In Game Mode, gamescope gives a window that Steam started the screen's size only when the window is full screen or, from
+gamescope 3.17.1 on, in SteamOS 3.10, maximised. Any other window keeps the size it asked for, and is scaled to fit with
+black bars; the older ones, such as the 3.16.30 of SteamOS 3.9 and of the Steam Frame, ignore requests to maximise.
+Chromium makes a window one pixel smaller than the screen size it is given, but a full-screen request from another
+program makes it fill the screen while it keeps its tabs and address bar. This sends that request, as a desktop's window
+list would, to the windows one app may name in their ``WM_CLASS``, through libX11 with ctypes. Dialogs, windows that are
+transient for another shown window, keep their own size.
 
 A window that leaves full screen, as VLC's does when its video leaves it, is asked again where the window manager
-records the state in the window's ``_NET_WM_STATE``, as gamescope's development version does: it also gives such a
-window back the size it asked for. gamescope 3.17 neither records the state nor changes the size, so there each
-window is asked once, and one that leaves full screen keeps the screen's size.
+records the state in the window's ``_NET_WM_STATE``, as gamescope does from 3.17.1 on. Before that nothing is recorded,
+so there each window is asked once, and one that leaves full screen keeps the screen's size.
 
 :class:`Selection` holds text on the clipboard, X11's ``CLIPBOARD`` selection, for another program to paste, as
 the program that copied it would (see :mod:`signin`).
@@ -20,9 +20,9 @@ from __future__ import annotations
 
 import ctypes
 import os
+import select
 import time
-from pathlib import Path
-from typing import Callable, Iterable, List, Optional, Set, Tuple
+from typing import Callable, Collection, Iterable, List, Optional, Set, Tuple
 
 IS_VIEWABLE = 2
 CLIENT_MESSAGE = 33
@@ -30,6 +30,7 @@ SELECTION_CLEAR = 29
 SELECTION_REQUEST = 30
 SELECTION_NOTIFY = 31
 SUBSTRUCTURE_NOTIFY = 1 << 19
+PROPERTY_CHANGE = 1 << 22
 SUBSTRUCTURE_REDIRECT = 1 << 20
 ADD = 1
 FROM_APPLICATION = 1
@@ -38,6 +39,7 @@ XA_STRING = 31
 SUCCESS = 0
 CURRENT_TIME = 0
 REPLACE = 0
+PATIENCE = 60.0
 TEXT_TARGETS = (b"UTF8_STRING", b"TEXT", b"text/plain;charset=utf-8", b"text/plain")
 
 Window = Tuple[int, str, str, bool, int]
@@ -157,6 +159,7 @@ def library() -> Optional[ctypes.CDLL]:
         "XGetSelectionOwner": (ctypes.c_ulong, [ctypes.c_void_p, ctypes.c_ulong]),
         "XChangeProperty": (ctypes.c_int, [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_int, ctypes.c_int,
                                            ctypes.c_void_p, ctypes.c_int]),
+        "XSelectInput": (ctypes.c_int, [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_long]),
         "XPending": (ctypes.c_int, [ctypes.c_void_p]),
         "XNextEvent": (ctypes.c_int, [ctypes.c_void_p, ctypes.POINTER(Event)]),
         "XConnectionNumber": (ctypes.c_int, [ctypes.c_void_p]),
@@ -197,7 +200,7 @@ class Display:
 
     def windows(self) -> List[Window]:
         """The root's child windows: their ID, ``WM_CLASS`` name and class, whether they are shown and managed, and the
-        window they are transient for (0 for none)."""
+        window they are transient for (0 for none). From then on, the connection is told of each change to one's properties."""
         root, parent = ctypes.c_ulong(), ctypes.c_ulong()
         children, count = ctypes.POINTER(ctypes.c_ulong)(), ctypes.c_uint()
         if not self.lib.XQueryTree(self.handle, self.root, ctypes.byref(root), ctypes.byref(parent), ctypes.byref(children), ctypes.byref(count)):
@@ -208,6 +211,7 @@ class Display:
         found = []
         for window in ids:
             hint, attributes = ClassHint(), Attributes()
+            self.lib.XSelectInput(self.handle, window, PROPERTY_CHANGE)
             if not self.lib.XGetClassHint(self.handle, window, ctypes.byref(hint)):
                 continue
             name, kind = self._text(hint.res_name), self._text(hint.res_class)
@@ -324,17 +328,19 @@ class Selection:
         self.display = None
 
 
-def matching(windows: Iterable[Window], wm_class: str, done: Set[int]) -> List[int]:
-    """The shown windows of ``wm_class`` (as ``WM_CLASS`` name or class) not yet made full screen, except dialogs.
+def matching(windows: Iterable[Window], names: Collection[str], done: Set[int]) -> List[int]:
+    """The shown windows whose ``WM_CLASS`` name or class is one of ``names``, whatever its case, not yet made full
+    screen, except dialogs.
 
     A dialog is transient for another shown window. A main window may be transient for a hidden one, such as the
     group leader Qt gives a dialog that is an app's main window.
     """
     windows = list(windows)
+    wanted = {name.casefold() for name in names}
     visible = {window for window, _, _, shown, _ in windows if shown}
     return [
         window for window, name, kind, shown, transient in windows
-        if shown and wm_class in (name, kind) and window not in done and transient not in visible
+        if shown and not wanted.isdisjoint((name.casefold(), kind.casefold())) and window not in done and transient not in visible
     ]
 
 
@@ -356,46 +362,59 @@ def left_fullscreen(windows: Iterable[Window], done: Set[int], seen: Set[int], i
     return left
 
 
-def running(pid: int) -> bool:
-    """Whether the process ``pid`` exists and has not exited."""
-    try:
-        state = Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()
-    except OSError:
-        return False
-    return bool(state) and state[0] not in ("Z", "X")
-
-
-def keep_fullscreen(wm_class: str, alive: Callable[[], bool], interval: float = 0.25, display: Optional[str] = None) -> int:
-    """Make each new window of ``wm_class`` full screen while ``alive()``, and again one that leaves it (see :func:`left_fullscreen`);
-    return how many windows were."""
+def keep_fullscreen(names: Collection[str], app: int, display: Optional[str] = None,
+                    missing: Callable[[List[str]], None] = lambda shown: None, patience: float = PATIENCE) -> int:
+    """Make each new window called one of ``names`` full screen until the pidfd ``app`` says the app has ended, and again one
+    that leaves it (see :func:`left_fullscreen`); return how many windows were. When none has shown after ``patience``
+    seconds, ``missing`` is given what the windows shown then are called.
+    """
     lib = library()
     if lib is None:
         return 0
     done: Set[int] = set()
     seen: Set[int] = set()
+    event = Event()
+    deadline: Optional[float] = time.monotonic() + patience
     try:
         with Display(lib, display) as connection:
-            while alive():
+            lib.XSelectInput(connection.handle, connection.root, SUBSTRUCTURE_NOTIFY)
+            while True:
                 windows = connection.windows()
-                for window in matching(windows, wm_class, done):
+                for window in matching(windows, names, done):
                     connection.fullscreen(window)
                     done.add(window)
                 for window in left_fullscreen(windows, done, seen, connection.is_fullscreen):
                     connection.fullscreen(window)
-                time.sleep(interval)
+                if deadline and (done or time.monotonic() > deadline):
+                    if not done:
+                        missing(sorted({kind or name for _, name, kind, shown, _ in windows if shown}))
+                    deadline = None
+                remaining = max(0.0, deadline - time.monotonic()) if deadline else None
+                if not lib.XPending(connection.handle) and app in select.select(
+                        [app, lib.XConnectionNumber(connection.handle)], [], [], remaining)[0]:
+                    return len(done)
+                while lib.XPending(connection.handle):
+                    lib.XNextEvent(connection.handle, ctypes.byref(event))
     except OSError:
-        pass
-    return len(done)
+        return len(done)
 
 
-def watch(wm_class: str, pid: int) -> None:
-    """Start a helper process that makes the windows of ``wm_class`` full screen while ``pid`` runs.
+def watch(names: Collection[str], pid: int) -> None:
+    """Start a helper process that makes the windows called one of ``names`` full screen while ``pid`` runs, and writes to
+    the app's log when there are none.
 
     The launcher calls it with its own ID just before it becomes the app, and for a browser it starts.
     """
+    app = os.pidfd_open(pid)
     if os.fork():
+        os.close(app)
         return
+
+    def missing(shown: List[str]) -> None:
+        print(f"  no window called {' or '.join(names)} has shown in {PATIENCE:.0f} seconds, so none is made full screen; "
+              f"shown: {', '.join(shown) or 'none'}", flush=True)
+
     try:
-        keep_fullscreen(wm_class, lambda: running(pid))
+        keep_fullscreen(names, app, missing=missing)
     finally:
         os._exit(0)

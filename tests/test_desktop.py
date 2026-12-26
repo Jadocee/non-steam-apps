@@ -1,11 +1,10 @@
-import os
 import struct
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-import _paths  # noqa: F401
+import _paths
 from nonsteamapps import appmenu, desktop
 
 ENTRY = "applications:nonsteamapps-helium.desktop"
@@ -20,7 +19,7 @@ LAYOUT = (
 
 
 def reply(body: bytes) -> appmenu.Message:
-    return appmenu.Message(appmenu.METHOD_RETURN, 0, 1, {}, body, "<")
+    return appmenu.Message(appmenu.METHOD_RETURN, 0, 1, {}, body)
 
 
 class EntryTests(unittest.TestCase):
@@ -69,15 +68,9 @@ class EntryTests(unittest.TestCase):
 
 class TaskbarTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.layout = Path(self.tmp.name) / desktop.LAYOUT
-        patches = [mock.patch("nonsteamapps.desktop.plasma_running", return_value=False)]
-        for patch in patches:
-            patch.start()
-            self.addCleanup(patch.stop)
-
-    def tearDown(self):
-        self.tmp.cleanup()
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.layout = self.tmp / "plasma-org.kde.plasma.desktop-appletsrc"
+        self.enterContext(mock.patch("nonsteamapps.desktop.plasma_running", return_value=False))
 
     def test_without_plasma_the_layout_file_gets_the_launcher_after_the_others(self):
         self.layout.write_text(LAYOUT)
@@ -101,7 +94,7 @@ class TaskbarTests(unittest.TestCase):
         self.assertEqual(self.layout.read_text(), "[Containments][1][Applets][2]\nplugin=org.kde.plasma.kickoff\n")
 
     def test_konsole_is_pinned_once_and_an_uninstall_takes_off_only_what_was_pinned(self):
-        konsole, record = "applications:org.kde.konsole.desktop", Path(self.tmp.name) / "taskbar.json"
+        konsole, record = "applications:org.kde.konsole.desktop", self.tmp / "taskbar.json"
         self.assertIsNone(desktop.pin_once(konsole, self.layout, record, {}))
         self.assertFalse(record.exists())
         self.layout.write_text(LAYOUT)
@@ -156,8 +149,8 @@ class TaskbarTests(unittest.TestCase):
             def __init__(self, address, timeout):
                 calls.append(("connect", address))
 
-            def bus(self, member, signature="", body=b""):
-                calls.append((member, body))
+            def bus(self, member, signature="", *values):
+                calls.append((member, *values))
                 return reply(struct.pack("<I", 1) if member == "NameHasOwner" else b"")
 
             def call(self, destination, path, interface, member, signature, body):
@@ -170,27 +163,8 @@ class TaskbarTests(unittest.TestCase):
         with mock.patch("nonsteamapps.desktop.appmenu.Connection", Bus):
             self.assertEqual(desktop._through_plasma(ENTRY, True, {"DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/bus"}), (True, True))
         self.assertEqual(calls[0], ("connect", "/run/bus"))
-        self.assertEqual(calls[2], ("NameHasOwner", bytes(appmenu.Writer().string("org.kde.plasmashell").data)))
-        self.assertEqual(calls[3][:5], ("org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell", "evaluateScript", "s"))
-        self.assertEqual(calls[3][5], bytes(appmenu.Writer().string(desktop.script(ENTRY, True)).data))
+        self.assertEqual(calls[1], ("NameHasOwner", "org.kde.plasmashell"))
+        self.assertEqual(calls[2][:5], ("org.kde.plasmashell", "/PlasmaShell", "org.kde.PlasmaShell", "evaluateScript", "s"))
+        self.assertEqual(calls[2][5], desktop.script(ENTRY, True))
         self.assertEqual(calls[-1], ("close",))
         self.assertEqual(desktop._through_plasma(ENTRY, True, {}), (False, None))
-
-
-class RunningTests(unittest.TestCase):
-    def test_only_this_users_plasmashell_counts_as_running(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            proc = Path(tmp)
-            for pid, name in (("12", "konsole"), ("self", "plasmashell")):
-                (proc / pid).mkdir()
-                (proc / pid / "comm").write_text(name + "\n")
-            self.assertFalse(desktop.plasma_running(proc))
-            (proc / "34").mkdir()
-            (proc / "34" / "comm").write_text("plasmashell\n")
-            self.assertTrue(desktop.plasma_running(proc))
-            with mock.patch("nonsteamapps.desktop.os.getuid", return_value=os.getuid() + 1):
-                self.assertFalse(desktop.plasma_running(proc))
-
-
-if __name__ == "__main__":
-    unittest.main()

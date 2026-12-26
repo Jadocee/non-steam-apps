@@ -34,7 +34,7 @@ def _key(ident: str) -> str:
 
 
 def storage_file(root: Path, account: int) -> Optional[Path]:
-    """The account's current collections file, if Steam has written one."""
+    """The account's current collections file, if Steam has written one that can be read."""
     directory = steam.config_dir(root, account) / "cloudstorage"
     namespace = 1
     try:
@@ -45,7 +45,7 @@ def storage_file(root: Path, account: int) -> Optional[Path]:
     except (OSError, ValueError, TypeError, IndexError, KeyError):
         pass
     path = directory / f"cloud-storage-namespace-{namespace}.json"
-    return path if path.is_file() else None
+    return path if _load(path) is not None else None
 
 
 def _load(path: Path) -> Optional[list]:

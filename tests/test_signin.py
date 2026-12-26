@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import _paths  # noqa: F401
+import _paths
 from nonsteamapps import apps, devtools, signin
 
 ENDS = apps.PSN_SIGN_IN_ENDS
@@ -18,6 +18,10 @@ class AddressTests(unittest.TestCase):
         self.assertFalse(signin.starts(LOGIN.replace("remoteplay.dl.playstation.net", "remoteplay.example.org"), ENDS))
         self.assertFalse(signin.starts("https://www.playstation.com/", ENDS))
         self.assertFalse(signin.starts(LOGIN, ""))
+        for malformed in ("http://[", "https://[x]/", "https://\u2100/"):
+            with self.subTest(malformed):
+                self.assertFalse(signin.starts(LOGIN.replace(ENDS, malformed), ENDS))
+                self.assertFalse(signin.reached(malformed, ENDS))
 
     def test_the_sign_in_ends_on_the_redirect_page_with_a_code_in_its_query(self):
         self.assertTrue(signin.reached(f"{ENDS}?code=v3.abc&cid=1", ENDS))
@@ -124,7 +128,3 @@ class DevToolsTests(unittest.TestCase):
             finally:
                 os.close(reader)
                 os.close(writer)
-
-
-if __name__ == "__main__":
-    unittest.main()

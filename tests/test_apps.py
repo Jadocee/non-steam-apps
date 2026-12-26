@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import _paths  # noqa: F401
+import _paths
 from nonsteamapps import apps, artwork
 
 HOME = Path("/home/deck")
@@ -51,8 +51,20 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual([(group.name if group else None, [app.id for app in members]) for group, members in apps.asked_together(some)],
                          [("the streaming apps", ["netflix", "primevideo"]), (None, ["youtube"])])
 
+    def test_a_group_of_which_one_app_is_left_is_asked_about_as_that_app(self):
+        some = [apps.by_id(name) for name in ("vlc", "netflix", "eden", "primevideo")]
+        self.assertEqual([(group.name if group else None, [app.id for app in members]) for group, members in apps.asked_together(some)],
+                         [(None, ["vlc"]), ("the streaming apps", ["netflix", "primevideo"]), (None, ["eden"])])
+
+    def test_the_apps_with_no_build_for_a_steam_frames_processor(self):
+        with _paths.on_device("steam-frame") as frame:
+            self.assertEqual([app.id for app in apps.APPS if not app.runs_on(frame)], ["discord", "edennx2", "kytyps5", "winetricks", "bottles"])
+        for name in ("steam-machine", "steam-deck"):
+            with _paths.on_device(name) as here:
+                self.assertTrue(all(app.runs_on(here) for app in apps.APPS), name)
+
     def test_every_app_ships_its_artwork(self):
-        artwork = Path(_paths.ROOT) / "assets" / "artwork"
+        artwork = _paths.ROOT / "assets" / "artwork"
         for app in apps.APPS:
             names = sorted(path.name for path in (artwork / app.id).iterdir())
             self.assertEqual(names, ["capsule.png", "hero.jpg", "icon.png", "logo.png", "wide.png"], app.id)
@@ -77,7 +89,7 @@ class ArgumentTests(unittest.TestCase):
         element, signal = apps.by_id("element"), apps.by_id("signal")
         self.assertEqual([app.id for app in apps.APPS if "--enable-spatial-navigation" in app.args], ["element", "signal", "discord", "bitwarden"])
         self.assertEqual((element.controller, signal.controller), ("Element (NonSteamApps)", "Signal (NonSteamApps)"))
-        self.assertEqual((element.fullscreen_class, signal.fullscreen_class), ("element", "signal"))
+        self.assertEqual((element.window_names, signal.window_names), (("element", "im.riot.Riot"), ("signal", "org.signal.Signal")))
         self.assertEqual((element.hide_menu_bar, signal.hide_menu_bar), (True, True))
 
     def test_localsend_has_no_sign_in_so_every_account_shares_its_settings(self):
@@ -193,7 +205,8 @@ class ArgumentTests(unittest.TestCase):
                          [f"XDG_CONFIG_HOME={folder}", "com.discordapp.Discord", "--password-store=basic", "--enable-spatial-navigation"])
         self.assertEqual((discord.run_options(HOME, 111), discord.run_options(HOME, None)), (["--command=env"], []))
         self.assertEqual(discord.arguments(HOME, None), ["--password-store=basic", "--enable-spatial-navigation"])
-        self.assertEqual((discord.controller, discord.fullscreen_class, discord.hide_menu_bar), ("Discord (NonSteamApps)", "discord", False))
+        self.assertEqual((discord.controller, discord.window_names, discord.hide_menu_bar),
+                         ("Discord (NonSteamApps)", ("discord", "com.discordapp.Discord"), False))
         self.assertEqual(discord.tv_scale.apply(1.5), (["--force-device-scale-factor=1.5"], []))
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
@@ -232,8 +245,9 @@ class ArgumentTests(unittest.TestCase):
         self.assertEqual((bitwarden.env, bitwarden.controller), ((("ACCESS_TOKEN_LOCATION", "DISK"),), "Bitwarden (NonSteamApps)"))
         self.assertEqual((bitwarden.game_mode_env, bitwarden.fullscreen_class, bitwarden.hide_menu_bar), ((("DISPLAY_MODE", "X11"),), "bitwarden", True))
         self.assertEqual([app.id for app in apps.APPS if app.hide_menu_bar], ["element", "signal", "bitwarden"])
-        self.assertEqual([app.id for app in apps.APPS if app.fullscreen_class],
+        self.assertEqual([app.id for app in apps.APPS if app.window_names],
                          ["element", "signal", "discord", "bitwarden", "vlc", "kytyps5", "bottles"])
+        self.assertEqual(apps.by_id("kytyps5").window_names, ("nonsteamapps-kytyps5",))
         self.assertEqual(bitwarden.tv_scale.apply(1.5), (["--force-device-scale-factor=1.5"], []))
 
     def test_kytyps5_is_downloaded_from_its_releases_with_its_own_updater_off(self):
@@ -246,6 +260,13 @@ class ArgumentTests(unittest.TestCase):
         self.assertEqual((app.controller, app.fullscreen_class), ("Emulator (NonSteamApps)", "nonsteamapps-kytyps5"))
         self.assertEqual(app.tv_scale.variables(1.5), {"QT_SCALE_FACTOR": "1.5"})
         self.assertEqual([candidate.id for candidate in apps.APPS if candidate.release], ["kytyps5"])
+
+    def test_a_change_is_made_once_and_a_damaged_record_of_it_counts_as_none(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        changes = (("2.25.0", apps.IniSettings("app.ini", (("Main", "size", "1"),))),)
+        for damaged in (None, 3, "x", True):
+            (folder / apps.CHANGES_FILE).write_text(json.dumps({"changes": damaged}))
+            self.assertEqual([apps.apply_changes(folder, changes) for _ in range(2)], [["2.25.0"], []])
 
     def test_eden_starts_full_screen_from_each_accounts_folder(self):
         eden = apps.by_id("eden")
@@ -265,7 +286,7 @@ class ArgumentTests(unittest.TestCase):
         self.assertEqual((nx2.arguments(HOME, 111), nx2.run_options(HOME, 111)), (["-f"], [f"--cwd={folder}"]))
         self.assertIs(nx2.profile, eden.profile)
         self.assertEqual((nx2.games, eden.games), (("Games/Switch2",), ("Games/Switch",)))
-        same = ("controller", "tv_scale", "env", "x11", "qt_window", "console_mode", "logo_position", "args")
+        same = ("controller", "tv_scale", "env", "x11", "qt_window", "console_mode", "logo_size", "args")
         self.assertEqual([getattr(nx2, name) for name in same], [getattr(eden, name) for name in same])
         self.assertEqual([(app.id, app.keys_from) for app in apps.APPS if app.keys_from], [("edennx2", "eden"), ("lichii", "eden")])
 
@@ -287,7 +308,7 @@ class ArgumentTests(unittest.TestCase):
         self.assertEqual(profile.shared_path(home, apps.EDEN_FIRMWARE), home / "shared/user/nand/system/Contents/registered")
         self.assertIn(("user/nand/system/Contents/registered", apps.EDEN_FIRMWARE), profile.shared_links)
         self.assertEqual([candidate.id for candidate in apps.APPS if candidate.firmware_from], ["lichii"])
-        same = ("controller", "tv_scale", "qt_window", "logo_position", "args")
+        same = ("controller", "tv_scale", "qt_window", "logo_size", "args")
         self.assertEqual([getattr(app, name) for name in same], [getattr(eden, name) for name in same])
 
     def test_both_emulators_run_on_vulkan_and_eden_nx2_keeps_astc_textures_small(self):
@@ -315,7 +336,7 @@ class ArgumentTests(unittest.TestCase):
 
     def test_the_steamos_theme_changes_colours_only_and_wins_over_youtubes(self):
         self.assertEqual([(app.id, app.userstyles) for app in apps.APPS if app.userstyles], [("youtube", ("nonsteamapps-steamos.css",))])
-        css = (Path(_paths.ROOT) / "src/share/userstyles/nonsteamapps-steamos.css").read_text()
+        css = (_paths.ROOT / "src/share/userstyles/nonsteamapps-steamos.css").read_text()
         body = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
         self.assertEqual(body.count("{"), body.count("}"))
         rules = [rule.split("{") for rule in body.split("}") if rule.strip()]
@@ -334,11 +355,7 @@ class ArgumentTests(unittest.TestCase):
 
 class ProfileTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.home = Path(self.tmp.name)
-
-    def tearDown(self):
-        self.tmp.cleanup()
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
     def test_folder_profiles_are_created_and_found_by_pattern(self):
         youtube = apps.by_id("youtube")
@@ -398,7 +415,6 @@ class ProfileTests(unittest.TestCase):
         settings.write_text(json.dumps({"sponsorblock": False, "fullscreen": False, "volume": 80}))
         youtube.profile.prepare(app_home, 111, lambda options: 0)
         self.assertEqual(json.loads(settings.read_text()), {"sponsorblock": False, "fullscreen": False, "volume": 80})
-        self.assertFalse((folder / "nonsteamapps.json").exists())
         self.assertEqual(youtube.profile.reset(app_home), [folder])
         data = json.loads(settings.read_text())
         self.assertEqual((data["sponsorblock"], data["fullscreen"], data["userstyles"], data["volume"]), (True, True, True, 80))
@@ -781,11 +797,7 @@ class ProfileTests(unittest.TestCase):
 
 class IniSettingsTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.folder = Path(self.tmp.name)
-
-    def tearDown(self):
-        self.tmp.cleanup()
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
     def test_kytyps5_gets_steams_gamepad_and_1080p_only_where_the_user_kept_its_defaults(self):
         path = self.folder / "Kyty.ini"
@@ -858,14 +870,10 @@ class IniSettingsTests(unittest.TestCase):
 
 class ChiakiTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.home = Path(self.tmp.name)
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.app = apps.by_id("chiaki")
         self.app_home = self.app.home(self.home)
         self.config = self.app_home / "config" / "Chiaki"
-
-    def tearDown(self):
-        self.tmp.cleanup()
 
     def test_each_steam_account_gets_a_chiaki_ng_profile_of_its_own(self):
         self.assertEqual(self.app.flatpak, "io.github.streetpea.Chiaki4deck")
@@ -955,14 +963,11 @@ class DeviceNeedsTests(unittest.TestCase):
 
 class SystemAppTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.profile = Path(self.tmp.name) / "profile"
-        self.desktop = Path(self.tmp.name) / ".config"
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.profile = self.tmp / "profile"
+        self.desktop = self.tmp / ".config"
         self.desktop.mkdir()
         (self.desktop / "user-dirs.dirs").write_text('XDG_DOWNLOAD_DIR="$HOME/Downloads"\n')
-
-    def tearDown(self):
-        self.tmp.cleanup()
 
     def test_the_files_profile_starts_set_up_for_a_tv_and_keeps_later_changes(self):
         files = apps.by_id("files").system
@@ -1013,7 +1018,3 @@ class SystemAppTests(unittest.TestCase):
         self.assertEqual(apps.by_id("localsend").tv_scale.variables(1.5), {})
         self.assertEqual(apps.by_id("localsend").tv_scale.variables(3.0), {"GDK_SCALE": "3"})
         self.assertEqual(apps.by_id("element").tv_scale.variables(2.0), {})
-
-
-if __name__ == "__main__":
-    unittest.main()

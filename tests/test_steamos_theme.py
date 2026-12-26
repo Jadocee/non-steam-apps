@@ -5,11 +5,10 @@ import unittest
 import zlib
 from pathlib import Path
 
+import _fakes
 import _paths
-from nonsteamapps import artwork
-from test_artwork import chromium
 
-THEME = Path(_paths.ROOT) / "src" / "share" / "userstyles" / "nonsteamapps-steamos.css"
+THEME = _paths.ROOT / "src" / "share" / "userstyles" / "nonsteamapps-steamos.css"
 YOUTUBE = """
 .AF89N, .fLo1Nd { background-color: #f1f1f1; }
 .LXFmc .AF89N, .LXFmc .fLo1Nd { background-color: #f03; }
@@ -28,6 +27,12 @@ body { margin: 0; background: #000; }
 ytlr-thumbnail-overlay-resume-playback-renderer, yt-thumbnail-overlay-progress-bar-view-model { display: block; width: 200px; margin-bottom: 10px; }
 .mSnwOd, .qR1Zrb { background-color: #606060; height: 10px; }
 .Y7ta6, .wTHb2c { background: linear-gradient(to right, #f03 80%, #ff2791 100%); height: 10px; margin-top: -10px; }
+.DC68Tc, .Yk9sQc { display: block; height: 100px; position: relative; width: 200px; }
+.DC68Tc::after, .Yk9sQc::after { border: 10px solid #fff; box-sizing: border-box; content: ""; display: none; inset: 0; position: absolute; }
+.HTybHf.gQJ8Cf.i8jpX.qO1Imc.MWlxfd.HTybHf .DC68Tc::after, .vWm97c.SJru8e.ptgq2d::after { border-color: #f1f1f1 !important; display: block; }
+.EZJGFd, .r9zwG { display: block; height: 20px; width: 200px; }
+.WqNcAe.BZ345e, .MIiKQd.lu66D { background-color: #f1f1f1; color: #0f0f0f; }
+.uZGnv { background-color: currentcolor; display: block; height: 20px; width: 100px; }
 """
 SPONSORBLOCK = """
 ytlr-multi-markers-player-bar-renderer [idomkey^="chapter-"]::after {
@@ -75,25 +80,16 @@ def pixel(png: bytes) -> tuple:
 class SteamOsThemeTests(unittest.TestCase):
     """NonSteamApps' SteamOS theme on the player bar of YouTube's TV interface, in a real Chromium; skipped where none starts."""
 
-    def setUp(self):
-        program = chromium()
-        if program is None:
-            self.skipTest("no Chromium on this machine")
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.browser = artwork.Browser(program, timeout=30)
-        try:
-            self.browser.start()
-        except artwork.BrowserError as exc:
-            self.skipTest(f"Chromium did not start here: {exc}")
-        self.addCleanup(self.browser.close)
-        self.session = self.browser.page()
+    @classmethod
+    def setUpClass(cls):
+        cls.browser = cls.enterClassContext(_fakes.Chromium())
+        cls.session = cls.browser.page()
+        cls.page = Path(cls.enterClassContext(tempfile.TemporaryDirectory())) / "player.html"
 
     def draw(self, body: str, styles: str = "") -> None:
         """Load ``body`` with YouTube's styles, VacuumTube's ``styles`` and the theme, in that order."""
-        page = Path(self.tmp.name) / "player.html"
-        page.write_text(f"<!doctype html><style>{YOUTUBE}</style><style>{styles}</style><style>{THEME.read_text()}</style>{body}")
-        self.assertTrue(self.browser.load(self.session, page.as_uri(), 600, 200, transparent=False))
+        self.page.write_text(f"<!doctype html><style>{YOUTUBE}</style><style>{styles}</style><style>{THEME.read_text()}</style>{body}")
+        self.assertTrue(self.browser.load(self.session, self.page.as_uri(), 600, 200, transparent=False))
 
     def show(self, bars: str, seeking: bool = False, styles: str = "") -> None:
         """Draw ``bars`` in YouTube's player bar, in its style while seeking if ``seeking``, with VacuumTube's ``styles``."""
@@ -169,11 +165,20 @@ class SteamOsThemeTests(unittest.TestCase):
             self.assertBlue(self.colour(50, row))
             self.assertEqual(self.colour(150, row), (96, 96, 96))
 
+    def test_a_highlighted_tiles_ring_is_game_modes_in_either_element_over_youtubes_own_important_colour(self):
+        self.draw('<ytlr-tile-renderer class="OAZaid HTybHf gQJ8Cf i8jpX qO1Imc MWlxfd zylon-focus">'
+                  '<ytlr-tile-header-renderer class="yDUxac DC68Tc"></ytlr-tile-header-renderer></ytlr-tile-renderer>'
+                  '<yt-lockup-view-model class="CVnxtb hPAIw zylon-focus"><thumbnail class="Yk9sQc vWm97c ptgq2d SJru8e"></thumbnail></yt-lockup-view-model>')
+        for row in (50, 150):
+            self.assertEqual(self.colour(5, row), (220, 222, 223))
+
+    def test_a_highlighted_button_is_game_modes_grey_with_white_text_in_either_element(self):
+        self.draw('<ytlr-button class="EZJGFd BZ345e WqNcAe zylon-focus"><span class="uZGnv"></span></ytlr-button>'
+                  '<yt-button-container class="r9zwG lu66D MIiKQd zylon-focus"><span class="uZGnv"></span></yt-button-container>')
+        for row in (10, 30):
+            self.assertEqual((self.colour(50, row), self.colour(150, row)), ((255, 255, 255), (61, 68, 80)))
+
     def test_a_bar_without_chapters_colours_its_played_part(self):
         self.show('<div idomkey="progress-bar" class="afTAdb v25Ekb"><div style="width: 100%; height: 10px">'
                   '<div class="fLo1Nd STXq3b" idomkey="current-chapter" style="width: 50%"></div></div></div>')
         self.assertBlue(self.colour(100, 5))
-
-
-if __name__ == "__main__":
-    unittest.main()

@@ -1,11 +1,8 @@
 #!/usr/bin/env bash
-# End-to-end check of the shipped scripts in a throwaway home: install.sh with a
-# fake flatpak, which also stands in for Eden-NX2's build, a running fake firewall, a
-# stand-in systemctl that reaches no real service,
-# stand-in Helium, KytyPS5 and Lichii releases and two Steam accounts, launches through the
-# links Steam runs, an update that keeps what the
-# user changed, an install that puts it back, and uninstall.sh. Needs bash,
-# python3 and xz.
+# End-to-end check of the shipped scripts in a throwaway home: install.sh with a fake flatpak, which also stands in for
+# Eden-NX2's build, a running fake firewall, a stand-in systemctl that reaches no real service, stand-in Helium, KytyPS5
+# and Lichii releases and two Steam accounts, launches through the links Steam runs, an update that keeps what the user
+# changed, an install that puts it back, uninstall.sh, and an install as on a Steam Frame. Needs bash, python3 and xz.
 set -Eeuo pipefail
 
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
@@ -18,6 +15,7 @@ trap 'rm -rf "$WORK"' EXIT
 
 run() {
     env -i HOME="$HOME_DIR" PATH="$WORK/bin:$PATH" USER=deck LANG=C.UTF-8 NO_COLOR=1 NONSTEAMAPPS_ALLOW_ROOT=1 NONSTEAMAPPS_DMI="$ROOT/tests/fakes/dmi/steam-machine" \
+        NONSTEAMAPPS_DEVICE_TREE="$WORK/no-device-tree" NONSTEAMAPPS_PROCESSOR=x86_64 \
         NONSTEAMAPPS_MACHINE_ID="$ROOT/tests/fakes/machine-id" \
         NONSTEAMAPPS_POLKIT_ROOT="$WORK/polkit" \
         FAKE_FLATPAK_STATE="$WORK/flatpak.json" FAKE_FLATPAK_LOG="$WORK/flatpak.log" FAKE_HELIUM_LOG="$WORK/helium.log" \
@@ -70,7 +68,7 @@ shortcuts = steam.ShortcutsFile.load(sys.argv[2])
 for entry in shortcuts.entries():
     if entry.get("AppName") == sys.argv[3]:
         entry.set("AppName", sys.argv[4])
-shortcuts.save(backup=False)
+shortcuts.save()
 EOF
 }
 
@@ -110,24 +108,25 @@ status_back() {
 }
 
 mkdir -p "$WORK/bin" "$WORK/sdcard" "$STEAM/userdata/111/config" "$STEAM/userdata/222/config" "$STEAM/config" "$STEAM/steamapps"
+mkdir "$HOME_DIR/.steam"
+mkfifo "$HOME_DIR/.steam/steam.pipe"
+exec 9<>"$HOME_DIR/.steam/steam.pipe"
 for account in 111 222; do
     mkdir -p "$STEAM/userdata/$account/config/cloudstorage"
     echo '[[1,"798"]]' >"$STEAM/userdata/$account/config/cloudstorage/cloud-storage-namespaces.json"
     echo '[]' >"$STEAM/userdata/$account/config/cloudstorage/cloud-storage-namespace-1.json"
 done
-ln -s "$ROOT/tests/fakes/flatpak" "$WORK/bin/flatpak"
-ln -s "$ROOT/tests/fakes/steam" "$WORK/bin/steam"
-ln -s "$ROOT/tests/fakes/firewall-cmd" "$WORK/bin/firewall-cmd"
-ln -s "$ROOT/tests/fakes/sudo" "$WORK/bin/sudo"
-ln -s "$ROOT/tests/fakes/passwd" "$WORK/bin/passwd"
-ln -s "$ROOT/tests/fakes/faillock" "$WORK/bin/faillock"
-ln -s "$ROOT/tests/fakes/dolphin" "$WORK/bin/dolphin"
-ln -s "$ROOT/tests/fakes/systemctl" "$WORK/bin/systemctl"
+for fake in flatpak steam firewall-cmd sudo passwd faillock dolphin systemctl; do
+    ln -s "$ROOT/tests/fakes/$fake" "$WORK/bin/$fake"
+done
 echo '{"running": true, "default": "public", "active": ["public"], "runtime": {}, "permanent": {}}' >"$WORK/firewall.json"
 printf '%s\n' '"users"' '{' \
     '  "76561197960265839" { "AccountName" "alpha" "PersonaName" "Alpha" "MostRecent" "1" }' \
     '  "76561197960265950" { "AccountName" "beta" "PersonaName" "Beta" "MostRecent" "0" }' \
     '}' >"$STEAM/config/loginusers.vdf"
+python3 -c 'import sys; sys.path[:0] = [sys.argv[1]]; import _fakes; _fakes.make_localconfig(sys.argv[2], 111)' "$ROOT/tests" "$STEAM"
+LOCALCONFIG="$STEAM/userdata/111/config/localconfig.vdf"
+cp "$LOCALCONFIG" "$WORK/localconfig.vdf"
 printf '%s\n' '"libraryfolders"' '{' "\"0\" { \"path\" \"$STEAM\" }" "\"1\" { \"path\" \"$WORK/sdcard\" }" '}' >"$STEAM/steamapps/libraryfolders.vdf"
 
 HELIUM_ARCHIVE=$(python3 -c 'import sys; sys.path[:0] = [sys.argv[1]]; import _fakes, pathlib; print(_fakes.make_helium_archive(pathlib.Path(sys.argv[2])))' "$ROOT/tests" "$WORK")
@@ -176,6 +175,9 @@ check "Winetricks came with Flathub's Wine, from its stable branch" grep -qF '["
 check "Eden-NX2's build files and staging folder were cleared, its caches kept" test ! -e "$PROGRAM/eden-nx2/build" -a ! -e "$PROGRAM/eden-nx2/app" -a -d "$PROGRAM/eden-nx2/cpm"
 check "both accounts have every app in this device's NonSteamApps collection" test "$(collection_size 111) $(collection_size 222)" == "33 33"
 check "YouTube no longer forces Proton, and another game still does" test "$(grep -c "\"$YOUTUBE_ID\"" "$STEAM/config/config.vdf") $(grep -c '"proton_9"' "$STEAM/config/config.vdf")" == "0 1"
+check "every app but the seven that run or stream games got the TV's own resolution" \
+    test "$(grep -c '"ResolutionOverride2"		"Native"' "$LOCALCONFIG")" -eq 26
+check "Steam's other settings of the account stayed as they were" test -z "$(diff "$WORK/localconfig.vdf" "$LOCALCONFIG" | grep '^<')"
 check "Files got its own controller layout for each controller" test "$(find "$TEMPLATES" -name '*_nonsteamapps_files.vdf' | wc -l)" -eq 2
 check "Prism Launcher got the Minecraft layout for each controller" test "$(find "$TEMPLATES" -name '*_nonsteamapps_minecraft.vdf' | wc -l)" -eq 2
 check "YouTube got its own layout for each controller" test "$(find "$TEMPLATES" -name '*_nonsteamapps_youtube.vdf' | wc -l)" -eq 2
@@ -207,7 +209,6 @@ check "Jellyfin's profile for the account was created first" grep -qF '["run", "
 check "Jellyfin started with that profile" grep -qF '"--tv", "--fullscreen", "--profile=steam-222"]' "$WORK/flatpak.log"
 check "VacuumTube started with the account's folder" grep -qF "\"--portable=$HOME_DIR/.var/app/rocks.shy.VacuumTube/config/VacuumTube-steam-222\"]" "$WORK/flatpak.log"
 check "VacuumTube's new folder hides the Shorts and Podcasts tabs" grep -qF '"podcasts"' "$HOME_DIR/.var/app/rocks.shy.VacuumTube/config/VacuumTube-steam-222/config.json"
-check "VacuumTube's new folder has no once-only changes to record" test ! -e "$HOME_DIR/.var/app/rocks.shy.VacuumTube/config/VacuumTube-steam-222/nonsteamapps.json"
 check "VacuumTube got the SteamOS theme, with its userstyles on" test -f "$HOME_DIR/.var/app/rocks.shy.VacuumTube/config/VacuumTube-steam-222/userstyles/nonsteamapps-steamos.css" -a "$(json_value "$HOME_DIR/.var/app/rocks.shy.VacuumTube/config/VacuumTube-steam-222/config.json" userstyles)" == true
 check "VacuumTube skips self-promotion and end cards" test "$(json_value "$HOME_DIR/.var/app/rocks.shy.VacuumTube/config/VacuumTube-steam-222/config.json" sponsorblock_skip_selfpromo) $(json_value "$HOME_DIR/.var/app/rocks.shy.VacuumTube/config/VacuumTube-steam-222/config.json" sponsorblock_skip_outro)" == "true true"
 check "the launch was logged" grep -q 'starting YouTube (VacuumTube) for Steam account 222' "$HOME_DIR/.local/state/nonsteamapps/youtube.log"
@@ -230,7 +231,7 @@ check "Prism Launcher starts dark and quits after the game" grep -qxF "QuitAfter
 check "Prism Launcher shares Minecraft's downloads" test "$(readlink "$PRISM/PrismLauncher-steam-222/assets")" == "../PrismLauncher/assets"
 EDEN="$HOME_DIR/.var/app/dev.eden_emu.eden/data"
 run "$LINKS/eden" --steam-account 222
-check "Eden started full screen, portable and on X11, in the account's folder, with its games folder" grep -qF "[\"run\", \"--cwd=$EDEN/eden-steam-222\", \"--filesystem=$HOME_DIR/Games/Switch:ro\", \"--socket=x11\", \"--nosocket=fallback-x11\", \"--env=QT_QPA_PLATFORM=xcb\", \"dev.eden_emu.eden\", \"-f\"]" "$WORK/flatpak.log"
+check "Eden started full screen, portable and on X11, in the account's folder, with its games folder" grep -qF "[\"run\", \"--cwd=$EDEN/eden-steam-222\", \"--filesystem=$HOME_DIR/Games/Switch:ro\", \"--nosocket=fallback-x11\", \"--socket=x11\", \"--env=QT_QPA_PLATFORM=xcb\", \"dev.eden_emu.eden\", \"-f\"]" "$WORK/flatpak.log"
 check "Eden lists ~/Games/Switch among its game folders" grep -qxF "Paths\\gamedirs\\4\\path=$HOME_DIR/Games/Switch" "$EDEN/eden-steam-222/user/config/qt-config.ini"
 check "Eden starts dark, with Steam's controller mapped" grep -qxF 'player_0_button_a="engine:sdl,port:0,guid:03000000de280000ff11000001000000,button:1"' "$EDEN/eden-steam-222/user/config/qt-config.ini"
 check "Eden shares the keys, firmware and installed games" test "$(readlink "$EDEN/eden-steam-222/user/keys")" == "../../eden/keys" -a -d "$EDEN/eden/nand/user/Contents/registered"
@@ -238,7 +239,7 @@ check "Eden runs on Vulkan, on the first graphics chip" grep -qxF "backend=1" "$
 printf 'header_key = 00\n' > "$EDEN/eden/keys/prod.keys"
 NX2="$HOME_DIR/.var/app/$NX2_ID/data"
 run "$LINKS/edennx2" --steam-account 222
-check "Eden-NX2 started as Eden does, from its own Flatpak, with its own games folder" grep -qF "[\"run\", \"--cwd=$NX2/eden-steam-222\", \"--filesystem=$HOME_DIR/Games/Switch2:ro\", \"--socket=x11\", \"--nosocket=fallback-x11\", \"--env=QT_QPA_PLATFORM=xcb\", \"$NX2_ID\", \"-f\"]" "$WORK/flatpak.log"
+check "Eden-NX2 started as Eden does, from its own Flatpak, with its own games folder" grep -qF "[\"run\", \"--cwd=$NX2/eden-steam-222\", \"--filesystem=$HOME_DIR/Games/Switch2:ro\", \"--nosocket=fallback-x11\", \"--socket=x11\", \"--env=QT_QPA_PLATFORM=xcb\", \"$NX2_ID\", \"-f\"]" "$WORK/flatpak.log"
 check "Eden-NX2 lists ~/Games/Switch2 among its game folders" grep -qxF "Paths\\gamedirs\\4\\path=$HOME_DIR/Games/Switch2" "$NX2/eden-steam-222/user/config/qt-config.ini"
 check "Eden-NX2 took the keys installed in Eden, so it does not ask for them" cmp -s "$EDEN/eden/keys/prod.keys" "$NX2/eden-steam-222/user/keys/prod.keys"
 check "Eden-NX2 runs on Vulkan" grep -qxF "backend=1" "$NX2/eden-steam-222/user/config/qt-config.ini"
@@ -314,13 +315,12 @@ VACUUMTUBE="$HOME_DIR/.var/app/rocks.shy.VacuumTube/config/VacuumTube-steam-222/
 echo "==> update keeps what the user changed"
 rename_shortcut 222 YouTube "My Tube"
 python3 -I -c 'import json, sys; data = json.load(open(sys.argv[1])); data["disabled_tabs"] = []; json.dump(data, open(sys.argv[1], "w"))' "$VACUUMTUBE"
-run env HTTPS_PROXY=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9 "$PROGRAM/bin/nonsteamapps" update --yes >"$WORK/update.log" 2>&1 || {
-    cat "$WORK/update.log"
-    exit 1
-}
+status=0
+run "$PROGRAM/bin/nonsteamapps" update --yes >"$WORK/update.log" 2>&1 || status=$?
+check "update carried on without what it could not download, and ended with status 1" test "$status" -eq 1 -a -n "$(grep -F "The Flathub apps are up to date" "$WORK/update.log")"
 check "update copied NonSteamApps from the clone it was installed from, then handed over" grep -qE "NonSteamApps [0-9.]+ is up to date" "$WORK/update.log"
 check "update added no app" test "$(find "$PROGRAM/apps" -type l | wc -l)" -eq 33
-check "update kept the Eden-NX2 build it could not compare with its branch" grep -qF "could not update Eden-NX2, so the build installed stays" "$WORK/update.log"
+check "update kept the Eden-NX2 build it could not compare with its branch" grep -qF "Eden-NX2 was not updated, so the version installed stays" "$WORK/update.log"
 check "update kept the renamed shortcut" shortcut_named 222 "My Tube"
 check "update kept VacuumTube's tabs as the user set them" test "$(json_value "$VACUUMTUBE" disabled_tabs)" == "[]"
 
@@ -344,6 +344,7 @@ check "and its block left ~/.bashrc" test -z "$(grep -F NonSteamApps "$HOME_DIR/
 check "KytyPS5's save stayed, without its programs" test -d "$KYTY_HOME/_SaveData/PPSA00000" -a ! -e "$KYTY_HOME/kyty_launcher"
 check "Lichii's settings stayed, without its AppImages" test -f "$LICHII_HOME/user/config/qt-config.ini" -a ! -e "$PROGRAM/lichii"
 check "the shortcuts are gone" test -z "$(shortcut_names 111)$(shortcut_names 222)"
+check "Steam's settings of the account are as they were before the install" cmp -s "$WORK/localconfig.vdf" "$LOCALCONFIG"
 check "the apps it installed were uninstalled" grep -q '"apps": {}' "$WORK/flatpak.json"
 check "Eden-NX2's repository was forgotten" grep -qF '["remote-delete", "--user", "--force", "nonsteamapps"]' "$WORK/flatpak.log"
 check "Helium left the applications menu" test ! -e "$HOME_DIR/.local/share/applications/nonsteamapps-helium.desktop"
@@ -356,6 +357,34 @@ check "Bitwarden's polkit action was removed again" test ! -e "$WORK/polkit/etc/
 check "the Helium profile and Helium's own folder kept no host for Bitwarden's extension" \
     test ! -e "$HELIUM_PROFILE/NativeMessagingHosts/com.8bit.bitwarden.json" -a ! -e "$HOME_DIR/.config/net.imput.helium/NativeMessagingHosts/com.8bit.bitwarden.json"
 check "NonSteamApps' controller layouts were removed" test -z "$(find "$TEMPLATES" -name '*_nonsteamapps_*')"
+run "$ROOT/uninstall.sh" --purge --yes >"$WORK/purge.log" 2>&1
+check "--purge afterwards deletes the sign-ins and settings that were kept" test ! -e "$PROGRAM" -a ! -e "$HOME_DIR/.config/nonsteamapps"
+check "and says where those of the Flathub apps stay" grep -qF "stay in ~/.var/app" "$WORK/purge.log"
+
+echo "==> on a Steam Frame"
+frame() {
+    run env USER=steamos NONSTEAMAPPS_DMI="$WORK/no-dmi" NONSTEAMAPPS_DEVICE_TREE="$ROOT/tests/fakes/device-tree/steam-frame" NONSTEAMAPPS_PROCESSOR=aarch64 "$@"
+}
+python3 -c 'import sys; sys.path[:0] = [sys.argv[1]]; import _fakes, pathlib; _fakes.add_switch_template(pathlib.Path(sys.argv[2]))' "$ROOT/tests" "$STEAM"
+: >"$WORK/flatpak.log"
+frame "$ROOT/install.sh" --yes --no-auto-update --helium-archive "$HELIUM_ARCHIVE" --lichii-archive "$LICHII_APPIMAGE" --skip-verify >"$WORK/frame.log" 2>&1 || {
+    cat "$WORK/frame.log"
+    exit 1
+}
+check "the install named the headset" grep -qF "for this Steam Frame" "$WORK/frame.log"
+check "it left out the apps without a build for its processor, and says so" \
+    test "$(find "$LINKS" -type l | wc -l) $(grep -cF "Discord, Eden-NX2, KytyPS5, Winetricks and Bottles have no build for this Steam Frame's ARM64 processor" "$WORK/frame.log")" == "28 1"
+check "neither Flathub nor a build was asked for them" test "$(grep -cE "discordapp|usebottles|winehq|org.kde.Sdk" "$WORK/flatpak.log")" -eq 0
+check "its controllers got the layouts too, made from a Switch controller's" test "$(find "$TEMPLATES" -name 'controller_steamframe_pair_nonsteamapps_*.vdf' | wc -l)" -ge 9
+frame "$LINKS/youtube" --steam-account 222
+check "YouTube draws with OpenGL on Vulkan there" grep -qF '"--env=MESA_LOADER_DRIVER_OVERRIDE=zink"' "$WORK/flatpak.log"
+frame "$PROGRAM/bin/nonsteamapps" doctor >"$WORK/doctor.log" 2>&1
+check "doctor names the headset and its processor" grep -qE "on a Steam Frame \(ARM64" "$WORK/doctor.log"
+frame "$ROOT/uninstall.sh" --purge --yes >"$WORK/frame-uninstall.log" 2>&1 || {
+    cat "$WORK/frame-uninstall.log"
+    exit 1
+}
+check "the uninstall left no layout and no shortcut" test -z "$(find "$TEMPLATES" -name '*_nonsteamapps_*')$(shortcut_names 111)$(shortcut_names 222)" -a ! -e "$PROGRAM"
 
 if ((failed)); then
     echo "==> Sandbox test FAILED"

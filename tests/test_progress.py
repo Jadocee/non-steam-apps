@@ -121,8 +121,7 @@ class MessagesTests(unittest.TestCase):
         patches = [mock.patch.dict(os.environ, {"TERM": "xterm-256color"}), mock.patch.object(ui, "_COLOUR", False),
                    mock.patch.object(ui, "quiet", False), mock.patch.object(ui, "assume_yes", False)]
         for patch in patches:
-            patch.start()
-            self.addCleanup(patch.stop)
+            self.enterContext(patch)
 
     def run_install(self, stream):
         with contextlib.redirect_stderr(stream), ui.progress(3):
@@ -184,7 +183,7 @@ class MessagesTests(unittest.TestCase):
     def test_a_question_clears_the_bar_and_draws_it_after_the_answer(self):
         stream, asked = _fakes.Terminal(), []
 
-        def tty(path, mode="r", encoding=None):
+        def tty(path, mode="r", encoding=None, errors=None):
             asked.append(stream.getvalue())
             return io.StringIO("y\n") if mode == "r" else io.StringIO()
 
@@ -201,7 +200,3 @@ class MessagesTests(unittest.TestCase):
             raise ui.Abort("KytyPS5 was not installed")
         self.assertEqual(_fakes.screen(stream.getvalue()), [""])
         self.assertFalse(ui.progressing())
-
-
-if __name__ == "__main__":
-    unittest.main()

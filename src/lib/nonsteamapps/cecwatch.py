@@ -1,11 +1,11 @@
 """Follow the TV's HDMI-CEC messages while an app runs: let go of a remote key the TV leaves pressed, and pause the
 app when the TV switches away from the Steam Machine or turns off.
 
-Valve's ``cecd`` holds a key of its virtual keyboard down from each ``<User Control Pressed>`` until the TV's
-``<User Control Released>`` or its next press, however long that takes (see :mod:`remote`). A TV repeats the press
-while a button is held, and Linux's own CEC input lets a key go 550 milliseconds after the last press. A TV that opens
-its own Home or Assistant can leave a press without its release; Steam then repeats the key, with its navigation
-sound, until something resets it. So while an app runs in Game Mode, a helper follows ``cecd``'s
+Where NonSteamApps' own keyboard does not type the remote's buttons (see :mod:`remotekeys`), Valve's ``cecd`` does, and
+holds a key of its keyboard down from each ``<User Control Pressed>`` until the TV's ``<User Control Released>`` or its
+next press, however long that takes. A TV repeats the press while a button is held, and Linux's own CEC input lets a key
+go 550 milliseconds after the last press. Many TVs send no release after a button was held, and an app that repeats a
+held key by itself then goes on with it. So while an app runs in Game Mode, a helper follows ``cecd``'s
 ``UserControlPressed`` and ``UserControlReleased`` signals on the session bus. When a key stays pressed for
 :data:`TIMEOUT`, well past those 550 milliseconds, with neither a repeat nor a release, and ``cecd`` presses a key of
 its keyboard for it, the helper has ``cecd`` reload, which makes its keyboard again, so that the held key is let go.
@@ -22,24 +22,20 @@ the helper judges each message itself, against the Steam Machine's physical addr
 
 from __future__ import annotations
 
+import contextlib
 import os
-import select
-import sys
 import time
-from typing import Callable, Dict, FrozenSet, Mapping, Optional, Tuple
+from typing import Callable, Dict, Mapping, Optional, Tuple
 
 from . import appmenu, config, mpris
-from .apps import App
-from .x11 import running
+from .beside import ended, log as _log
 
 SERVICE = "com.steampowered.CecDaemon1"
 DAEMON_PATH = "/com/steampowered/CecDaemon1/Daemon"
 CONFIG = "com.steampowered.CecDaemon1.Config1"
 DEVICE = "com.steampowered.CecDaemon1.CecDevice1"
-PROPERTIES = "org.freedesktop.DBus.Properties"
 MATCH = f"type='signal',sender='{SERVICE}',interface='{DEVICE}'"
 TIMEOUT = 2.0
-UNREADABLE = appmenu.UNREADABLE
 SETTING = "PAUSE_WHEN_TV_SWITCHES"
 STANDBY, ROUTING_CHANGE, ROUTING_INFORMATION, ACTIVE_SOURCE, SET_STREAM_PATH = 0x36, 0x80, 0x81, 0x82, 0x86
 ROUTING = frozenset({ROUTING_CHANGE, ROUTING_INFORMATION, ACTIVE_SOURCE, SET_STREAM_PATH})
@@ -47,21 +43,16 @@ TV, AUDIO_SYSTEM = 0, 5
 NO_ADDRESS = 0xFFFF
 
 
-def pauses(value: Optional[str], app: App) -> bool:
+def pauses(value: Optional[str], app) -> bool:
     """Whether ``PAUSE_WHEN_TV_SWITCHES``'s ``value`` pauses ``app`` when the TV switches away: ``default``, as when
     unset, pauses the apps that play video or music (see :attr:`App.plays_media`); otherwise ``all``, ``off`` or a
     list of app IDs."""
     return config.covers(value, app.id, default=app.plays_media)
 
 
-def _variant(message: appmenu.Message, signature: str) -> Optional[appmenu.Reader]:
-    """A reader at the value of a reply to ``Get``, a variant, where that value has ``signature``."""
-    return appmenu.Reader.of(message).variant(signature)
-
-
-def mappings(message: appmenu.Message) -> Optional[Dict[bytes, int]]:
-    """Each UI command ``cecd`` maps, with its key, from the reply to a ``Get`` of its ``Mappings`` (``a(ayq)``)."""
-    reader = _variant(message, "a(ayq)")
+def mappings(connection: appmenu.Connection) -> Optional[Dict[bytes, int]]:
+    """Each UI command ``cecd`` maps, with its key."""
+    reader = connection.read_property(SERVICE, DAEMON_PATH, CONFIG, "Mappings", "a(ayq)")
     if reader is None:
         return None
     length = reader.uint32()
@@ -75,33 +66,27 @@ def mappings(message: appmenu.Message) -> Optional[Dict[bytes, int]]:
     return found
 
 
-def mapped_buttons(message: appmenu.Message) -> Optional[FrozenSet[bytes]]:
-    """The UI commands ``cecd`` presses a key for, from the reply to a ``Get`` of its ``Mappings``: those it maps to a
-    key other than 0, which the kernel never passes on, as NonSteamApps' own keyboard has it map them all (see
-    :mod:`remotekeys`)."""
-    found = mappings(message)
-    return None if found is None else frozenset(button for button, key in found.items() if key)
-
-
-def switched_on(message: appmenu.Message) -> Optional[bool]:
-    """A ``b`` property, such as ``Uinput``, whether ``cecd`` has a keyboard, from the reply to a ``Get`` of it."""
-    reader = _variant(message, "b")
+def switched_on(connection: appmenu.Connection) -> Optional[bool]:
+    """Whether ``cecd`` has a keyboard."""
+    reader = connection.read_property(SERVICE, DAEMON_PATH, CONFIG, "Uinput", "b")
     return None if reader is None else bool(reader.uint32())
 
 
-def describe(message: appmenu.Message) -> Optional[str]:
-    """A line for the log about a message ``cecd`` received, timed in seconds as the kernel times it, or ``None`` for another signal."""
-    if message.fields.get(appmenu.MEMBER) != "ReceivedMessage":
+def received(message: appmenu.Message) -> Optional[Tuple[int, int, int, bytes]]:
+    """What a ``ReceivedMessage`` signal carries: who sent the message, to whom, when, as the kernel times it, and the message;
+    ``None`` for anything else."""
+    if (message.kind, message.fields.get(appmenu.INTERFACE), message.fields.get(appmenu.MEMBER)) != (appmenu.SIGNAL, DEVICE, "ReceivedMessage"):
         return None
-    reader = appmenu.Reader.of(message)
-    initiator, destination = reader.byte(), reader.byte()
-    received = reader.uint64()
-    return f"  CEC {received / 1e9:.3f} {initiator:x}>{destination:x}: {reader.byte_array().hex(' ')}"
+    reader = appmenu.Reader(message.body)
+    try:
+        return reader.byte(), reader.byte(), reader.uint64(), reader.byte_array()
+    except appmenu.UNREADABLE:
+        return None
 
 
 def address_text(address: int) -> str:
     """A physical address as CEC writes it, such as ``2.0.0.0``: the first number is the TV's HDMI input."""
-    return ".".join(format((address >> shift) & 0xF, "x") for shift in (12, 8, 4, 0))
+    return ".".join(format(step, "x") for step in _steps(address))
 
 
 def _steps(address: int) -> Tuple[int, ...]:
@@ -176,6 +161,9 @@ class Follower:
     def release(self) -> None:
         self.held = None
 
+    def wait(self, now: float) -> Optional[float]:
+        return None if self.held is None else max(0.0, self.since + self.timeout - now)
+
     def due(self, now: float) -> Optional[bytes]:
         """The key held for the timeout, once: it is not due again until it is pressed again."""
         if self.held is None or now - self.since < self.timeout:
@@ -184,84 +172,61 @@ class Follower:
         return held
 
 
-def _print(line: str) -> None:
-    print(line, flush=True)
-
-
-def config_property(connection: appmenu.Connection, name: str) -> appmenu.Message:
-    """The reply to a ``Get`` of ``cecd``'s configuration property ``name``, without starting a ``cecd`` that is not running."""
-    body = bytes(appmenu.Writer().string(CONFIG).string(name).data)
-    return connection.call(SERVICE, DAEMON_PATH, PROPERTIES, "Get", "ss", body, appmenu.NO_AUTO_START)
-
-
 def _presses_key(connection: appmenu.Connection, button: bytes) -> Optional[bool]:
-    """Whether ``cecd`` presses a key of its keyboard for ``button``, or ``None`` when it cannot tell."""
+    """Whether ``cecd`` presses a key of its keyboard for ``button``, or ``None`` when it cannot tell. Key 0, to which NonSteamApps'
+    own keyboard has it map them all (see :mod:`remotekeys`), is one the kernel never passes on."""
     try:
-        keyboard = switched_on(config_property(connection, "Uinput"))
-        mapped = mapped_buttons(config_property(connection, "Mappings"))
-    except (OSError, *UNREADABLE):
+        if switched_on(connection) is False:
+            return False
+        mapped = mappings(connection)
+    except (OSError, *appmenu.UNREADABLE):
         return None
-    if keyboard is False:
-        return False
-    return None if mapped is None else button in mapped
+    return None if mapped is None else bool(mapped.get(button))
 
 
-def _physical_address(connection: appmenu.Connection, path: object) -> Optional[int]:
+def physical_address(connection: appmenu.Connection, path: object) -> Optional[int]:
     """The physical address of ``cecd``'s device at ``path``, :data:`NO_ADDRESS` while it has none, or ``None`` when
     ``cecd`` does not say."""
     if not isinstance(path, str):
         return None
-    body = bytes(appmenu.Writer().string(DEVICE).string("PhysicalAddress").data)
     try:
-        reader = _variant(connection.call(SERVICE, path, PROPERTIES, "Get", "ss", body, appmenu.NO_AUTO_START), "q")
+        reader = connection.read_property(SERVICE, path, DEVICE, "PhysicalAddress", "q")
         return None if reader is None else reader.uint16()
-    except (OSError, *UNREADABLE):
+    except (OSError, *appmenu.UNREADABLE):
         return None
 
 
 def _departure(connection: appmenu.Connection, message: appmenu.Message) -> Optional[str]:
     """Why a ``ReceivedMessage`` signal means the TV no longer shows the Steam Machine, if it does; ``cecd`` is asked
     for the device's address only for a message that needs it."""
-    if message.kind != appmenu.SIGNAL or message.fields.get(appmenu.INTERFACE) != DEVICE \
-            or message.fields.get(appmenu.MEMBER) != "ReceivedMessage":
+    found = received(message)
+    if found is None:
         return None
-    try:
-        reader = appmenu.Reader.of(message)
-        initiator = reader.byte()
-        reader.byte()
-        reader.uint64()
-        data = reader.byte_array()
-    except UNREADABLE:
-        return None
-    address = _physical_address(connection, message.fields.get(appmenu.PATH)) if data[:1] and data[0] in ROUTING else None
+    initiator, _, _, data = found
+    address = physical_address(connection, message.fields.get(appmenu.PATH)) if data[:1] and data[0] in ROUTING else None
     return departure(initiator, data, address)
 
 
 def _handle(message: appmenu.Message, follower: Follower, now: float, log: Callable[[str], None]) -> None:
     if message.kind != appmenu.SIGNAL or message.fields.get(appmenu.INTERFACE) != DEVICE:
         return
-    member = message.fields.get(appmenu.MEMBER)
-    try:
-        line = describe(message)
-        button = appmenu.Reader.of(message).byte_array() if member == "UserControlPressed" else None
-    except UNREADABLE:
-        return
-    if line:
-        log(line)
-    if button is not None:
-        follower.press(button, now)
+    member, sent = message.fields.get(appmenu.MEMBER), received(message)
+    if sent:
+        initiator, destination, at, data = sent
+        log(f"  CEC {at / 1e9:.3f} {initiator:x}>{destination:x}: {data.hex(' ')}")
+    elif member == "UserControlPressed":
+        with contextlib.suppress(*appmenu.UNREADABLE):
+            follower.press(appmenu.Reader(message.body).byte_array(), now)
     elif member == "UserControlReleased":
         follower.release()
 
 
-def follow(alive: Callable[[], bool], ready: Callable[[], None] = lambda: None, environ: Mapping[str, str] = os.environ,
-           log: Callable[[str], None] = _print, timeout: float = TIMEOUT, interval: float = 0.25,
-           clock: Callable[[], float] = time.monotonic, players: Optional[mpris.Players] = None) -> Tuple[bool, int]:
-    """Follow ``cecd``'s signals while ``alive()``, and have it reload when a key it presses stays pressed for ``timeout``.
+def follow(app: int, ready: Callable[[], None] = lambda: None, environ: Mapping[str, str] = os.environ,
+           log: Callable[[str], None] = _log, timeout: float = TIMEOUT, players: Optional[mpris.Players] = None) -> Tuple[bool, int]:
+    """Follow ``cecd``'s signals until the pidfd ``app`` says the app has ended, and have it reload when a key it presses stays pressed for ``timeout``.
 
     With ``players``, the app's, also pause them when a message shows that the TV no longer shows the Steam Machine.
-    ``ready()`` is called once the signals are followed. Returns whether they were followed until ``alive()`` turned
-    false, and how many times ``cecd`` was made to let a key go.
+    ``ready()`` is called once the signals are followed. Returns whether they were followed until then, and how many times ``cecd`` was made to let a key go.
     """
     address = appmenu.session_bus(environ)
     if not address:
@@ -269,26 +234,25 @@ def follow(alive: Callable[[], bool], ready: Callable[[], None] = lambda: None, 
         return False, 0
     try:
         connection = appmenu.Connection(address)
-    except (OSError, ValueError) as exc:
+    except (OSError, *appmenu.UNREADABLE) as exc:
         log(f"  cannot follow the TV remote's keys: {exc}")
         return False, 0
     follower, freed = Follower(timeout), 0
     try:
-        connection.bus("Hello")
-        connection.bus("AddMatch", "s", bytes(appmenu.Writer().string(MATCH).data))
-        log("  following the TV remote's keys, to let go of one the TV leaves pressed")
+        connection.bus("AddMatch", "s", MATCH)
+        log("  following the TV remote's messages")
         if players is not None:
             log(f"  following the TV's input, to pause {players.client} when the TV switches away or turns off")
         ready()
-        while alive():
-            if connection.pending or select.select([connection.socket], [], [], interval)[0]:
+        while not ended(app):
+            if connection.wait(app, follower.wait(time.monotonic())):
                 for message in connection.messages():
-                    _handle(message, follower, clock(), log)
+                    _handle(message, follower, time.monotonic(), log)
                     if players is not None:
                         reason = _departure(connection, message)
                         if reason:
                             players.pause(connection, reason, log)
-            held = follower.due(clock())
+            held = follower.due(time.monotonic())
             if held is None:
                 continue
             if _presses_key(connection, held) is False:
@@ -301,28 +265,9 @@ def follow(alive: Callable[[], bool], ready: Callable[[], None] = lambda: None, 
             except OSError as exc:
                 log(f"  cecd could not reload: {exc}")
         return True, freed
-    except (OSError, EOFError, *UNREADABLE) as exc:
+    except (OSError, *appmenu.UNREADABLE) as exc:
         log(f"  stopped following the TV remote's keys: {exc}")
         return False, freed
     finally:
         connection.close()
 
-
-def watch(pid: int, timeout: float = TIMEOUT, pausing: Optional[str] = None) -> int:
-    """Start a helper process that follows ``cecd``'s signals while ``pid`` runs; return its ID, or 0 when it cannot start.
-
-    With ``pausing``, the app's name, the helper also pauses the app's players when the TV switches away or turns off.
-    Its lines go where the launcher's output goes: the app's log.
-    """
-    sys.stdout.flush()
-    sys.stderr.flush()
-    try:
-        child = os.fork()
-    except OSError:
-        return 0
-    if child:
-        return child
-    try:
-        follow(lambda: running(pid), timeout=timeout, players=mpris.Players(pid, pausing) if pausing else None)
-    finally:
-        os._exit(0)

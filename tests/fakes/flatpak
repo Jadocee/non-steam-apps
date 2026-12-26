@@ -21,17 +21,15 @@ terminal, for a runtime the app needs and each ref, and keep FLATPAK_FANCY_OUTPU
 
 "flatpak build" acts as Eden's build would in the SDK: git reports the commit it fetched, Ninja counts
 its steps and "cmake --install" installs an eden program, its menu entry and its icon. "build-export"
-gives each export a new commit in the repository, which "install" from that repository installs.
+gives each export a new commit in the repository, after the one the repository's ref names, and "install"
+from that repository installs it. "build-update-repo" prunes the commits before, which "update --commit="
+cannot install any more.
 """
 
-import hashlib
 import json
 import os
 import re
-import subprocess
 import sys
-import time
-import uuid
 from pathlib import Path
 
 
@@ -55,6 +53,8 @@ def sandbox(argv):
 
 
 def act_as_app(argv):
+    import subprocess
+    import time
     variables, arguments = sandbox(argv)
     schemes = variables.get("NONSTEAMAPPS_SCHEMES", "").split()
     done = os.environ.get("FAKE_FLATPAK_DONE")
@@ -108,7 +108,7 @@ def build(state, arguments):
         state["fetched"] = command[-1]
     elif command[:1] == ["git"] and "log" in command:
         head = os.environ.get("FAKE_FLATPAK_GIT_HEAD", state.get("fetched", ""))
-        print(f"{head}\0{os.environ.get('FAKE_NX2_DATE', '2026-10-29T19:23:21-04:00')}\0nx2: a change")
+        print(head, "2026-10-29T19:23:21-04:00", "nx2: a change", sep="\0")
     elif command[:2] == ["cmake", "--build"]:
         print("[0/2] Re-checking globbed directories...")
         for step in range(1, 5):
@@ -180,15 +180,32 @@ def main(argv):
     elif command == "build-finish":
         (Path(positional(argv[1:])[0]) / "finished").write_text(json.dumps(argv[2:]))
     elif command == "build-export":
+        import hashlib
         repo, folder, branch = positional(argv[1:])[:3]
+        config = Path(repo) / "config"
+        if Path(repo).is_dir() and not config.exists():
+            print("error: opening repo", file=sys.stderr)
+            return 1
         app_id = (Path(folder) / "metadata").read_text().split("name=", 1)[1].splitlines()[0]
         state["exports"] = state.get("exports", 0) + 1
         state["repo_head"] = hashlib.sha256(str(state["exports"]).encode()).hexdigest()
         ref = Path(repo) / "refs" / "heads" / "app" / app_id / "x86_64" / branch
         ref.parent.mkdir(parents=True, exist_ok=True)
+        state.setdefault("parents", {})[state["repo_head"]] = ref.read_text().strip() if ref.exists() else ""
         ref.write_text(state["repo_head"] + "\n")
+        config.touch()
+    elif command == "build-update-repo":
+        depth = next(int(argument.partition("=")[2]) for argument in argv if argument.startswith("--prune-depth="))
+        kept, commit = {}, state["repo_head"]
+        while commit in state["parents"] and len(kept) <= depth:
+            kept[commit] = state["parents"][commit]
+            commit = kept[commit]
+        state["parents"] = kept
     elif command == "update" and any(argument.startswith("--commit=") for argument in argv):
         commit = next(argument for argument in argv if argument.startswith("--commit="))[len("--commit="):]
+        if commit not in state["parents"]:
+            print(f"error: No such commit {commit}", file=sys.stderr)
+            return 1
         for name in positional(argv[1:]):
             if name in state["apps"]:
                 state["apps"][name]["commit"] = commit
@@ -208,6 +225,7 @@ def main(argv):
     elif command == "run" and os.environ.get("FAKE_FLATPAK_OPEN"):
         act_as_app(argv)
     elif command == "run" and "--create-profile" in argv:
+        import uuid
         name = argv[argv.index("--create-profile") + 1]
         folder = Path.home() / ".var/app" / argv[1] / "data/jellyfin-desktop/profiles" / uuid.uuid4().hex
         folder.mkdir(parents=True)

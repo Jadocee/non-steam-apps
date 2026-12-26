@@ -24,72 +24,23 @@ import json
 import os
 import re
 import shutil
-import subprocess
 from pathlib import Path
-from typing import List, Optional, Sequence, Tuple
+from typing import List, Optional, Sequence
 
 from . import builds
-from .builds import Build
+from .apps import ini_entries
+from .builds import BuildError
+from .fsutil import atomic_write_json
 
-REPO = "KytyPS5/KytyPS5"
 LAUNCHER = "kyty_launcher"
 EMULATOR = "kyty_emulator"
 UPDATER = "kyty_updater"
 SETTINGS_FILE = "Kyty.ini"
-ICON = "src/launcher/icons/kyty.svg"
 LINK_RECORD = ".nonsteamapps-links.json"
 GAMES = "games"
 DEFAULT_GAMES = Path("Games") / "PS5"
 SHARED_DATA = ("_DownloadData", "_PipelineCache")
 _TAG = re.compile(r"KytyPS5-(\d{4}-\d{2}-\d{2})-([0-9a-f]{7,40})\Z")
-_ARCHIVE = re.compile(r"(KytyPS5-\d{4}-\d{2}-\d{2}-[0-9a-f]{7,40})-Linux-x86_64\.tar\.gz\Z")
-
-
-class KytyError(RuntimeError):
-    """KytyPS5 could not be found, downloaded, checked or installed."""
-
-
-def valid_tag(text: str) -> bool:
-    return bool(_TAG.match(text or ""))
-
-
-def describe(tag: str) -> str:
-    """A build's tag as people read it: its date and commit."""
-    match = _TAG.match(tag or "")
-    return f"{match.group(1)} ({match.group(2)[:7]})" if match else tag
-
-
-def asset_name(tag: str) -> str:
-    return f"{tag}-Linux-x86_64.tar.gz"
-
-
-def newest_build(releases: Sequence[object], repo: str = REPO) -> Build:
-    """The newest of ``releases`` (GitHub's list, newest first) with a Linux build, which must carry a SHA-256."""
-    for release in releases:
-        if not isinstance(release, dict) or release.get("draft") or release.get("prerelease"):
-            continue
-        tag = str(release.get("tag_name") or "")
-        if not valid_tag(tag):
-            continue
-        build = builds.checked_asset(release, asset_name(tag), repo, KytyError)
-        if build is not None:
-            return build
-    raise KytyError(f"none of {repo}'s recent releases has a Linux build")
-
-
-def check_tree(root: Path) -> None:
-    """Refuse an unpacked build that holds anything but files, folders and links that stay inside it."""
-    top = os.path.realpath(root)
-    for folder, directories, files in os.walk(root):
-        for name in directories + files:
-            path = os.path.join(folder, name)
-            if os.path.islink(path):
-                target = os.readlink(path)
-                resolved = os.path.normpath(os.path.join(os.path.realpath(folder), target))
-                if os.path.isabs(target) or os.path.commonpath([top, resolved]) != top:
-                    raise KytyError(f"the build links outside itself ({os.path.relpath(path, root)} -> {target})")
-            elif not (os.path.isdir(path) or os.path.isfile(path)):
-                raise KytyError(f"the build holds something that is neither a file nor a folder ({os.path.relpath(path, root)})")
 
 
 def _linkable(name: str) -> bool:
@@ -122,56 +73,32 @@ class Runtime(builds.Builds):
     """KytyPS5 builds installed under ``root``."""
 
     label = "KytyPS5"
-    error = KytyError
+    repo = "KytyPS5/KytyPS5"
     programs = (LAUNCHER, EMULATOR)
     running = (LAUNCHER, EMULATOR, UPDATER)
-    icon = ICON
-
-    def __init__(self, root: Path, repo: str = REPO) -> None:
-        super().__init__(root, repo)
+    archive = re.compile(r"(KytyPS5-\d{4}-\d{2}-\d{2}-[0-9a-f]{7,40})-Linux-x86_64\.tar\.gz\Z")
+    icon = "src/launcher/icons/kyty.svg"
 
     def valid(self, tag: str) -> bool:
-        return valid_tag(tag)
+        return bool(_TAG.match(tag))
 
     def describe(self, tag: str) -> str:
-        return describe(tag)
-
-    def order(self, tag: str) -> Tuple:
-        return (_TAG.match(tag).group(1), tag)
-
-    def newest(self, releases: Sequence[object]) -> Build:
-        return newest_build(releases, self.repo)
+        """A build's tag as people read it: its date and commit."""
+        match = _TAG.match(tag)
+        return f"{match[1]} ({match[2][:7]})" if match else tag
 
     def asset(self, tag: str) -> str:
-        return asset_name(tag)
-
-    def archive_tag(self, name: str) -> Optional[str]:
-        match = _ARCHIVE.match(name)
-        return match.group(1) if match else None
-
-    def place(self, archive: Path, folder: Path) -> None:
-        result = subprocess.run(
-            ["tar", "-xzf", str(archive), "-C", str(folder), "--no-same-owner"],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if result.returncode != 0:
-            raise KytyError(f"could not unpack {Path(archive).name}: {result.stderr.strip()}")
-        check_tree(folder)
-        if not all(os.access(folder / name, os.X_OK) and not (folder / name).is_symlink() for name in (LAUNCHER, EMULATOR)):
-            raise KytyError(f"unexpected KytyPS5 archive layout in {Path(archive).name}")
+        return f"{tag}-Linux-x86_64.tar.gz"
 
     def prepare_home(self, home: Path) -> Path:
         """Point the folder ``home`` at the active build, keeping KytyPS5's data in it; return its launcher.
 
-        The build's programs are linked in hard, everything else symbolically. A name that NonSteamApps did not
-        link before, and that is not a link, is the user's and stays.
+        The build's programs are linked in hard, everything else symbolically. A file or folder that has the name of
+        something else in the build, but that NonSteamApps did not link there, is the user's and stays.
         """
         tag = self.current()
         if not tag:
-            raise KytyError("KytyPS5 is not installed")
+            raise BuildError("KytyPS5 is not installed")
         build = self.root / tag
         home = Path(home)
         home.mkdir(parents=True, exist_ok=True)
@@ -180,14 +107,17 @@ class Runtime(builds.Builds):
             linked = {str(name) for name in json.loads(record.read_text(encoding="utf-8"))}
         except (OSError, ValueError, TypeError):
             linked = set()
-        names = sorted(entry.name for entry in build.iterdir() if _linkable(entry.name))
+        ours = linked.union(self.programs)
+        names = sorted(name for name in filter(_linkable, os.listdir(build))
+                       if name in ours or (home / name).is_symlink() or not (home / name).exists())
         for name in sorted(linked - set(names)):
             stale = home / name
             if stale.is_symlink() or stale.is_file():
                 stale.unlink()
+        atomic_write_json(record, names, compact=True)
         for name in names:
             source, target = build / name, home / name
-            if os.path.lexists(target) and not target.is_symlink() and (name not in linked or target.is_dir()):
+            if target.is_dir() and not target.is_symlink():
                 continue
             if source.is_file() and not source.is_symlink() and os.access(source, os.X_OK):
                 if not target.is_symlink() and _same_file(source, target):
@@ -195,7 +125,6 @@ class Runtime(builds.Builds):
                 _replace(target, lambda temporary, source=source: _hardlink(source, temporary))
             elif not (target.is_symlink() and os.readlink(target) == str(source)):
                 _replace(target, lambda temporary, source=source: temporary.symlink_to(source))
-        record.write_text(json.dumps(names), encoding="utf-8")
         return home / LAUNCHER
 
 
@@ -250,7 +179,7 @@ def share_game_data(home: Path, games: Path) -> List[str]:
 def listed_game_folders(settings_file: Path) -> List[str]:
     """The game folders a ``Kyty.ini`` lists, as KytyPS5 reads them: ``game_dirs``, or else the older ``game_dir``."""
     for key in ("game_dirs", "game_dir"):
-        value = game_folders([settings_file], keys=(key,))
+        value = game_folders([settings_file], key)
         if value:
             return [folder.strip() for folder in next(csv.reader([value], skipinitialspace=True)) if folder.strip()]
     return []
@@ -261,24 +190,10 @@ def game_folders_value(folders: Sequence[str]) -> str:
     return ", ".join('"' + folder.replace('"', '\\"') + '"' if "," in folder or '"' in folder else folder for folder in folders)
 
 
-def game_folders(settings_files: Sequence[Path], keys: Sequence[str] = ("game_dirs",)) -> Optional[str]:
-    """The game folders that the most recently saved of these ``Kyty.ini`` files lists under ``keys``, as KytyPS5 wrote them.
+def game_folders(settings_files: Sequence[Path], key: str = "game_dirs") -> Optional[str]:
+    """The game folders that the most recently saved of these ``Kyty.ini`` files lists under ``key``, as KytyPS5 wrote them.
 
     ``game_dir`` is the single folder older launchers kept, which KytyPS5 still reads when ``game_dirs`` is empty.
     """
-    found = []
-    for path in settings_files:
-        try:
-            stamp, lines = Path(path).stat().st_mtime, Path(path).read_text(encoding="utf-8").splitlines()
-        except (OSError, UnicodeDecodeError):
-            continue
-        group = ""
-        for line in lines:
-            stripped = line.strip()
-            if stripped.startswith("[") and stripped.endswith("]"):
-                group = stripped[1:-1]
-                continue
-            key, separator, value = stripped.partition("=")
-            if group == "Launcher" and separator and key.strip() in keys and value.strip():
-                found.append((stamp, value.strip()))
-    return max(found)[1] if found else None
+    listed = [(value, path) for path in settings_files for name, value in ini_entries(path, "Launcher", key) if name == key and value]
+    return max(listed, key=lambda entry: entry[1].stat().st_mtime)[0] if listed else None

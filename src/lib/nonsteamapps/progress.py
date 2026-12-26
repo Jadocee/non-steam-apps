@@ -8,6 +8,7 @@ drawn only on a terminal, so the output that goes to a file or a pipe is the sam
 
 from __future__ import annotations
 
+import contextlib
 import os
 from typing import TextIO
 
@@ -101,21 +102,25 @@ class Bar:
             return f"\033[34m{filled}\033[0m\033[2m{empty}\033[0m"
         return filled + empty
 
+    def _put(self, text: str) -> None:
+        """Send ``text`` to the terminal, unless that has gone, as with an SSH connection that ended."""
+        with contextlib.suppress(OSError):
+            self.stream.write(text)
+            self.stream.flush()
+
     def draw(self) -> None:
         """Draw the bar again, if it has changed, unless it is hidden or no step has started."""
         if self.hidden or not self.index:
             return
         line = self.line(columns(self.stream))
         if line != self.shown:
-            self.stream.write(_CLEAR + line)
-            self.stream.flush()
+            self._put(_CLEAR + line)
             self.shown = line
 
     def clear(self) -> None:
         """Take the bar off the terminal, leaving the cursor at the start of its empty line."""
         if self.shown:
-            self.stream.write(_CLEAR)
-            self.stream.flush()
+            self._put(_CLEAR)
             self.shown = ""
 
     def hide(self) -> None:

@@ -13,22 +13,15 @@ sandbox do.
 from __future__ import annotations
 
 import os
-import subprocess
 import xml.etree.ElementTree as ElementTree
 from pathlib import Path
-from typing import List, Optional, Sequence
+from typing import Optional
+
+from .account import sudo
 
 SYSTEM = Path("usr/share/polkit-1/actions")
 LOCAL = Path("etc/polkit-1/actions")
 VARIABLE = "NONSTEAMAPPS_POLKIT_ROOT"
-
-
-class PolkitError(RuntimeError):
-    """A change that failed, with the ``commands`` that make it by hand."""
-
-    def __init__(self, reason: str, commands: Sequence[str]) -> None:
-        super().__init__(reason)
-        self.commands = list(commands)
 
 
 def action_id(policy: Path) -> str:
@@ -57,22 +50,10 @@ class Polkit:
         """Whether the action is installed, by the system's own packages or into the local folder."""
         return (self.system / self.policy.name).is_file() or self.path.is_file()
 
-    def _run(self, command: List[str]) -> None:
-        """Run ``command`` through ``sudo``, which asks for the password on the terminal; raise :class:`PolkitError` with the
-        command to run by hand when it fails."""
-        manual = ["sudo " + " ".join(command)]
-        try:
-            result = subprocess.run([self.sudo, *command], stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
-        except OSError as exc:
-            raise PolkitError(str(exc), manual) from exc
-        if result.returncode != 0:
-            said = result.stderr.strip().splitlines()
-            raise PolkitError(said[-1] if said else f"exit status {result.returncode}", manual)
-
     def install(self) -> None:
         """Copy the policy into the local folder."""
-        self._run(["install", "-D", "-m", "644", str(self.policy), str(self.path)])
+        sudo([["install", "-D", "-m", "644", str(self.policy), str(self.path)]], self.sudo)
 
     def remove(self, path: Optional[Path] = None) -> None:
         """Remove the policy from the local folder, or from ``path``, where it was installed."""
-        self._run(["rm", "-f", str(path or self.path)])
+        sudo([["rm", "-f", str(path or self.path)]], self.sudo)

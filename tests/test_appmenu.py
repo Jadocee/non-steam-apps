@@ -1,15 +1,11 @@
 import os
-import shutil
 import struct
-import subprocess
 import tempfile
 import threading
-import time
 import unittest
 from pathlib import Path
-from unittest import mock
 
-import _paths  # noqa: F401
+import _fakes
 from nonsteamapps import appmenu
 
 MENU_PATH = "/com/canonical/menu/4200001"
@@ -30,14 +26,6 @@ class WireTests(unittest.TestCase):
         self.assertIsNone(appmenu.decode(data[:-1]))
         self.assertIsNone(appmenu.decode(data[:15]))
 
-    def test_big_endian_messages_are_read_too(self):
-        member = b"Ping"
-        field = bytes((appmenu.MEMBER, 1)) + b"s\0" + struct.pack(">I", len(member)) + member + b"\0"
-        data = b"B" + bytes((appmenu.SIGNAL, 0, 1)) + struct.pack(">III", 4, 3, len(field)) + field
-        data += bytes(-len(data) % 8) + struct.pack(">I", 5)
-        message = appmenu.decode(data)
-        self.assertEqual((message.kind, message.serial, message.fields, appmenu.uint32(message)), (appmenu.SIGNAL, 3, {appmenu.MEMBER: "Ping"}, 5))
-
     def test_anything_else_is_refused(self):
         with self.assertRaises(ValueError):
             appmenu.size(b"GET / HTTP/1.1\r\n\r\n")
@@ -56,76 +44,51 @@ class WireTests(unittest.TestCase):
                 self.assertEqual(appmenu.session_bus(environ), expected)
 
     def test_without_a_bus_nothing_is_done(self):
-        self.assertFalse(appmenu.stand_in(lambda: True, environ={"DBUS_SESSION_BUS_ADDRESS": "unix:path=/nonexistent/bus"}))
-        self.assertFalse(appmenu.stand_in(lambda: True, environ={}))
+        for environ in ({"DBUS_SESSION_BUS_ADDRESS": "unix:path=/nonexistent/bus"}, {}):
+            reader, writer = os.pipe()
+            self.assertFalse(appmenu.stand_in(-1, writer, environ))
+            self.assertEqual(os.read(reader, 1), b"")
+            os.close(reader)
 
 
-@unittest.skipUnless(shutil.which("dbus-daemon"), "needs dbus-daemon")
 class BusTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        path = Path(self.tmp.name) / "bus"
-        self.daemon = subprocess.Popen(["dbus-daemon", "--session", "--nofork", "--nopidfile", f"--address=unix:path={path}"],
-                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self.addCleanup(self.stop_daemon)
-        deadline = time.monotonic() + 10
-        while not path.exists() and time.monotonic() < deadline:
-            time.sleep(0.02)
-        self.environ = {"DBUS_SESSION_BUS_ADDRESS": f"unix:path={path}"}
-        self.client = appmenu.Connection(str(path))
+        address = _fakes.bus(self, Path(self.enterContext(tempfile.TemporaryDirectory())))
+        self.environ = {"DBUS_SESSION_BUS_ADDRESS": f"unix:path={address}"}
+        self.client = appmenu.Connection(address)
         self.addCleanup(self.client.close)
-        self.client.bus("Hello")
-
-    def stop_daemon(self):
-        self.daemon.terminate()
-        self.daemon.wait(timeout=10)
 
     def owner(self):
-        return self.client.bus("GetNameOwner", "s", bytes(appmenu.Writer().string(appmenu.REGISTRAR).data))
+        return self.client.bus("GetNameOwner", "s", appmenu.REGISTRAR)
 
-    def registrar(self, member, signature, body):
-        return self.client.call(appmenu.REGISTRAR, "/com/canonical/AppMenu/Registrar", appmenu.REGISTRAR, member, signature, body)
+    def let_go(self):
+        try:
+            return not self.owner()
+        except OSError:
+            return True
+
+    def registrar(self, member, signature, *values):
+        return self.client.call(appmenu.REGISTRAR, "/com/canonical/AppMenu/Registrar", appmenu.REGISTRAR, member, signature, *values)
 
     def test_the_stand_in_owns_the_name_answers_apps_and_lets_go_when_told(self):
-        alive, ready, result = threading.Event(), threading.Event(), []
-        alive.set()
-        thread = threading.Thread(target=lambda: result.append(appmenu.stand_in(alive.is_set, ready.set, self.environ, 0.02)))
+        result = []
+        app = _fakes.Pipe(self)
+        reader, writer = os.pipe()
+        self.addCleanup(os.close, reader)
+        thread = threading.Thread(target=lambda: result.append(appmenu.stand_in(app.reader, writer, self.environ)))
         thread.start()
         self.addCleanup(thread.join, 10)
-        self.addCleanup(alive.clear)
-        self.assertTrue(ready.wait(10))
+        self.addCleanup(app.end)
+        self.assertEqual(os.read(reader, 1), b"1")
         self.assertEqual(self.owner().kind, appmenu.METHOD_RETURN)
-        reply = self.registrar("RegisterWindow", "uo", bytes(appmenu.Writer().uint32(0x4200001).string(MENU_PATH).data))
+        reply = self.registrar("RegisterWindow", "uo", 0x4200001, MENU_PATH)
         self.assertEqual((reply.kind, reply.body), (appmenu.METHOD_RETURN, b""))
-        self.assertEqual(self.registrar("UnregisterWindow", "u", bytes(appmenu.Writer().uint32(0x4200001).data)).kind, appmenu.METHOD_RETURN)
+        self.assertEqual(self.registrar("UnregisterWindow", "u", 0x4200001).kind, appmenu.METHOD_RETURN)
         with self.assertRaises(OSError):
-            self.registrar("GetMenuForWindow", "u", bytes(appmenu.Writer().uint32(0x4200001).data))
-        self.assertFalse(appmenu.stand_in(lambda: True, environ=self.environ))
-        alive.clear()
+            self.registrar("GetMenuForWindow", "u", 0x4200001)
+        self.assertFalse(appmenu.stand_in(-1, os.open(os.devnull, os.O_WRONLY), self.environ))
+        app.end()
         thread.join(10)
         self.assertEqual(result, [True])
         with self.assertRaises(OSError):
             self.owner()
-
-    def test_a_helper_stands_in_while_the_app_runs(self):
-        app = subprocess.Popen(["sleep", "30"])
-        self.addCleanup(app.kill)
-        with mock.patch.dict(os.environ, self.environ):
-            self.assertTrue(appmenu.watch(app.pid))
-        self.assertEqual(self.owner().kind, appmenu.METHOD_RETURN)
-        app.kill()
-        app.wait()
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline:
-            try:
-                self.owner()
-            except OSError:
-                break
-            time.sleep(0.05)
-        else:
-            self.fail("the helper kept the name after the app exited")
-
-
-if __name__ == "__main__":
-    unittest.main()

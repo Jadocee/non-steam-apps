@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import _paths  # noqa: F401
+import _paths
 from nonsteamapps import compat, vdf
 
 FORCED, CLEARED, OTHER = 2147483649, 3000000000, 1245620
@@ -65,14 +65,10 @@ def mapping_keys(path):
 
 class CompatToolTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.path = compat.config_file(self.root)
         self.path.parent.mkdir()
         self.path.write_text(CONFIG)
-
-    def tearDown(self):
-        self.tmp.cleanup()
 
     def test_only_a_named_tool_counts_as_forced(self):
         self.assertEqual(compat.forced(self.root, [FORCED, CLEARED]), {FORCED: "proton_experimental"})
@@ -93,8 +89,13 @@ class CompatToolTests(unittest.TestCase):
         self.assertEqual(self.path.stat().st_mtime_ns, stamp)
 
     def test_removed_shortcuts_lose_their_entries(self):
-        self.assertEqual(compat.clear(self.root, [CLEARED], everything=True), {})
+        self.assertEqual(compat.clear(self.root, gone=[CLEARED]), {})
         self.assertEqual(mapping_keys(self.path), ["0", "2147483649", "1245620"])
+
+    def test_the_backup_is_the_file_from_before_both_changes(self):
+        self.assertEqual(compat.clear(self.root, [FORCED], [CLEARED]), {FORCED: "proton_experimental"})
+        self.assertEqual(mapping_keys(self.path), ["0", "1245620"])
+        self.assertEqual(self.path.with_name("config.vdf.nonsteamapps.bak").read_text(), CONFIG)
 
     def test_a_missing_or_damaged_file_is_left_alone(self):
         self.path.write_text('"InstallConfigStore" {')
@@ -107,7 +108,3 @@ class CompatToolTests(unittest.TestCase):
     def test_keys_match_whatever_their_case(self):
         self.path.write_text(CONFIG.replace('"CompatToolMapping"', '"compattoolmapping"').replace('"Valve"', '"valve"'))
         self.assertEqual(compat.clear(self.root, [FORCED]), {FORCED: "proton_experimental"})
-
-
-if __name__ == "__main__":
-    unittest.main()

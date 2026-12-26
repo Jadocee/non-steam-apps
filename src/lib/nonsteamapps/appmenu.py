@@ -14,17 +14,19 @@ This speaks just enough of the D-Bus wire protocol, with the standard library, t
 from __future__ import annotations
 
 import os
+import re
 import select
 import socket
 import struct
 import urllib.parse
-from typing import Callable, Dict, List, Mapping, NamedTuple, Optional
+from typing import Dict, List, Mapping, NamedTuple, Optional
 
-from .x11 import running
+from .beside import ended
 
 REGISTRAR = "com.canonical.AppMenu.Registrar"
 BUS = "org.freedesktop.DBus"
 BUS_PATH = "/org/freedesktop/DBus"
+PROPERTIES = "org.freedesktop.DBus.Properties"
 METHOD_CALL, METHOD_RETURN, ERROR, SIGNAL = 1, 2, 3, 4
 NO_REPLY_EXPECTED, NO_AUTO_START = 1, 2
 DO_NOT_QUEUE = 4
@@ -45,7 +47,6 @@ class Message(NamedTuple):
     serial: int
     fields: Dict[int, object]
     body: bytes
-    order: str
 
 
 class Writer:
@@ -83,6 +84,13 @@ class Writer:
             return self.uint32(value)
         if kind == "g":
             return self.signature(value)
+        if kind == "as":
+            inner = Writer()
+            for each in value:
+                inner.string(each)
+            self.uint32(len(inner.data))
+            self.data += inner.data
+            return self
         return self.string(value)
 
 
@@ -90,19 +98,15 @@ class Reader:
     """Reads D-Bus values from a message body, aligned from its start; what runs past the body raises one of
     :data:`UNREADABLE`."""
 
-    def __init__(self, data: bytes, order: str = "<") -> None:
-        self.data, self.order, self.offset = data, order, 0
-
-    @classmethod
-    def of(cls, message: "Message") -> "Reader":
-        return cls(message.body, message.order)
+    def __init__(self, data: bytes) -> None:
+        self.data, self.offset = data, 0
 
     def align(self, size: int) -> None:
         self.offset += -self.offset % size
 
     def _unpack(self, kind: str, size: int) -> int:
         self.align(size)
-        (value,) = struct.unpack_from(self.order + kind, self.data, self.offset)
+        (value,) = struct.unpack_from("<" + kind, self.data, self.offset)
         self.offset += size
         return value
 
@@ -149,10 +153,6 @@ class Reader:
         self.offset += length + 1
         return value
 
-    def variant(self, signature: str) -> Optional["Reader"]:
-        """This reader at the value of a variant, as a reply to ``Get`` holds one, when it has ``signature``."""
-        return self if self.signature() == signature else None
-
 
 def encode(kind: int, serial: int, fields: Mapping[int, object], body: bytes = b"", flags: int = 0) -> bytes:
     """A message whose ``body`` was marshalled from an 8-byte boundary, as a :class:`Writer` does."""
@@ -172,8 +172,7 @@ def decode(data: bytes) -> Optional[Message]:
     total = size(data)
     if total is None or len(data) < total:
         return None
-    order = "<" if data[0] == ord("l") else ">"
-    _, serial, fields_length = struct.unpack_from(order + "III", data, 4)
+    _, serial, fields_length = struct.unpack_from("<III", data, 4)
     end = 16 + fields_length
     fields: Dict[int, object] = {}
     offset = 16
@@ -184,12 +183,12 @@ def decode(data: bytes) -> Optional[Message]:
         offset += length + 3
         if kind in ("s", "o"):
             offset += -offset % 4
-            (length,) = struct.unpack_from(order + "I", data, offset)
+            (length,) = struct.unpack_from("<I", data, offset)
             value: object = data[offset + 4:offset + 4 + length].decode("utf-8", "replace")
             offset += length + 5
         elif kind == "u":
             offset += -offset % 4
-            (value,) = struct.unpack_from(order + "I", data, offset)
+            (value,) = struct.unpack_from("<I", data, offset)
             offset += 4
         elif kind == "g":
             length = data[offset]
@@ -198,17 +197,16 @@ def decode(data: bytes) -> Optional[Message]:
         else:
             break
         fields[code] = value
-    return Message(data[1], data[2], serial, fields, bytes(data[end + (-end % 8):total]), order)
+    return Message(data[1], data[2], serial, fields, bytes(data[end + (-end % 8):total]))
 
 
 def size(data: bytes) -> Optional[int]:
     """The length of the message at the start of ``data``, once its fixed header has arrived."""
     if len(data) < 16:
         return None
-    if data[0] not in (ord("l"), ord("B")):
-        raise ValueError("not a D-Bus message")
-    order = "<" if data[0] == ord("l") else ">"
-    body_length, _, fields_length = struct.unpack_from(order + "III", data, 4)
+    if data[0] != ord("l"):
+        raise ValueError("not a little-endian D-Bus message")
+    body_length, _, fields_length = struct.unpack_from("<III", data, 4)
     end = 16 + fields_length
     total = end + (-end % 8) + body_length
     if total > MAX_MESSAGE:
@@ -218,7 +216,7 @@ def size(data: bytes) -> Optional[int]:
 
 def uint32(message: Message) -> int:
     """The first value of a reply whose body starts with a ``u``."""
-    return struct.unpack_from(message.order + "I", message.body)[0]
+    return struct.unpack_from("<I", message.body)[0]
 
 
 def _socket(address: str) -> Optional[str]:
@@ -267,6 +265,7 @@ class Connection:
         try:
             self.socket.connect(address)
             self._authenticate()
+            self.bus("Hello")
         except BaseException:
             self.socket.close()
             raise
@@ -307,6 +306,10 @@ class Connection:
         self.socket.sendall(encode(kind, self.serial, fields, body, flags))
         return self.serial
 
+    def wait(self, app: int, timeout: Optional[float] = None) -> bool:
+        """Wait until a message has come, the pidfd ``app`` says the app has ended, or ``timeout``; return whether one has."""
+        return bool(self.pending) or self.socket in select.select([self.socket, app], [], [], timeout)[0]
+
     def messages(self) -> List[Message]:
         """The messages that arrived while :meth:`call` waited for a reply, else the whole ones one read of the bus brings."""
         if self.pending:
@@ -323,7 +326,7 @@ class Connection:
         else:
             chunk = self.socket.recv(65536)
         if not chunk:
-            raise EOFError("the bus closed the connection")
+            raise ConnectionResetError("the bus closed the connection")
         self.buffer += chunk
         found = []
         while True:
@@ -333,16 +336,20 @@ class Connection:
             self.buffer = self.buffer[size(self.buffer):]
             found.append(message)
 
-    def call(self, destination: str, path: str, interface: str, member: str, signature: str = "", body: bytes = b"",
+    def call(self, destination: str, path: str, interface: str, member: str, signature: str = "", *values: object,
              flags: int = 0) -> Message:
-        """Call a method and wait for its reply, keeping what else arrives meanwhile for :meth:`messages`.
+        """Call a method with ``values`` of ``signature`` and wait for its reply, keeping what else arrives meanwhile for
+        :meth:`messages`.
 
         An error reply raises :class:`OSError`.
         """
         fields = {PATH: path, INTERFACE: interface, MEMBER: member, DESTINATION: destination}
         if signature:
             fields[SIGNATURE] = signature
-        serial = self.send(METHOD_CALL, fields, body, flags)
+        body = Writer()
+        for kind, value in zip(re.findall("as|.", signature), values, strict=True):
+            body.value(kind, value)
+        serial = self.send(METHOD_CALL, fields, bytes(body.data), flags)
         while True:
             reply = None
             for message in self._read():
@@ -356,8 +363,14 @@ class Connection:
                 raise OSError(f"{member} failed: {reply.fields.get(ERROR_NAME)}")
             return reply
 
-    def bus(self, member: str, signature: str = "", body: bytes = b"") -> Message:
-        return self.call(BUS, BUS_PATH, BUS, member, signature, body)
+    def bus(self, member: str, signature: str = "", *values: object) -> Message:
+        return self.call(BUS, BUS_PATH, BUS, member, signature, *values)
+
+    def read_property(self, destination: str, path: str, interface: str, name: str, signature: str) -> Optional[Reader]:
+        """A reader at the value of a property, or ``None`` where it is not of ``signature``; a program that does not run is
+        not started for it."""
+        reader = Reader(self.call(destination, path, PROPERTIES, "Get", "ss", interface, name, flags=NO_AUTO_START).body)
+        return reader if reader.signature() == signature else None
 
 
 def answer(connection: Connection, message: Message) -> None:
@@ -372,48 +385,27 @@ def answer(connection: Connection, message: Message) -> None:
     connection.send(ERROR, fields, bytes(Writer().string("NonSteamApps only stands in for the global menu").data))
 
 
-def stand_in(alive: Callable[[], bool], ready: Callable[[], None] = lambda: None, environ: Mapping[str, str] = os.environ,
-             interval: float = 0.25) -> bool:
-    """Own the registrar's name while ``alive()``; return ``False`` at once when there is no bus or another program owns it."""
+def stand_in(app: int, ready: int, environ: Mapping[str, str] = os.environ) -> bool:
+    """Own the registrar's name until the pidfd ``app`` says the app has ended, and write to the pipe ``ready`` once it does;
+    return ``False`` at once, with the pipe closed, when there is no bus or another program owns it."""
     address = session_bus(environ)
-    if not address:
-        return False
-    try:
-        connection = Connection(address)
-    except (OSError, ValueError):
-        return False
-    try:
-        connection.bus("Hello")
-        if uint32(connection.bus("RequestName", "su", bytes(Writer().string(REGISTRAR).uint32(DO_NOT_QUEUE).data))) != PRIMARY_OWNER:
+    with os.fdopen(ready, "wb", 0) as told:
+        if not address:
             return False
-        ready()
-        while alive():
-            if connection.pending or select.select([connection.socket], [], [], interval)[0]:
-                for message in connection.messages():
-                    answer(connection, message)
-        return True
-    except (OSError, EOFError, ValueError, struct.error):
-        return False
-    finally:
-        connection.close()
-
-
-def watch(pid: int, timeout: float = 2.0) -> bool:
-    """Start a helper process that stands in for the global menu while ``pid`` runs; return whether it does.
-
-    The launcher calls it with its own ID just before it becomes the app. It waits until the helper owns
-    the name, because Electron looks for the global menu only when the app sets its menu, as it starts.
-    """
-    reader, writer = os.pipe()
-    if os.fork():
-        os.close(writer)
         try:
-            ready = select.select([reader], [], [], timeout)[0] and os.read(reader, 1) == b"1"
+            connection = Connection(address)
+        except (OSError, *UNREADABLE):
+            return False
+        try:
+            if uint32(connection.bus("RequestName", "su", REGISTRAR, DO_NOT_QUEUE)) != PRIMARY_OWNER:
+                return False
+            told.write(b"1")
+            while not ended(app):
+                if connection.wait(app):
+                    for message in connection.messages():
+                        answer(connection, message)
+            return True
+        except (OSError, *UNREADABLE):
+            return False
         finally:
-            os.close(reader)
-        return bool(ready)
-    os.close(reader)
-    try:
-        stand_in(lambda: running(pid), lambda: os.write(writer, b"1"))
-    finally:
-        os._exit(0)
+            connection.close()

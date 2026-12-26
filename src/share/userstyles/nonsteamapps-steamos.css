@@ -9,7 +9,9 @@
  * on a live stream included, so that blue ends at the playhead. A chapter already played is one before the
  * chapter that holds a part, the playhead's, whatever YouTube names it. YouTube fills such a chapter itself,
  * red while seeking, so it is painted blue rather than tinted, which keeps the colours of the segments
- * VacuumTube's SponsorBlock draws over it.
+ * VacuumTube's SponsorBlock draws over it. YouTube has an older and a newer element for both tiles and buttons,
+ * and uses all four, so each is named. The ring's rules also name an id that nothing has, which makes them
+ * outrank YouTube's own colour for the ring, marked !important too.
  *
  * It changes colours only, and finds YouTube's parts by element names, the zylon-focus class YouTube gives
  * what is highlighted, named idomkey attributes, the order of a bar's parts and the page types on <body>,
@@ -33,24 +35,25 @@ body:not(.WEB_PAGE_TYPE_WATCH):not(.WEB_PAGE_TYPE_SHORTS) {
     background-image: linear-gradient(var(--nonsteamapps-background-top), var(--nonsteamapps-background)) !important;
 }
 
-ytlr-tile-renderer.zylon-focus ytlr-tile-header-renderer::after {
+:is(#nonsteamapps, ytlr-tile-renderer.zylon-focus) ytlr-tile-header-renderer::after,
+:is(#nonsteamapps, yt-lockup-view-model.zylon-focus) :is(thumbnail, yt-composite-image-view-model)::after {
     border-color: var(--nonsteamapps-focus) !important;
 }
 
-ytlr-button.zylon-focus,
+:is(ytlr-button, yt-button-container).zylon-focus,
 ytlr-guide-entry-renderer.zylon-focus > div > div {
     background-color: var(--nonsteamapps-selected) !important;
 }
 
-ytlr-button.zylon-focus,
-ytlr-button.zylon-focus *,
+:is(ytlr-button, yt-button-container).zylon-focus,
+:is(ytlr-button, yt-button-container).zylon-focus *,
 ytlr-guide-entry-renderer.zylon-focus,
 ytlr-guide-entry-renderer.zylon-focus * {
     color: var(--nonsteamapps-text) !important;
 }
 
-ytlr-button.zylon-focus svg,
-ytlr-button.zylon-focus svg *,
+:is(ytlr-button, yt-button-container).zylon-focus svg,
+:is(ytlr-button, yt-button-container).zylon-focus svg *,
 ytlr-guide-entry-renderer.zylon-focus svg,
 ytlr-guide-entry-renderer.zylon-focus svg * {
     fill: var(--nonsteamapps-text) !important;

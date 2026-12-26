@@ -3,7 +3,7 @@
 FROM ubuntu:26.04
 ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates dbus gpg gpg-agent gpgv procps python3 python3-pyflakes shellcheck libx11-6 xvfb xz-utils \
+    && apt-get install -y --no-install-recommends ca-certificates curl dbus gpg gpg-agent gpgv procps python3 python3-pyflakes shellcheck libx11-6 xvfb xz-utils \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --uid 1001 runner
 USER runner

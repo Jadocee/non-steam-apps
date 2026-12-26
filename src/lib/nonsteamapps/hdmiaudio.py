@@ -17,13 +17,12 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Dict, FrozenSet, Iterable, List, Optional, Sequence, Tuple
+from typing import Dict, FrozenSet, Iterable, List, Optional, Sequence, Tuple
 
-from .fsutil import atomic_write_json
+from .fsutil import atomic_write_json, read_json
 
 ASOUND = Path("/proc/asound")
 RECORD = "sound-formats.json"
@@ -36,7 +35,6 @@ HIGH_RATE = frozenset({"dts-hd", "truehd"})
 SPDIF = frozenset({"ac3", "dts"})
 STEREO, SURROUND, SURROUND71 = "2.0", "5.1,2.0", "7.1,5.1,2.0"
 BASIC, SPDIF_DEVICE, HDMI_DEVICE = "basic", "spdif", "hdmi"
-Run = Callable[[Sequence[str]], Optional[str]]
 
 
 @dataclass(frozen=True)
@@ -120,8 +118,6 @@ class Sink:
 
 def _pactl(args: Sequence[str]) -> Optional[str]:
     """What ``pactl`` prints, or ``None`` when it is missing or fails."""
-    if not shutil.which("pactl"):
-        return None
     try:
         result = subprocess.run(["pactl", *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10, check=False)
     except (OSError, subprocess.TimeoutExpired):
@@ -149,10 +145,9 @@ def _sink(entry: object) -> Optional[Sink]:
                 "hdmi" in entry["name"].lower() or "hdmi" in profile.lower())
 
 
-def sinks(run: Optional[Run] = None) -> List[Sink]:
+def sinks() -> List[Sink]:
     """Every sink ``pactl`` lists, from its JSON."""
-    run = run or _pactl
-    listing = run(["--format=json", "list", "sinks"])
+    listing = _pactl(["--format=json", "list", "sinks"])
     try:
         data = json.loads(listing) if listing else []
     except ValueError:
@@ -160,11 +155,10 @@ def sinks(run: Optional[Run] = None) -> List[Sink]:
     return [sink for sink in map(_sink, data if isinstance(data, list) else []) if sink]
 
 
-def default_sink(run: Optional[Run] = None) -> Optional[Sink]:
+def default_sink() -> Optional[Sink]:
     """The sink sound plays on unless an app chooses another, or ``None`` where PipeWire cannot be asked."""
-    run = run or _pactl
-    name = (run(["get-default-sink"]) or "").strip()
-    return next((sink for sink in sinks(run) if sink.name == name), None) if name else None
+    name = (_pactl(["get-default-sink"]) or "").strip()
+    return next((sink for sink in sinks() if sink.name == name), None) if name else None
 
 
 @dataclass(frozen=True)
@@ -214,21 +208,14 @@ def plan(capabilities: Optional[Capabilities], sink: Optional[Sink]) -> Plan:
 
 
 def _record(path: Path) -> Dict[str, List[str]]:
-    try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-    if not isinstance(data, dict):
-        return {}
-    return {name: [str(item) for item in formats] for name, formats in data.items() if isinstance(formats, list)}
+    return {name: [str(item) for item in formats] for name, formats in read_json(path).items() if isinstance(formats, list)}
 
 
-def allow(sink: Sink, formats: Iterable[str], record: Path, run: Optional[Run] = None) -> FrozenSet[str]:
+def allow(sink: Sink, formats: Iterable[str], record: Path) -> FrozenSet[str]:
     """Allow ``formats`` on ``sink`` besides those it allows; return the formats it allows afterwards.
 
     The formats the sink allowed before NonSteamApps first changed it are kept in ``record`` for :func:`restore`.
     """
-    run = run or _pactl
     wanted = set(formats)
     if wanted <= sink.formats:
         return sink.formats
@@ -237,8 +224,8 @@ def allow(sink: Sink, formats: Iterable[str], record: Path, run: Optional[Run] =
         kept[sink.name] = sorted(sink.formats)
         atomic_write_json(record, kept)
     allowed = ["pcm", *sorted((sink.formats | wanted) - {"pcm"})]
-    run(["set-sink-formats", str(sink.index), "; ".join(allowed)])
-    after = next((found for found in sinks(run) if found.name == sink.name), None)
+    _pactl(["set-sink-formats", str(sink.index), "; ".join(allowed)])
+    after = next((found for found in sinks() if found.name == sink.name), None)
     return after.formats if after else sink.formats
 
 
@@ -250,38 +237,35 @@ def settle(plan_: Plan, allowed: FrozenSet[str]) -> Plan:
     return Plan(plan_.device, plan_.channels, passthrough)
 
 
-def restore(record: Path, run: Optional[Run] = None) -> List[str]:
+def restore(record: Path) -> List[str]:
     """Put back the formats each sink allowed before NonSteamApps changed them; return the sinks put back."""
-    run = run or _pactl
     kept = _record(record)
     if not kept:
         Path(record).unlink(missing_ok=True)
         return []
     restored = []
-    for sink in sinks(run):
+    for sink in sinks():
         if sink.name in kept:
-            if run(["set-sink-formats", str(sink.index), "; ".join(kept[sink.name] or ["pcm"])]) is not None:
+            if _pactl(["set-sink-formats", str(sink.index), "; ".join(kept[sink.name] or ["pcm"])]) is not None:
                 restored.append(sink.name)
     Path(record).unlink(missing_ok=True)
     return restored
 
 
-def choose(record: Path, root: Optional[Path] = None, run: Optional[Run] = None) -> Tuple[Plan, str]:
+def choose(record: Path) -> Tuple[Plan, str]:
     """What a player should send to the default sink now, with the sink set to allow it, and a line for the log."""
-    run = run or _pactl
-    root = root or ASOUND
-    sink = default_sink(run)
+    sink = default_sink()
     if sink is None:
         return STEREO_PLAN, "sound: PipeWire's default output could not be read, so stereo"
     if not sink.hdmi:
         return STEREO_PLAN, f"sound: {sink.name} is not HDMI, so stereo"
     if sink.card is None:
         return STEREO_PLAN, f"sound: the sound card behind {sink.name} is not known, so stereo"
-    capabilities = card_capabilities(sink.card, root)
+    capabilities = card_capabilities(sink.card, ASOUND)
     if capabilities is None:
         return STEREO_PLAN, f"sound: no device reports its formats on {sink.name}, so stereo"
     wanted = plan(capabilities, sink)
-    allowed = allow(sink, wanted.formats, record, run) if wanted.formats else sink.formats
+    allowed = allow(sink, wanted.formats, record) if wanted.formats else sink.formats
     chosen = settle(wanted, allowed)
     refused = sorted(set(wanted.formats) - allowed)
     note = f"; {sink.name} did not allow {', '.join(refused)}" if refused else ""

@@ -10,13 +10,14 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
-from . import device, jellyfin, nx2
+from . import device, jellyfin
 from .display import TV_HEIGHT
-from .fsutil import atomic_write_bytes, atomic_write_json
+from .fsutil import atomic_write_bytes, atomic_write_json, read_json
 from .layouts import BITWARDEN, BOTTLES, BROWSER, DISCORD, ELEMENT, EMULATOR, FILES, JELLYFIN, LOCALSEND, MINECRAFT, REMOTE_PLAY, SIGNAL, TOOLS, VLC, YOUTUBE
 from .steam import STEAM_ID64_BASE
 
 RunApp = Callable[[Sequence[str]], int]
+PROTECTING = "https://github.com/Jadocee/non-steam-apps/blob/main/docs/data-and-privacy.md#protecting-your-data"
 _STEAM_PROFILE = re.compile(r"steam-\d+\Z")
 VACUUMTUBE_SKIPPED = ("sponsor", "selfpromo", "interaction", "intro", "outro", "preview", "hook")
 VACUUMTUBE_SKIPS = tuple((f"sponsorblock_skip_{category}", True) for category in VACUUMTUBE_SKIPPED)
@@ -182,19 +183,7 @@ def place_userstyles(source: Path, folder: Path, names: Sequence[str]) -> List[s
     A sheet is written only when it is missing or differs, so that VacuumTube, which watches the folder,
     reloads only what changed. Which sheets VacuumTube applies is its own setting, which is left alone.
     """
-    written = []
-    for name in names:
-        content = (Path(source) / name).read_bytes()
-        target = Path(folder) / USERSTYLES / name
-        try:
-            current = target.read_bytes()
-        except OSError:
-            current = None
-        if current != content:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write_bytes(target, content)
-            written.append(name)
-    return written
+    return [name for name in names if atomic_write_bytes(Path(folder) / USERSTYLES / name, (Path(source) / name).read_bytes())]
 
 
 EDEN_GAME_LIST = "Paths\\gamedirs\\"
@@ -316,10 +305,7 @@ def share_firmware(source: Path, target: Path) -> int:
     given = _ncas(source)
     present = _ncas(target)
     record = target.parent / FIRMWARE_RECORD
-    try:
-        previous = json.loads(record.read_text(encoding="utf-8"))["files"]
-    except (OSError, ValueError, TypeError, KeyError):
-        previous = None
+    previous = read_json(record).get("files")
     if not given or target.is_symlink() or present == given or (present and present != previous):
         return 0
     staging, retired = target.parent / f".{target.name}.nonsteamapps", target.parent / f".{target.name}.nonsteamapps-old"
@@ -357,14 +343,31 @@ def apply_changes(folder: Path, changes: Sequence[Tuple[str, Settings]]) -> List
     if not changes:
         return []
     record = Path(folder) / CHANGES_FILE
-    try:
-        done = list(json.loads(record.read_text(encoding="utf-8"))["changes"])
-    except (OSError, ValueError, TypeError, KeyError):
-        done = []
+    noted = read_json(record)
+    done = noted.get("changes")
+    done = done if isinstance(done, list) else []
     applied = [name for name, settings in changes if name not in done and settings.apply(folder) is not None]
     if applied:
-        atomic_write_json(record, {"changes": done + applied})
+        atomic_write_json(record, {**noted, "changes": done + applied})
     return applied
+
+
+def switch(folder: Path, switches: JsonSettings, on: bool) -> bool:
+    """Turn ``switches``, whose values are true, on in ``folder``, or off again where this turned them on before; return whether they changed.
+
+    That it did is kept in the folder's ``nonsteamapps.json``, so one the user turned on stays on.
+    """
+    record = Path(folder) / CHANGES_FILE
+    noted = read_json(record)
+    if on:
+        changed = bool(switches.apply(folder))
+        if changed:
+            atomic_write_json(record, {**noted, "switched_on": True})
+        return changed
+    if not noted.pop("switched_on", False):
+        return False
+    atomic_write_json(record, noted)
+    return bool(replace(switches, values=tuple((key, False) for key, _ in switches.values)).apply(folder))
 
 
 def ini_entries(path: Path, group: str, prefix: str) -> List[Tuple[str, str]]:
@@ -379,7 +382,7 @@ def ini_entries(path: Path, group: str, prefix: str) -> List[Tuple[str, str]]:
         if stripped.startswith("[") and stripped.endswith("]"):
             current = stripped[1:-1]
             continue
-        key, separator, value = stripped.partition("=")
+        key, separator, value = (part.strip() for part in stripped.partition("="))
         if current == group and separator and key.startswith(prefix):
             found.append((key, value))
     return found
@@ -512,9 +515,10 @@ LICHII_GRAPHICS = (
     *_eden_default("Renderer", "astc_recompression", "2"),
 )
 def lichii_seen(build: int) -> IniSettings:
-    """Lichii's record of the newest build whose "What's new" it has shown, set to ``build``, so that a start of that
-    build opens without it, as a new data folder's first start does."""
-    return IniSettings("user/config/qt-config.ini", _eden_setting("UI", "last_seen_release", str(build)))
+    """Lichii's records of what it has asked and shown, so that a start opens on the games: its question about sending
+    crash reports by itself, which stays off, and the "What's new" of ``build``, unless that is 0, a build from a file."""
+    shown = _eden_setting("UI", "last_seen_release", str(build)) if build else ()
+    return IniSettings("user/config/qt-config.ini", (*_eden_setting("UI", "automatic_reports_asked", "true"), *shown))
 
 
 PRISM_SETTINGS = IniSettings(
@@ -722,9 +726,6 @@ class PortableProfile(FolderProfile):
 class JellyfinProfile:
     """Jellyfin Desktop's named profiles, which must exist before ``--profile`` can select one."""
 
-    data: str = "data/jellyfin-desktop"
-    cache: str = "cache/jellyfin-desktop"
-
     @staticmethod
     def name(account: int) -> str:
         return f"steam-{account}"
@@ -763,14 +764,11 @@ class JellyfinProfile:
     def profiles(self, app_home: Path) -> Dict[str, Path]:
         """Map profile names to their folders, as Jellyfin Desktop records them."""
         found: Dict[str, Path] = {}
-        directory = Path(app_home) / self.data / "profiles"
+        directory = Path(app_home) / "data/jellyfin-desktop/profiles"
         if not directory.is_dir():
             return found
         for folder in sorted(directory.iterdir()):
-            try:
-                name = json.loads((folder / "profile.json").read_text(encoding="utf-8")).get("name")
-            except (OSError, ValueError, AttributeError):
-                continue
+            name = read_json(folder / "profile.json").get("name")
             if isinstance(name, str):
                 found.setdefault(name, folder)
         return found
@@ -787,7 +785,7 @@ class JellyfinProfile:
         for name, folder in self.profiles(app_home).items():
             if _STEAM_PROFILE.match(name):
                 folders.append(folder)
-                cache = Path(app_home) / self.cache / "profiles" / folder.name
+                cache = Path(app_home) / "cache/jellyfin-desktop/profiles" / folder.name
                 if cache.is_dir():
                     folders.append(cache)
         return folders
@@ -806,7 +804,6 @@ class SettingsProfile:
     file: str
     shared: str
     settings: IniSettings
-    argument: str = "--profile=steam-{account}"
 
     def path(self, app_home: Path, account: int) -> Path:
         return Path(app_home) / self.file.format(account=account)
@@ -820,7 +817,7 @@ class SettingsProfile:
             self._settings(path).apply(path.parent)
 
     def arguments(self, app_home: Path, account: int) -> List[str]:
-        return [self.argument.format(account=account)]
+        return [f"--profile=steam-{account}"]
 
     def data_folder(self, app_home: Path, account: Optional[int]) -> Optional[Path]:
         return None
@@ -955,7 +952,7 @@ class TvScale:
     A ``whole`` scale is rounded down, and dropped below 2, for toolkits that only scale by whole numbers; a
     ``text`` variable then scales the text by what is left over, as ``GDK_DPI_SCALE`` does for GTK. ``layout``
     is the screen height the app's layout is made for, which the automatic scale fits a TV to. ``requires``
-    are settings the app needs while it is scaled, set before each scaled start. A ``handheld`` app, one laid out
+    are switches the app needs on while it is scaled (see :func:`switch`). A ``handheld`` app, one laid out
     for a desktop's screen, also takes :data:`display.HANDHELD_SCALE` on a Steam Deck's own screen in Game Mode;
     an app with a TV's layout, made to be read from across a room, already suits it.
     """
@@ -1024,20 +1021,18 @@ class DesktopEntry:
 class Library:
     """The artwork for Steam's library that a Flathub app's project keeps in its repository on GitHub, ``repo``.
 
-    ``files`` pair a slot of :data:`artwork.SLOTS` with a file's path there, read at the tag ``tag`` names for the
-    version of the app installed, so that the artwork is the one released with it.
+    ``files`` pair a slot of :data:`artwork.SLOTS` with a file's path there, read at the tag of the version of the
+    app installed, so that the artwork is the one released with it.
     """
 
     repo: str
     files: Tuple[Tuple[str, str], ...]
-    tag: str = "v{version}"
 
     def urls(self, version: str) -> Dict[str, str]:
         """Where each file is for ``version``, by slot; nothing without a version."""
         if not version:
             return {}
-        tag = self.tag.format(version=version)
-        return {slot: f"https://raw.githubusercontent.com/{self.repo}/{tag}/{file}" for slot, file in self.files}
+        return {slot: f"https://raw.githubusercontent.com/{self.repo}/v{version}/{file}" for slot, file in self.files}
 
 
 @dataclass(frozen=True)
@@ -1055,11 +1050,11 @@ class App:
     the user chooses to keep the sandbox. ``notice`` is shown after installing. ``ports`` are opened in
     the firewall, when one is running, so other devices can reach the app.
 
-    For a Flathub app, ``env`` is set for every start from Steam and ``game_mode_env`` for starts in Game
-    Mode. ``command`` is the program in the Flatpak to run in place of its own, as Winetricks is in Flathub's
+    For a Flathub app, ``env`` is set for every start from Steam, ``game_mode_env`` for starts in Game
+    Mode, and ``frame_env`` for starts on a Steam Frame (see :data:`FRAME_OPENGL` and :data:`FRAME_VULKAN`). ``command`` is the program in the Flatpak to run in place of its own, as Winetricks is in Flathub's
     Wine; ``branch`` is the branch to install where Flathub publishes several; and ``icon`` names the app's own
     icon inside the Flatpak, where it is not the one Flatpak exports. An ``x11`` app is given X11 for every
-    start from Steam, even where Flatpak would give it only Wayland (see :func:`flatpak.x11_options`); its
+    start from Steam, even where Flatpak would give it only Wayland; its
     ``env`` chooses X11 for its toolkit. ``settings`` are
     NonSteamApps' TV set-up in the app's own folder, for an app without data per account: written when
     missing and put back by every install. ``libraries`` gives the app's sandbox
@@ -1072,13 +1067,14 @@ class App:
     A ``portal_links`` app opens links through the desktop portal, as Qt does in a Flatpak, which in Game Mode
     gives them to Steam's browser; it then runs without the session bus while NonSteamApps opens its links, so
     that it uses ``xdg-open`` instead, and Qt WebEngine, which in a Flatpak needs that bus for Chromium's sandbox,
-    without Chromium's sandbox (see :func:`links.without_portal`). ``helium_extension`` is the Chrome Web Store ID of the app's extension for
+    without Chromium's sandbox (see :func:`links.without_portal`). A ``waits_for_network`` app loads its page only once, as VacuumTube does,
+    so the launcher waits a little for the network of a device just woken (see :mod:`route`). ``helium_extension`` is the Chrome Web Store ID of the app's extension for
     browsers, which the Helium app installs while this app is installed (see :func:`browser.offer_extensions`), and
     ``native_host`` how that extension reaches the app (see :func:`browser.offer_native_hosts`).
     A ``qt_window`` app's first window is given the screen's size in Game Mode with ``-qwindowgeometry``:
-    gamescope sizes only full-screen windows to the screen and ignores requests to maximise. In Game Mode,
-    the windows of ``fullscreen_class`` (their ``WM_CLASS``) are asked to be full screen instead (see
-    :mod:`x11`), and a ``hide_menu_bar`` app runs with NonSteamApps standing in for the desktop's global
+    before 3.17.1, in SteamOS 3.10, gamescope sizes only full-screen windows to the screen. In
+    Game Mode, the windows of ``fullscreen_class`` (their ``WM_CLASS``) are asked to be full screen instead (see
+    :attr:`window_names` and :mod:`x11`), and a ``hide_menu_bar`` app runs with NonSteamApps standing in for the desktop's global
     menu, which its sandbox may then talk to, so that Electron draws no menu bar in its window (see
     :mod:`appmenu`). ``userstyles`` are style
     sheets from NonSteamApps' ``share/userstyles``, copied at every start into the ``userstyles`` folder of
@@ -1101,9 +1097,13 @@ class App:
     emulator's or a game's progress, a Wine install part way through or a copy of files; any other is closed
     first, unless ``CLOSE_BEFORE_SLEEP`` says otherwise (see :mod:`sleepwatch`). An app that ``plays_media``, video or
     music, is paused when the TV switches away from the device or turns off, unless ``PAUSE_WHEN_TV_SWITCHES`` says
-    otherwise (see :mod:`cecwatch`). ``needs`` says what an app needs beyond what a Steam Deck has; there, the installer does
-    not offer it, and installing it by name says why (see :mod:`device`). A Flathub app's ``library`` is the artwork for
-    Steam's library its project publishes, which its Steam artwork then shows (see :mod:`artwork`).
+    otherwise (see :mod:`cecwatch`). An app that ``runs_games``, or streams them, keeps the resolution Steam gives games,
+    unless ``NATIVE_RESOLUTION`` says otherwise; any other gets the TV's own (see :mod:`resolution`). ``needs`` says what
+    an app needs beyond what a Steam Deck has; there, the installer does not offer it, and installing it by name says why
+    (see :mod:`device`). ``processors`` are the kinds of processor the app is built for: a device with another, as the
+    Steam Frame has for an app that comes only for x86-64, is not offered it (see :meth:`runs_on`). A Flathub app's
+    ``library`` is the artwork for Steam's library its project publishes, which its Steam artwork then shows (see
+    :mod:`artwork`).
     """
 
     id: str
@@ -1117,19 +1117,21 @@ class App:
     args: Tuple[str, ...] = ()
     profile: Optional[Profile] = None
     controller: str = ""
-    logo_position: str = "BottomLeft:42:58"
+    logo_size: Tuple[float, float] = (44.0, 56.0)
     tv_scale: Optional[TvScale] = None
     sandbox_off_when: Tuple[str, ...] = ()
     notice: str = ""
     ports: Tuple[str, ...] = ()
     env: Tuple[Tuple[str, str], ...] = ()
     game_mode_env: Tuple[Tuple[str, str], ...] = ()
+    frame_env: Tuple[Tuple[str, str], ...] = ()
     x11: bool = False
     settings: Tuple[Settings, ...] = ()
     libraries: bool = False
     callbacks: Tuple[str, ...] = ()
     sign_in_ends: str = ""
     portal_links: bool = False
+    waits_for_network: bool = False
     helium_extension: str = ""
     native_host: Optional[NativeHost] = None
     qt_window: bool = False
@@ -1151,7 +1153,9 @@ class App:
     playback: Tuple[Tuple[str, str, bool], ...] = ()
     stays_open_in_sleep: bool = False
     plays_media: bool = False
+    runs_games: bool = False
     needs: str = ""
+    processors: Tuple[str, ...] = (device.X86_64, device.ARM64)
     library: Optional[Library] = None
 
     @property
@@ -1160,9 +1164,25 @@ class App:
         return self.browser.profile if self.browser and self.browser.profile else self.id
 
     @property
+    def engine(self) -> str:
+        """The name of what NonSteamApps installs itself to run the app (see :mod:`builds` and :mod:`nx2`): Helium, or the app itself."""
+        return "helium" if self.browser else self.id if self.release or self.appimage or self.from_source else ""
+
+    @property
     def ref(self) -> str:
         """What ``flatpak install`` and ``flatpak uninstall`` are given: the app's ID, on its ``branch`` where it has one."""
         return f"{self.flatpak}//{self.branch}" if self.branch else self.flatpak
+
+    @property
+    def window_names(self) -> Tuple[str, ...]:
+        """What an app with a ``fullscreen_class`` may call its windows: that, or its Flatpak's ID, as Electron does from
+        version 42 on where the package names the app's menu entry after it, which Flathub's Element, Signal and Discord do."""
+        return tuple(name for name in (self.fullscreen_class, self.flatpak) if name) if self.fullscreen_class else ()
+
+    def runs_on(self, here: device.Device) -> bool:
+        """Whether the app is built for the processor ``here`` has. Eden-NX2 counts as built for x86-64 alone until it has
+        been built and tried on another."""
+        return here.processor in self.processors
 
     def home(self, user_home: Path) -> Path:
         """The app's own folder, which Flatpak keeps in ``~/.var/app``."""
@@ -1259,6 +1279,21 @@ CHIAKI_LIBRARY = Library("chiaki-ng/chiaki-ng", (
     ("logo", "gui/res/steam_logo.png"),
 ))
 
+FRAME_OPENGL = (("MESA_LOADER_DRIVER_OVERRIDE", "zink"),)
+"""On a Steam Frame, OpenGL in a Flatpak goes through Vulkan, as it does everywhere else on the headset: with the runtime's
+own driver for its graphics chip, Chromium draws stray triangles and leaves parts out (SteamOS #3074). Mesa chooses so by
+itself for the programs it knows by name, as Element's."""
+
+FRAME_VULKAN = (("VK_LOADER_DRIVERS_DISABLE", "lvp_icd*"),)
+"""On a Steam Frame, the Flatpak runtime's software renderer is out of the way of an emulator that takes the first Vulkan
+device it finds, sorted by name."""
+
+def _site(app_id: str, name: str, summary: str, url: str, plays_media: bool = False, **browser) -> App:
+    """An app that is one site, full screen in Helium."""
+    return App(id=app_id, name=name, client="Helium", summary=f"{summary}, full screen in Helium", plays_media=plays_media,
+               browser=Browser(url=url, kiosk=True, **browser), controller=BROWSER.title)
+
+
 APPS: Tuple[App, ...] = (
     App(
         id="youtube",
@@ -1275,6 +1310,7 @@ APPS: Tuple[App, ...] = (
             settings=(VACUUMTUBE_SETTINGS,),
         ),
         controller=YOUTUBE.title,
+        logo_size=(42.0, 58.0),
         userstyles=("nonsteamapps-steamos.css",),
         playback=VACUUMTUBE_PLAYBACK,
         tv_scale=TvScale(
@@ -1284,6 +1320,8 @@ APPS: Tuple[App, ...] = (
             handheld=False,
         ),
         sandbox_off_when=("SteamGamepadUI",),
+        waits_for_network=True,
+        frame_env=FRAME_OPENGL,
     ),
     App(
         id="element",
@@ -1298,7 +1336,6 @@ APPS: Tuple[App, ...] = (
             "--profile=steam-{account}",
             settings=(ELEMENT_SETTINGS,),
         ),
-        logo_position="BottomLeft:44:56",
         tv_scale=CHROMIUM_SCALE,
         callbacks=("io.element.desktop", "element"),
         fullscreen_class="element",
@@ -1319,14 +1356,15 @@ APPS: Tuple[App, ...] = (
             command="signal-desktop",
             fixed=("SIGNAL_PASSWORD_STORE=basic",),
         ),
-        logo_position="BottomLeft:44:56",
         tv_scale=CHROMIUM_SCALE,
         fullscreen_class="signal",
         hide_menu_bar=True,
-        notice="Signal keeps its database key unencrypted on disk, as Flathub's Signal does by default; see the README",
+        notice=f"Signal keeps its database key unencrypted on disk, as Flathub's Signal does by default. To protect it: {PROTECTING}",
+        frame_env=FRAME_OPENGL,
     ),
     App(
         id="discord",
+        processors=(device.X86_64,),
         name="Discord",
         client="Discord",
         flatpak="com.discordapp.Discord",
@@ -1340,10 +1378,9 @@ APPS: Tuple[App, ...] = (
             settings=(DISCORD_SETTINGS,),
             command="com.discordapp.Discord",
         ),
-        logo_position="BottomLeft:44:56",
         tv_scale=CHROMIUM_SCALE,
         fullscreen_class="discord",
-        notice="Discord keeps its sign-in unencrypted on disk, as Flathub's Discord does, whose sandbox reaches no keyring; see the README",
+        notice=f"Discord keeps its sign-in unencrypted on disk, as Flathub's Discord does, whose sandbox reaches no keyring. To protect it: {PROTECTING}",
     ),
     App(
         id="bitwarden",
@@ -1359,7 +1396,6 @@ APPS: Tuple[App, ...] = (
             settings=(BITWARDEN_SETTINGS,),
         ),
         controller=BITWARDEN.title,
-        logo_position="BottomLeft:44:56",
         tv_scale=CHROMIUM_SCALE,
         env=(("ACCESS_TOKEN_LOCATION", "DISK"),),
         game_mode_env=(("DISPLAY_MODE", "X11"),),
@@ -1368,7 +1404,8 @@ APPS: Tuple[App, ...] = (
         native_host=NativeHost("com.8bit.bitwarden", "bitwarden/desktop-proxy", "bitwarden/com.bitwarden.Bitwarden.policy"),
         fullscreen_class="bitwarden",
         hide_menu_bar=True,
-        notice="Bitwarden keeps its login tokens unencrypted on disk, so that it works without a keyring; see the README",
+        notice=f"Bitwarden keeps its sign-in tokens unencrypted on disk, so that it works without a keyring. To protect them: {PROTECTING}",
+        frame_env=FRAME_OPENGL,
     ),
     App(
         id="jellyfin",
@@ -1380,8 +1417,8 @@ APPS: Tuple[App, ...] = (
         args=("--tv", "--fullscreen"),
         profile=JellyfinProfile(),
         controller=JELLYFIN.title,
-        logo_position="BottomLeft:44:56",
         tv_scale=TvScale(argument="--scale-factor={factor}", handheld=False),
+        frame_env=FRAME_OPENGL,
     ),
     App(
         id="vlc",
@@ -1393,7 +1430,6 @@ APPS: Tuple[App, ...] = (
         args=("--fullscreen", "--no-qt-video-autoresize", "--qt-continue=2", "--qt-dark-palette", "--no-qt-privacy-ask"),
         profile=ScriptProfile("config/VLC-steam-{account}", "XDG_CONFIG_HOME={folder}", command="vlc"),
         controller=VLC.title,
-        logo_position="BottomLeft:44:56",
         tv_scale=TvScale(variable="QT_SCALE_FACTOR"),
         fullscreen_class="vlc",
     ),
@@ -1404,7 +1440,6 @@ APPS: Tuple[App, ...] = (
         flatpak="org.localsend.localsend_app",
         summary="Send files to and from nearby phones and computers over your own network",
         controller=LOCALSEND.title,
-        logo_position="BottomLeft:44:56",
         ports=("53317/tcp", "53317/udp"),
         tv_scale=TvScale(variable="GDK_SCALE", whole=True),
         settings=(LOCALSEND_SETTINGS,),
@@ -1412,6 +1447,7 @@ APPS: Tuple[App, ...] = (
     App(
         id="prism",
         stays_open_in_sleep=True,
+        runs_games=True,
         name="Prism Launcher",
         client="Prism Launcher",
         flatpak="org.prismlauncher.PrismLauncher",
@@ -1424,7 +1460,6 @@ APPS: Tuple[App, ...] = (
             links=("assets", "libraries", "java"),
         ),
         controller=MINECRAFT.title,
-        logo_position="BottomLeft:44:56",
         tv_scale=TvScale(variable="QT_SCALE_FACTOR"),
         game_mode_env=(("QT_QPA_PLATFORM", "xcb"),),
         qt_window=True,
@@ -1433,6 +1468,7 @@ APPS: Tuple[App, ...] = (
     App(
         id="eden",
         stays_open_in_sleep=True,
+        runs_games=True,
         name="Eden",
         client="Eden",
         flatpak="dev.eden_emu.eden",
@@ -1440,7 +1476,6 @@ APPS: Tuple[App, ...] = (
         args=("-f",),
         profile=EDEN_PROFILE,
         controller=EMULATOR.title,
-        logo_position="BottomLeft:44:56",
         tv_scale=TvScale(variable="QT_SCALE_FACTOR"),
         env=(("QT_QPA_PLATFORM", "xcb"),),
         x11=True,
@@ -1449,19 +1484,21 @@ APPS: Tuple[App, ...] = (
         console_mode=True,
         graphics=EDEN_GRAPHICS,
         notice="Eden plays only games you own, with the keys and firmware from your own Switch; install them once, from Eden in Desktop Mode",
+        frame_env=FRAME_VULKAN,
     ),
     App(
         id="edennx2",
+        processors=(device.X86_64,),
         stays_open_in_sleep=True,
+        runs_games=True,
         name="Eden-NX2",
         client="Eden-NX2",
-        flatpak=nx2.APP_ID,
+        flatpak="io.github.jadocee.nonsteamapps.EdenNX2",
         from_source=True,
         summary="Switch 2 games you own, through Eden-NX2's early Switch 2 support, built here from its official source and set up for a TV and a controller",
         args=("-f",),
         profile=EDEN_PROFILE,
         controller=EMULATOR.title,
-        logo_position="BottomLeft:44:56",
         tv_scale=TvScale(variable="QT_SCALE_FACTOR"),
         env=(("QT_QPA_PLATFORM", "xcb"),),
         x11=True,
@@ -1473,11 +1510,12 @@ APPS: Tuple[App, ...] = (
         needs="its author asks for a graphics chip with 8 GB of its own memory and 16 GB of RAM, where a Steam Deck has 16 GB in all, "
               "and it is built here, which takes longer on a Steam Deck's low-power processor",
         notice="Eden-NX2 is early work, and few Switch 2 games start: copy each one you own, dumped as a folder holding its exefs and romfs, "
-               "into ~/Games/Switch2. It is built here, so nonsteamapps update builds its newest source, which can take an hour",
+               "into ~/Games/Switch2. The weekly update leaves it out; an update by hand builds its newest source, which can take an hour",
     ),
     App(
         id="lichii",
         stays_open_in_sleep=True,
+        runs_games=True,
         name="Lichii",
         client="Lichii",
         appimage=True,
@@ -1485,7 +1523,6 @@ APPS: Tuple[App, ...] = (
         args=("-f",),
         profile=LICHII_PROFILE,
         controller=EMULATOR.title,
-        logo_position="BottomLeft:44:56",
         tv_scale=TvScale(variable="QT_SCALE_FACTOR"),
         env=(("QT_QPA_PLATFORM", "xcb"),),
         qt_window=True,
@@ -1497,31 +1534,36 @@ APPS: Tuple[App, ...] = (
         firmware_from="eden",
         notice="Lichii is early work and plays only games you own: Switch games in ~/Games/Switch, which Eden reads too, and Switch 2 games "
                "in ~/Games/Switch2, dumped as Eden-NX2 reads them or as .nup packages, which only Lichii reads. "
-               "It takes the keys and firmware installed in Eden, and updates with `nonsteamapps update`, not every week",
+               "It takes the keys and firmware installed in Eden. The weekly update leaves it out; an update by hand installs its newest "
+               "build",
     ),
     App(
         id="kytyps5",
+        processors=(device.X86_64,),
         stays_open_in_sleep=True,
+        runs_games=True,
         name="KytyPS5",
         client="KytyPS5",
         summary="PlayStation 5 games you own, run natively through the KytyPS5 translation layer, which is early work: many games do not run yet",
         release=Release(settings=(KYTY_SETTINGS,), changes=(("2.25.0", KYTY_GAMES),)),
         controller=EMULATOR.title,
-        logo_position="BottomLeft:44:56",
         tv_scale=TvScale(variable="QT_SCALE_FACTOR"),
         game_mode_env=(("QT_QPA_PLATFORM", "xcb"), ("SDL_VIDEO_DRIVER", "x11")),
         fullscreen_class="nonsteamapps-kytyps5",
-        notice="KytyPS5 plays only games you own, copied from your own console; it updates with `nonsteamapps update`, not every week",
+        notice="KytyPS5 plays only games you own, copied from your own console. The weekly update leaves it out; an update by hand "
+               "installs its newest build",
     ),
     App(
         id="chiaki",
         stays_open_in_sleep=True,
+        runs_games=True,
         name="chiaki-ng",
         client="chiaki-ng",
         flatpak="io.github.streetpea.Chiaki4deck",
         summary="Remote Play for your PS5 or PS4, at home or over the internet, with a profile for each Steam account, set up for a TV, a Steam Deck and a controller",
         profile=CHIAKI_PROFILE,
         controller=REMOTE_PLAY.title,
+        logo_size=(42.0, 58.0),
         library=CHIAKI_LIBRARY,
         sign_in_ends=PSN_SIGN_IN_ENDS,
         portal_links=True,
@@ -1537,7 +1579,6 @@ APPS: Tuple[App, ...] = (
         flatpak="net.davidotek.pupgui2",
         summary="Install and update GE-Proton and other compatibility tools for Steam, set up for a TV and a controller",
         controller=TOOLS.title,
-        logo_position="BottomLeft:44:56",
         tv_scale=TvScale(variable="QT_SCALE_FACTOR"),
         env=(("PUPGUI2_DISABLE_GAMEPAD", "1"),),
         game_mode_env=(("QT_QPA_PLATFORM", "xcb"),),
@@ -1555,7 +1596,6 @@ APPS: Tuple[App, ...] = (
         summary="Install Windows components and fixes into a Proton game's prefix, set up for a TV and a controller",
         args=("--no-term", "--gui"),
         controller=TOOLS.title,
-        logo_position="BottomLeft:44:56",
         tv_scale=TvScale(variable="GDK_SCALE", whole=True, text="GDK_DPI_SCALE"),
         game_mode_env=(("GDK_BACKEND", "x11"),),
         libraries=True,
@@ -1563,6 +1603,7 @@ APPS: Tuple[App, ...] = (
     ),
     App(
         id="winetricks",
+        processors=(device.X86_64,),
         stays_open_in_sleep=True,
         name="Winetricks",
         client="Winetricks",
@@ -1572,7 +1613,6 @@ APPS: Tuple[App, ...] = (
         icon="winetricks",
         summary="Install Windows components, fonts and fixes into Wine prefixes, with Flathub's Wine, set up for a TV and a controller",
         controller=TOOLS.title,
-        logo_position="BottomLeft:44:56",
         tv_scale=TvScale(variable="GDK_SCALE", whole=True, text="GDK_DPI_SCALE"),
         game_mode_env=(("GDK_BACKEND", "x11"),),
         notice="Winetricks works on the Wine prefixes of Flathub's Wine, in ~/.var/app/org.winehq.Wine/data; "
@@ -1580,13 +1620,14 @@ APPS: Tuple[App, ...] = (
     ),
     App(
         id="bottles",
+        processors=(device.X86_64,),
         stays_open_in_sleep=True,
+        runs_games=True,
         name="Bottles",
         client="Bottles",
         flatpak="com.usebottles.bottles",
         summary="Windows programs and games, each in a bottle of its own with Wine, set up for a TV and a controller",
         controller=BOTTLES.title,
-        logo_position="BottomLeft:44:56",
         tv_scale=TvScale(variable="GDK_SCALE", whole=True),
         game_mode_env=(("GDK_BACKEND", "x11"), ("ADW_DEBUG_COLOR_SCHEME", "prefer-dark")),
         fullscreen_class="bottles",
@@ -1617,7 +1658,6 @@ APPS: Tuple[App, ...] = (
         args=("--new-window",),
         qt_window=True,
         controller=FILES.title,
-        logo_position="BottomLeft:44:56",
         tv_scale=TvScale(variable="QT_SCALE_FACTOR"),
     ),
     App(
@@ -1629,140 +1669,28 @@ APPS: Tuple[App, ...] = (
         browser=Browser(),
         controller=BROWSER.title,
         desktop=DesktopEntry(generic="Web Browser", categories=("Network", "WebBrowser"), own="helium.desktop", icon="product_logo_256.png"),
-        logo_position="BottomLeft:44:56",
     ),
-    App(
-        id="primevideo",
-        plays_media=True,
-        name="Prime Video",
-        client="Helium",
-        summary="Prime Video's films and series, full screen in Helium",
-        browser=Browser(url="https://www.primevideo.com/", kiosk=True, drm=("primevideo.com", "amazon.com")),
-        controller=BROWSER.title,
-        logo_position="BottomLeft:44:56",
-    ),
-    App(
-        id="hbomax",
-        plays_media=True,
-        name="HBO Max",
-        client="Helium",
-        summary="HBO Max's series and films, full screen in Helium",
-        browser=Browser(url="https://www.hbomax.com/", kiosk=True, drm=("hbomax.com", "max.com")),
-        controller=BROWSER.title,
-        logo_position="BottomLeft:44:56",
-    ),
-    App(
-        id="netflix",
-        plays_media=True,
-        name="Netflix",
-        client="Helium",
-        summary="Netflix's series and films, full screen in Helium",
-        browser=Browser(url="https://www.netflix.com/", kiosk=True, manifest="https://www.netflix.com/site.webmanifest", drm=("netflix.com",)),
-        controller=BROWSER.title,
-        logo_position="BottomLeft:44:56",
-    ),
-    App(
-        id="disneyplus",
-        plays_media=True,
-        name="Disney+",
-        client="Helium",
-        summary="Disney+'s films and series, full screen in Helium",
-        browser=Browser(url="https://www.disneyplus.com/", kiosk=True, drm=("disneyplus.com",)),
-        controller=BROWSER.title,
-        logo_position="BottomLeft:44:56",
-    ),
-    App(
-        id="protondb",
-        name="ProtonDB",
-        client="Helium",
-        summary="Player reports on how well games run with Proton, full screen in Helium",
-        browser=Browser(
-            url="https://www.protondb.com/",
-            kiosk=True,
-            account_url="https://www.protondb.com/dashboard/{steam_id}?nonsteamapps=library",
-            extensions=("protondb",),
-        ),
-        controller=BROWSER.title,
-        logo_position="BottomLeft:44:56",
-    ),
-    App(
-        id="steamdb",
-        name="SteamDB",
-        client="Helium",
-        summary="Steam's prices, sales, player counts and update history, full screen in Helium",
-        browser=Browser(
-            url="https://steamdb.info/",
-            kiosk=True,
-            account_url="https://steamdb.info/#nonsteamapps={steam_id}",
-            extensions=("steamdb",),
-            manifest="https://steamdb.info/steamdb.webmanifest",
-        ),
-        controller=BROWSER.title,
-        logo_position="BottomLeft:44:56",
-    ),
-    App(
-        id="nexusmods",
-        name="Nexus Mods",
-        client="Helium",
-        summary="Mods for thousands of games, with their files, guides and collections, full screen in Helium",
-        browser=Browser(url="https://www.nexusmods.com/", kiosk=True, icon=NEXUS_MODS_ICON),
-        controller=BROWSER.title,
-        logo_position="BottomLeft:44:56",
-    ),
-    App(
-        id="isthereanydeal",
-        name="IsThereAnyDeal",
-        client="Helium",
-        summary="Game deals and price history from dozens of PC stores, with a waitlist for the games you want, full screen in Helium",
-        browser=Browser(url="https://isthereanydeal.com/", kiosk=True),
-        controller=BROWSER.title,
-        logo_position="BottomLeft:44:56",
-    ),
-    App(
-        id="ggdeals",
-        name="GG.deals",
-        client="Helium",
-        summary="Game prices compared across official stores and key shops, with their price history, full screen in Helium",
-        browser=Browser(url="https://gg.deals/", kiosk=True, icon=GG_DEALS_ICON),
-        controller=BROWSER.title,
-        logo_position="BottomLeft:44:56",
-    ),
-    App(
-        id="opencritic",
-        name="OpenCritic",
-        client="Helium",
-        summary="Game reviews from the top critics in gaming, gathered with their scores, full screen in Helium",
-        browser=Browser(url="https://opencritic.com/", kiosk=True),
-        controller=BROWSER.title,
-        logo_position="BottomLeft:44:56",
-    ),
-    App(
-        id="steamladder",
-        name="Steam Ladder",
-        client="Helium",
-        summary="Steam profiles ranked by level, games, playtime and badges, worldwide and by country, full screen in Helium",
-        browser=Browser(url="https://steamladder.com/", kiosk=True, icon=STEAM_LADDER_ICON),
-        controller=BROWSER.title,
-        logo_position="BottomLeft:44:56",
-    ),
-    App(
-        id="protonmail",
-        name="Proton Mail",
-        client="Helium",
-        summary="Proton's end-to-end encrypted email, full screen in Helium",
-        browser=Browser(url="https://mail.proton.me/", kiosk=True, profile="proton"),
-        controller=BROWSER.title,
-        logo_position="BottomLeft:44:56",
-    ),
-    App(
-        id="protoncalendar",
-        name="Proton Calendar",
-        client="Helium",
-        summary="Proton's end-to-end encrypted calendar, full screen in Helium",
-        browser=Browser(url="https://calendar.proton.me/", kiosk=True, profile="proton"),
-        controller=BROWSER.title,
-        logo_position="BottomLeft:44:56",
-    ),
+    _site("primevideo", "Prime Video", "Prime Video's films and series", "https://www.primevideo.com/", plays_media=True,
+          drm=("primevideo.com", "amazon.com")),
+    _site("hbomax", "HBO Max", "HBO Max's series and films", "https://www.hbomax.com/", plays_media=True, drm=("hbomax.com", "max.com")),
+    _site("netflix", "Netflix", "Netflix's series and films", "https://www.netflix.com/", plays_media=True,
+          manifest="https://www.netflix.com/site.webmanifest", drm=("netflix.com",)),
+    _site("disneyplus", "Disney+", "Disney+'s films and series", "https://www.disneyplus.com/", plays_media=True, drm=("disneyplus.com",)),
+    _site("protondb", "ProtonDB", "Player reports on how well games run with Proton", "https://www.protondb.com/",
+          account_url="https://www.protondb.com/dashboard/{steam_id}?nonsteamapps=library", extensions=("protondb",)),
+    _site("steamdb", "SteamDB", "Steam's prices, sales, player counts and update history", "https://steamdb.info/",
+          account_url="https://steamdb.info/#nonsteamapps={steam_id}", extensions=("steamdb",), manifest="https://steamdb.info/steamdb.webmanifest"),
+    _site("nexusmods", "Nexus Mods", "Mods for thousands of games, with their files, guides and collections", "https://www.nexusmods.com/",
+          icon=NEXUS_MODS_ICON),
+    _site("isthereanydeal", "IsThereAnyDeal", "Game deals and price history from dozens of PC stores, with a waitlist for the games you want",
+          "https://isthereanydeal.com/"),
+    _site("ggdeals", "GG.deals", "Game prices compared across official stores and key shops, with their price history", "https://gg.deals/",
+          icon=GG_DEALS_ICON),
+    _site("opencritic", "OpenCritic", "Game reviews from the top critics in gaming, gathered with their scores", "https://opencritic.com/"),
+    _site("steamladder", "Steam Ladder", "Steam profiles ranked by level, games, playtime and badges, worldwide and by country",
+          "https://steamladder.com/", icon=STEAM_LADDER_ICON),
+    _site("protonmail", "Proton Mail", "Proton's end-to-end encrypted email", "https://mail.proton.me/", profile="proton"),
+    _site("protoncalendar", "Proton Calendar", "Proton's end-to-end encrypted calendar", "https://calendar.proton.me/", profile="proton"),
 )
 
 
@@ -1794,14 +1722,14 @@ GROUPS: Tuple[Group, ...] = (
 
 
 def asked_together(chosen: Sequence[App]) -> List[Tuple[Optional[Group], List[App]]]:
-    """``chosen`` as the installer asks about them: each app alone, or with the others of its group, where the first of them is."""
+    """``chosen`` as the installer asks about them: each app alone, or with the others of its group that are among them, where
+    the first of them is."""
     found: List[Tuple[Optional[Group], List[App]]] = []
     for app in chosen:
         group = next((group for group in GROUPS if app.id in group.ids), None)
-        if group is None:
-            found.append((None, [app]))
-        elif not any(asked is group for asked, _ in found):
-            found.append((group, [other for other in chosen if other.id in group.ids]))
+        members = [other for other in chosen if other.id in group.ids] if group else [app]
+        if members[0] is app:
+            found.append((group if len(members) > 1 else None, members))
     return found
 
 
@@ -1812,11 +1740,26 @@ def sharing_profiles(app: App) -> Tuple[App, ...]:
     return tuple(other for other in APPS if other is not app and other.browser and other.browser.profile == app.browser.profile)
 
 
-def by_id(app_id: str) -> App:
-    for app in APPS:
-        if app.id == app_id.strip().lower():
-            return app
-    raise KeyError(app_id)
+def _plain(name: str) -> str:
+    """``name`` in lower case, with nothing but letters and digits: ``Disney+`` as ``disney``."""
+    return "".join(filter(str.isalnum, name.lower()))
+
+
+def by_id(name: str) -> App:
+    """The app whose ID, or else whose name in the library, is ``name``, whatever its case, spaces and signs."""
+    wanted = _plain(name)
+    found = next((app for app in APPS if app.id == wanted), None) or next((app for app in APPS if _plain(app.name) == wanted), None)
+    if found is None:
+        raise KeyError(name)
+    return found
+
+
+def nearest(name: str) -> str:
+    """The ID of the app that ``name`` most resembles, or ``""`` where it resembles none."""
+    import difflib
+    known = {**{_plain(app.name): app.id for app in APPS}, **{app.id: app.id for app in APPS}}
+    found = difflib.get_close_matches(_plain(name), known, 1)
+    return known[found[0]] if found else ""
 
 
 def ids() -> List[str]:
