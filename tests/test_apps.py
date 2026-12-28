@@ -17,7 +17,7 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(
             apps.ids(),
             ["youtube", "element", "signal", "discord", "bitwarden", "jellyfin", "vlc", "localsend", "prism", "eden", "edennx2", "lichii",
-             "kytyps5", "chiaki", "protonup", "protontricks", "winetricks", "bottles", "files", "helium", "primevideo", "hbomax", "netflix",
+             "kytyps5", "recompia", "longshot", "chiaki", "protonup", "protontricks", "winetricks", "bottles", "files", "helium", "primevideo", "hbomax", "netflix",
              "disneyplus", "protondb", "steamdb", "nexusmods", "isthereanydeal", "ggdeals", "opencritic", "steamladder", "protonmail",
              "protoncalendar"],
         )
@@ -28,7 +28,7 @@ class RegistryTests(unittest.TestCase):
 
     def test_the_apps_of_each_group_are_asked_about_together_where_the_first_of_them_is(self):
         together = apps.asked_together(apps.APPS)
-        self.assertEqual(len(together), 15)
+        self.assertEqual(len(together), 17)
         self.assertEqual([(group.name if group else None, [app.id for app in members]) for group, members in together],
                          [(None, ["youtube"]),
                           ("the chat apps", ["element", "signal", "discord"]),
@@ -38,6 +38,8 @@ class RegistryTests(unittest.TestCase):
                           (None, ["prism"]),
                           ("the emulators", ["eden", "lichii", "kytyps5"]),
                           (None, ["edennx2"]),
+                          (None, ["recompia"]),
+                          (None, ["longshot"]),
                           (None, ["chiaki"]),
                           ("the Proton and Wine tools", ["protonup", "protontricks", "winetricks", "bottles"]),
                           (None, ["files"]),
@@ -58,7 +60,8 @@ class RegistryTests(unittest.TestCase):
 
     def test_the_apps_with_no_build_for_a_steam_frames_processor(self):
         with _paths.on_device("steam-frame") as frame:
-            self.assertEqual([app.id for app in apps.APPS if not app.runs_on(frame)], ["discord", "edennx2", "kytyps5", "winetricks", "bottles"])
+            self.assertEqual([app.id for app in apps.APPS if not app.runs_on(frame)],
+                             ["discord", "edennx2", "kytyps5", "recompia", "longshot", "winetricks", "bottles"])
         for name in ("steam-machine", "steam-deck"):
             with _paths.on_device(name) as here:
                 self.assertTrue(all(app.runs_on(here) for app in apps.APPS), name)
@@ -246,7 +249,7 @@ class ArgumentTests(unittest.TestCase):
         self.assertEqual((bitwarden.game_mode_env, bitwarden.fullscreen_class, bitwarden.hide_menu_bar), ((("DISPLAY_MODE", "X11"),), "bitwarden", True))
         self.assertEqual([app.id for app in apps.APPS if app.hide_menu_bar], ["element", "signal", "bitwarden"])
         self.assertEqual([app.id for app in apps.APPS if app.window_names],
-                         ["element", "signal", "discord", "bitwarden", "vlc", "kytyps5", "bottles"])
+                         ["element", "signal", "discord", "bitwarden", "vlc", "kytyps5", "recompia", "bottles"])
         self.assertEqual(apps.by_id("kytyps5").window_names, ("nonsteamapps-kytyps5",))
         self.assertEqual(bitwarden.tv_scale.apply(1.5), (["--force-device-scale-factor=1.5"], []))
 

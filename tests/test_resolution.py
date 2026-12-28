@@ -141,7 +141,7 @@ class WhichAppsTests(unittest.TestCase):
     def test_apps_that_run_or_stream_games_keep_steams_resolution(self):
         for here in (MACHINE, DECK):
             self.assertEqual([app.id for app in apps.APPS if app.id not in self.covered(None, here)],
-                             ["prism", "eden", "edennx2", "lichii", "kytyps5", "chiaki", "bottles"])
+                             ["prism", "eden", "edennx2", "lichii", "kytyps5", "recompia", "longshot", "chiaki", "bottles"])
         self.assertEqual(self.covered("default"), self.covered(None))
 
     def test_the_setting_chooses_others(self):

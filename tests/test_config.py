@@ -39,6 +39,10 @@ class SettingsTests(unittest.TestCase):
         with mock.patch("nonsteamapps.device.tag", return_value="0a1b2c3d"):
             self.assertEqual(paths.app_link("youtube"), Path("/opt/nsa/apps/0a1b2c3d/youtube"))
         self.assertEqual(paths.shared_app_link("youtube"), Path("/opt/nsa/apps/youtube"))
+        for exe, tag in (("/opt/nsa/apps/0a1b2c3d/youtube", "0a1b2c3d"), ("/opt/nsa/apps/youtube", ""), ("/opt/nsa/apps/0a1b2c3d/vlc", None),
+                         ("/home/old/.local/share/nonsteamapps/apps/0a1b2c3d/youtube", "0a1b2c3d"), ("/srv/other/apps/youtube", None),
+                         ("/opt/nsa/apps/mine/youtube", None), ("/usr/bin/youtube", None), ("", None)):
+            self.assertEqual(paths.link_tag(exe, "youtube"), tag, exe)
         self.assertEqual(paths.launcher, Path("/opt/nsa/bin/nonsteamapps"))
 
 

@@ -1,5 +1,6 @@
 """Test doubles: fake flatpak, steam, firewall-cmd and sudo commands, a terminal, and a throwaway home with Steam and a NonSteamApps program folder."""
 
+import base64
 import contextlib
 import hashlib
 import io
@@ -15,6 +16,7 @@ import signal
 import struct
 import subprocess
 import sys
+import tarfile
 import threading
 import time
 import unittest
@@ -701,6 +703,43 @@ def make_lichii_appimage(directory: Path, name: str = "lichii-linux-x86_64-pgo.A
     appimage.write_bytes(appimage_stub(script))
     appimage.chmod(0o755)
     return appimage
+
+
+RECOMPIA_VERSION = "0.28.8"
+
+
+LONGSHOT_TAG = "v2.3.0"
+
+
+def make_longshot_launcher(directory: Path, tag: str = LONGSHOT_TAG) -> Path:
+    """A stand-in for the Longshot Launcher in a folder of its own, with checksums signed by the key ``key.pem`` made beside it."""
+    folder = directory / f"longshot-{tag}"
+    folder.mkdir()
+    private = folder / "private.pem"
+    subprocess.run(["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(private)], check=True, capture_output=True)
+    subprocess.run(["openssl", "ec", "-in", str(private), "-pubout", "-out", str(folder / "key.pem")], check=True, capture_output=True)
+    launcher = folder / f"LongshotLauncher-{tag}-linux-x64.AppImage"
+    launcher.write_bytes(b"\x7fELF\x02\x01\x01\0AI\x02" + tag.encode())
+    sums = folder / "SHA256SUMS"
+    sums.write_text(f"{hashlib.sha256(launcher.read_bytes()).hexdigest()}  {launcher.name}\n")
+    signature = subprocess.run(["openssl", "dgst", "-sha256", "-sign", str(private), str(sums)], check=True, capture_output=True).stdout
+    (folder / "SHA256SUMS.sig").write_text(base64.b64encode(signature).decode() + "\n")
+    return launcher
+
+
+def make_recompia_archive(directory: Path, version: str = RECOMPIA_VERSION) -> Path:
+    """A stand-in for Recompia's Linux build, laid out as its releases are."""
+    build = directory / f"recompia-build-{version}" / f"Recompia-{version}"
+    (build / "tools" / "build").mkdir(parents=True)
+    (build / "licenses").mkdir()
+    (build / "Recompia.AppImage").write_text(f"#!/bin/sh\necho {version}\n")
+    (build / "Recompia.AppImage").chmod(0o755)
+    (build / "libpkp_rt.so").write_text(version)
+    (build / "CHANGELOG.txt").write_text(f"# Changelog\n\n## {version} (28 December 2026)\n\n## 0.1.0\n")
+    archive = directory / f"Recompia-{version}-linux-x86_64.tar.gz"
+    with tarfile.open(archive, "w:gz") as bundle:
+        bundle.add(build, build.name)
+    return archive
 
 
 def lichii_release(appimage: Path, tag: str = LICHII_TAG, published: str = "2026-11-05T08:00:00Z", digest: Optional[str] = None) -> dict:

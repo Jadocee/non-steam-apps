@@ -17,6 +17,7 @@ from .fsutil import atomic_write_bytes, atomic_write_json, read_json
 NAME = "nonsteamapps"
 SETTINGS_FILE = f"{NAME}.conf"
 _KEY = re.compile(r"[A-Z][A-Z0-9_]*\Z")
+_TAG = re.compile(r"[0-9a-f]{8}")
 
 
 def xdg_dir(environ: Mapping[str, str], variable: str, home: Path, fallback: str) -> Path:
@@ -107,6 +108,20 @@ class Paths:
         return self.program / "lichii"
 
     @property
+    def recompia(self) -> Path:
+        """Recompia's folder, which holds its program, the game it makes, its settings and its saves (see :mod:`recompia`)."""
+        return self.profile("recompia", None)
+
+    @property
+    def longshot(self) -> Path:
+        """Longshot's folder, which holds its launcher, the game it makes, its settings and its saves (see :mod:`longshot`)."""
+        return self.profile("longshot", None)
+
+    @property
+    def longshot_key(self) -> Path:
+        return self.program / "share" / "keys" / "longshot.pem"
+
+    @property
     def nx2(self) -> Path:
         """Eden-NX2's source, the repository of its builds and their caches; its data is in its Flatpak's folder."""
         return self.program / "eden-nx2"
@@ -127,7 +142,7 @@ class Paths:
 
     @property
     def profiles(self) -> Path:
-        """The data of the Helium apps, Files, KytyPS5 and Lichii, one folder per app, which an uninstall without --purge keeps."""
+        """The data of the Helium apps, Files, KytyPS5, Lichii, Recompia and Longshot, one folder per app, which an uninstall without --purge keeps."""
         return self.program / "profiles"
 
     def profile(self, app_id: str, account: Optional[int]) -> Path:
@@ -145,6 +160,19 @@ class Paths:
     def shared_app_link(self, app_id: str) -> Path:
         """The app's link before 2.52.0, the same on every device, as its shortcuts' app IDs then were."""
         return self.program / "apps" / app_id
+
+    def link_tag(self, exe: str, app_id: str) -> Optional[str]:
+        """The tag of the device or install whose link for the app a shortcut runs as ``exe``, ``""`` for the link every device
+        shared, or ``None`` where ``exe`` is no link of NonSteamApps for it.
+
+        A device set up afresh gets a new machine ID, and so a new tag, and a home folder kept, or brought from another device,
+        still lists the shortcuts of the old one, whose path can differ too.
+        """
+        link = Path(os.path.normpath(os.path.expanduser(exe)))
+        tag = link.parent.name if _TAG.fullmatch(link.parent.name) else ""
+        links = link.parent.parent if tag else link.parent
+        ours = links.name == "apps" and (links.parent == self.program or links.parent.name == NAME)
+        return tag if ours and link.name == app_id else None
 
     def artwork(self, app_id: str) -> Path:
         return self.program / "artwork" / app_id

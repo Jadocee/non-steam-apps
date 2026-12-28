@@ -8,6 +8,7 @@ Each app's library artwork is drawn in one family, after Steam's own: the app's 
 | Files | The icon SteamOS's icon theme gives Dolphin's applications menu entry |
 | Helium | `product_logo_256.png` from Helium's release |
 | KytyPS5, Lichii | The icon their project keeps at the release installed, downloaded from GitHub |
+| Recompia, Longshot | None is taken: they keep NonSteamApps' own artwork |
 | chiaki-ng | The icon its Flatpak exports, as for the other Flathub apps; its capsule, wide capsule, hero and logo are its project's own, from `gui/res` at the version installed, downloaded from GitHub |
 | Prime Video, HBO Max, Netflix, Disney+, ProtonDB, SteamDB, IsThereAnyDeal, OpenCritic, Proton Mail, Proton Calendar | The icon the site names in its page or its web app manifest, found by loading the site in a private Helium window with no extensions: a vector icon, or the largest of at least 128 pixels. SteamDB's and Netflix's home pages name no manifest, so NonSteamApps reads theirs, `steamdb.webmanifest` and `site.webmanifest`, as well: Netflix's page names icons of 48 and 64 pixels only, and its manifest one of 512. A site that answers that window with Cloudflare's check that a person is visiting names no icon, and the app keeps NonSteamApps' own, saying so |
 | Nexus Mods | Nexus Mods' logo from its own open-source app, `src/NexusMods.App/icon.svg` at release v0.21.1 on GitHub, as its site answers a headless browser with Cloudflare's check |

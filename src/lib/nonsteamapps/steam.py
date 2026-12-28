@@ -275,7 +275,11 @@ class ShortcutsFile:
         return vdf.dumps_binary(self.root)
 
     def find(self, exe: str) -> List[vdf.KeyValues]:
-        return [entry for entry in self.entries() if _same_path(unquote(str(entry.get("Exe", ""))), exe)]
+        return [entry for entry in self.entries() if _same_path(self.entry_exe(entry), exe)]
+
+    @staticmethod
+    def entry_exe(entry: vdf.KeyValues) -> str:
+        return unquote(str(entry.get("Exe", "")))
 
     @staticmethod
     def entry_appid(entry: vdf.KeyValues) -> Optional[int]:

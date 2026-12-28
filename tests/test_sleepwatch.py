@@ -72,7 +72,8 @@ class AppliesTests(unittest.TestCase):
 
     def test_the_apps_that_stay_open_are_those_where_closing_could_lose_work(self):
         self.assertEqual(sorted(app.id for app in apps.APPS if app.stays_open_in_sleep),
-                         ["bottles", "chiaki", "eden", "edennx2", "files", "kytyps5", "lichii", "prism", "protontricks", "protonup", "winetricks"])
+                         ["bottles", "chiaki", "eden", "edennx2", "files", "kytyps5", "lichii", "longshot", "prism", "protontricks", "protonup",
+                          "recompia", "winetricks"])
 
 
 class TargetTests(unittest.TestCase):

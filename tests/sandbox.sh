@@ -373,7 +373,7 @@ frame "$ROOT/install.sh" --yes --no-auto-update --helium-archive "$HELIUM_ARCHIV
 }
 check "the install named the headset" grep -qF "for this Steam Frame" "$WORK/frame.log"
 check "it left out the apps without a build for its processor, and says so" \
-    test "$(find "$LINKS" -type l | wc -l) $(grep -cF "Discord, Eden-NX2, KytyPS5, Winetricks and Bottles have no build for this Steam Frame's ARM64 processor" "$WORK/frame.log")" == "28 1"
+    test "$(find "$LINKS" -type l | wc -l) $(grep -cF "Discord, Eden-NX2, KytyPS5, Longshot, Winetricks and Bottles have no build for this Steam Frame's ARM64 processor" "$WORK/frame.log")" == "28 1"
 check "neither Flathub nor a build was asked for them" test "$(grep -cE "discordapp|usebottles|winehq|org.kde.Sdk" "$WORK/flatpak.log")" -eq 0
 check "its controllers got the layouts too, made from a Switch controller's" test "$(find "$TEMPLATES" -name 'controller_steamframe_pair_nonsteamapps_*.vdf' | wc -l)" -ge 9
 frame "$LINKS/youtube" --steam-account 222
