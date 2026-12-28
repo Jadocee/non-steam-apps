@@ -1440,6 +1440,15 @@ The owner answered the open questions. Where these answers differ from the text 
       - Steam's own interface, through its debugging port, the plan's fallback: while that is open, any program on the device can drive Steam.
       - The resolution set for the whole device: it applies to every game.
     - **Not verified:** on a device: the picture itself, and YouTube's speed at 4K.
+125. **Recompia and Longshot, as optional apps (owner request); version 3.6.0.** Each is a native port of one Switch 2 game, made on the device from the owner's own dump [367] [368]. Neither project hosts game files or keys, and NonSteamApps adds none.
+    - **Optional:** both need a particular game, a dump of it and 10 to 14 GB, so few owners of a device want them. Their questions answer no by default, and `--yes` leaves them out unless they are named or in use. Both run on x86-64 only here, so on a Steam Machine and a Steam Deck.
+    - **They keep themselves** (`kept.py`): each has a launcher that updates it and keeps the game, settings and saves beside its program. The folder for each release that the other downloaded apps have would leave these behind at every update. So the app is unpacked once, into one folder that every Steam account shares, as one made game takes gigabytes and both have player profiles of their own. An update only puts a missing launcher back, there is no rollback, and a removal keeps whatever cannot be made again.
+    - **Recompia** comes from its GitHub release, checked against GitHub's SHA-256, as KytyPS5 does.
+    - **Longshot** comes from its project's own forge, whose API records no checksum. Its release has `SHA256SUMS` and an ECDSA signature of it, so NonSteamApps carries the project's public key, taken from the launcher's source, where Longshot's lists the same one [369], and checks with SteamOS's `openssl`. Release 2.3.0 passed. The launcher, rather than the builder, is what the project asks players to download.
+    - **Longshot's portable mode:** the launcher otherwise asks at its first start where to live, and moves itself to `~/.local/share/longshot`, out of NonSteamApps' reach. A `Longshot` folder beside it with an empty `.portable` is what it makes itself when portable is chosen [369], so the install makes that.
+    - **Its version** is recorded at the install with the file's SHA-256, as the portable launcher records none; after it updates itself, NonSteamApps says only that it did.
+    - **Not chosen:** the Steam shortcut that starts Longshot's game directly. It names a version that exists only once the game is made, and the launcher adds it itself.
+    - **Not verified:** on a device: a start of either app, making a game, and how each fills the screen in Game Mode.
 
 ## Sources
 
@@ -1824,3 +1833,6 @@ The owner answered the open questions. Where these answers differ from the text 
 364. Steam's client as SteamTracking recorded it at `7e3842e`, as [339]: `ui.js`, for `SteamClient.Apps.SetAppResolutionOverride`, the values it is given, the order of the app's choice and the device's, and `LaunchApp_Notice_ResolutionOverride`
 365. [DroidDeck](https://github.com/Droid-Deck/DroidDeck)'s [pull request 4357](https://github.com/Droid-Deck/DroidDeck/pull/4357) (16 December 2026): `GameResolutionGlobal`, under `Gamescope` in `localconfig.vdf`, written while Steam is stopped, and its check on a device
 366. Valve's `steam-jupiter-stable` 1.0.0.85-12 (SteamOS 3.9) and 1.0.0.85-13 (3.10): `/usr/bin/steam-jupiter`, and `/usr/lib/steam/bin_steam.sh`, whose `forward_command_line` hands a command to `steam-runtime-steam-remote` where `~/.steam/steam.pipe` is there, and which otherwise goes on to set Steam up and start it, and does not know `-ifrunning`; and the client's own `steam.sh`
+367. [Recompia](https://github.com/Dittobyte/Recompia) 0.28.8: its README, and the layout of `Recompia-0.28.8-linux-x86_64.tar.gz`
+368. [Longshot](https://git.magicbean.dev/MagicBeanDev/Longshot): `docs/user/steam-deck-playbook.md`, `docs/user/getting-started.md`, `docs/user/requirements.md` and `docs/dev/reference/releases.md`, as of 28 December 2026
+369. [Longshot Launcher](https://git.magicbean.dev/MagicBeanDev/LongshotLauncher), as of 26 December 2026: `src/home/portable.rs`, `src/update.rs` (`first_launch`), `src/controller.rs` (`tv_mode`), `docs/paths.md`, `docs/releases.md` and `assets/keys/release_keys.json`; and Longshot's `scripts/release_keys.json`

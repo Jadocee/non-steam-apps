@@ -55,8 +55,12 @@ def _listing(chosen: Sequence[App]) -> str:
 
 
 def _no_build(foreign: Sequence[App], here: device.Device) -> str:
-    """That ``foreign`` have no build for the processor ``here`` has, in words."""
-    return f"{_names(foreign)} {'has' if len(foreign) == 1 else 'have'} no build for this {here.name}'s {here.processor_name} processor"
+    """That ``foreign`` have no build for the processor ``here`` has, or none that NonSteamApps installs there, in words."""
+    unbuilt, others = [app for app in foreign if not app.arm_build], [app for app in foreign if app.arm_build]
+    parts = [f"{_names(unbuilt)} {'has' if len(unbuilt) == 1 else 'have'} no build for this {here.name}'s {here.processor_name} processor"] if unbuilt else []
+    if others:
+        parts.append(f"NonSteamApps installs {_names(others)} only on a Steam Machine, a Steam Deck or another x86-64 PC")
+    return "; ".join(parts)
 
 
 def _runtime(paths: Paths):
@@ -72,6 +76,21 @@ def _kyty(paths: Paths):
 def _lichii(paths: Paths):
     from . import lichii
     return lichii.Runtime(paths.lichii)
+
+
+def _recompia(paths: Paths):
+    from . import recompia
+    return recompia.Runtime(paths.recompia)
+
+
+def _longshot(paths: Paths):
+    from . import longshot
+    return longshot.Runtime(paths.longshot, paths.longshot_key)
+
+
+def _kept(paths: Paths, app: App):
+    """The app that keeps itself in a folder of its own (see :mod:`kept`)."""
+    return {"recompia": _recompia, "longshot": _longshot}[app.id](paths)
 
 
 def _app_home(paths: Paths, app: App) -> Path:
@@ -183,7 +202,8 @@ def _check(paths: Paths, flatpak: Flatpak, app: App) -> None:
             what = app.client if app.client == app.name else f"{app.client}, the program {app.name} runs in,"
             raise Missing(f"{what} is no longer installed. Discover may have removed it.", f"{_typed(paths)} install {app.id}")
     else:
-        name, runtime = ("Helium", _runtime) if app.browser else ("KytyPS5", _kyty) if app.release else ("Lichii", _lichii)
+        name, runtime = (("Helium", _runtime) if app.browser else ("KytyPS5", _kyty) if app.release else
+                         (app.name, lambda paths: _kept(paths, app)) if app.updates_itself else ("Lichii", _lichii))
         if not runtime(paths).current():
             what = name if name == app.name else f"{name}, the browser {app.name} runs in,"
             raise Missing(f"{what} is not installed.", f"{_typed(paths)} update")
@@ -246,6 +266,8 @@ def _start(paths: Paths, flatpak: Flatpak, app: App, hint: str, verbose: bool, e
         _launch_kyty(paths, app, account, settings, game_mode, extra)
     if app.appimage:
         _launch_lichii(paths, app, account, settings, game_mode, extra)
+    if app.updates_itself:
+        _launch_kept(paths, app, game_mode, extra)
     if account and app.profile:
         ready = app.profile.prepare(app.home(paths.home), account, lambda options: flatpak.run_quietly(app.flatpak, options))
         if not ready:
@@ -717,6 +739,14 @@ def _launch_lichii(paths: Paths, app: App, account: Optional[int], settings: Dic
     os.chdir(folder)
     _become(app, [str(runtime.program), *app.args, *_qt_window(app, game_mode, factor), *extra], variables, game_mode,
             what=f"Lichii {runtime.describe(runtime.current() or '')} in {folder}: ")
+
+
+def _launch_kept(paths: Paths, app: App, game_mode: bool, extra: Sequence[str]) -> NoReturn:
+    """Start an app that keeps itself, in its folder, which every Steam account shares (see :mod:`kept`)."""
+    runtime = _kept(paths, app)
+    os.chdir(runtime.root)
+    _become(app, [str(runtime.program), *app.args, *extra], dict(app.game_mode_env) if game_mode else {}, game_mode,
+            what=f"{app.name} {runtime.describe(runtime.current() or '')} in {runtime.root}: ")
 
 
 def _launch_system(paths: Paths, app: App, settings: Dict[str, str], game_mode: bool, extra: Sequence[str]) -> NoReturn:

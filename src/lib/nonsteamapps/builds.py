@@ -49,22 +49,30 @@ def sha256(path: Path) -> str:
 
 
 class Builds:
-    """A project's builds installed under ``root``, from its GitHub repository ``repo``.
+    """A project's builds installed under ``root``, from its repository ``repo`` on GitHub, or on another forge at ``site``.
+
+    ``api`` is the forge's API, ``host`` its name in messages, and ``origin`` what they call the project's releases there.
 
     ``label`` names the project in messages. A complete build holds the executable ``programs``; ``running`` are the
     files a process started from the build can be running, which :meth:`prune` keeps the build for. ``archive`` finds
     the tag in the name of a downloaded file, and ``prereleases`` count only where it is set. ``icon`` is the path of
     the app's icon in the project's repository, and ``library`` pairs Steam's artwork slots with the artwork the
-    project publishes for them there. ``weekly`` says whether the weekly update brings the newest build too.
+    project publishes for them there. ``weekly`` says whether the weekly update brings the newest build too,
+    and ``updates_itself`` that the program does so by itself once installed.
     """
 
     label = repo = icon = ""
+    site = "https://github.com"
+    api = "https://api.github.com"
+    host = "GitHub"
+    origin = "its GitHub releases"
     programs: Tuple[str, ...] = ()
     running: Tuple[str, ...] = ()
     archive: re.Pattern
     prereleases = False
     library: Tuple[Tuple[str, str], ...] = ()
     weekly = False
+    updates_itself = False
     checked = "against the SHA-256 GitHub records for it"
 
     def __init__(self, root: Path) -> None:
@@ -93,14 +101,19 @@ class Builds:
             if asset is None or not self.released(tag):
                 continue
             url = str(asset.get("browser_download_url") or "")
-            if not url.startswith(f"https://github.com/{self.repo}/releases/download/"):
+            if not url.startswith(f"{self.site}/{self.repo}/releases/download/"):
                 raise BuildError(f"{name} is not among {self.repo}'s own releases, so it was not installed")
-            digest = _DIGEST.match(str(asset.get("digest") or ""))
+            digest = self.digest(asset)
             size = asset.get("size")
-            if not digest or not isinstance(size, int) or size <= 0:
-                raise BuildError(f"GitHub records no {'size' if digest else 'SHA-256'} for {name}, so it was not installed")
-            return Build(tag, url, size, digest[1])
+            if digest is None or not isinstance(size, int) or size <= 0:
+                raise BuildError(f"{self.host} records no {'SHA-256' if digest is None else 'size'} for {name}, so it was not installed")
+            return Build(tag, url, size, digest)
         raise BuildError(f"none of {self.repo}'s recent releases has a build for this {device.current().name}")
+
+    def digest(self, asset: dict) -> Optional[str]:
+        """The SHA-256 the project's host records for the file ``asset``, or ``None`` where it records none."""
+        match = _DIGEST.match(str(asset.get("digest") or ""))
+        return match[1] if match else None
 
     def asset(self, tag: str) -> str:
         """The name of the file that holds release ``tag``'s build."""
@@ -138,6 +151,10 @@ class Builds:
     def downloads(self) -> Path:
         return self.root / ".downloads"
 
+    def folder(self, tag: str) -> Path:
+        """The folder that holds release ``tag``'s build once installed."""
+        return self.root / tag
+
     def _complete(self, tag: str) -> bool:
         return self.valid(tag) and all(os.access(self.root / tag / name, os.X_OK) for name in self.programs)
 
@@ -164,17 +181,17 @@ class Builds:
 
     def releases(self) -> List[object]:
         try:
-            data = json.loads(net.fetch_text(f"https://api.github.com/repos/{self.repo}/releases?per_page=30", "application/vnd.github+json"))
+            data = json.loads(net.fetch_text(f"{self.api}/repos/{self.repo}/releases?per_page=30", "application/vnd.github+json"))
         except (OSError, ValueError) as exc:
-            raise BuildError(f"could not read {self.label}'s releases from GitHub: {ui.reason(exc)}") from exc
+            raise BuildError(f"could not read {self.label}'s releases from {self.host}: {ui.reason(exc)}") from exc
         if not isinstance(data, list):
-            raise BuildError(f"GitHub's answer about {self.label}'s releases was not a list")
+            raise BuildError(f"{self.host}'s answer about {self.label}'s releases was not a list")
         return data
 
     def marked_latest(self) -> Optional[dict]:
         """The release the project marks Latest on GitHub, or ``None`` where it marks none or GitHub cannot be asked."""
         try:
-            data = json.loads(net.fetch_text(f"https://api.github.com/repos/{self.repo}/releases/latest", "application/vnd.github+json"))
+            data = json.loads(net.fetch_text(f"{self.api}/repos/{self.repo}/releases/latest", "application/vnd.github+json"))
         except (OSError, ValueError):
             return None
         return data if isinstance(data, dict) and data.get("tag_name") else None
@@ -196,7 +213,7 @@ class Builds:
         for release in self.releases():
             if isinstance(release, dict) and release.get("tag_name") == tag:
                 return self.newest([release])
-        raise BuildError(f"{tag} is not among {self.label}'s recent releases on GitHub")
+        raise BuildError(f"{tag} is not among {self.label}'s recent releases on {self.host}")
 
     def download(self, build: Build) -> Path:
         self.downloads.mkdir(parents=True, exist_ok=True)
@@ -227,16 +244,20 @@ class Builds:
                 raise BuildError(f"unexpected {self.label} archive layout in {archive.name}")
             record = {"tag": build.tag, "sha256": build.sha256}
             (tree / BUILD_RECORD).write_text(json.dumps(record), encoding="utf-8")
-            target = self.root / build.tag
-            if target.exists():
-                shutil.rmtree(target)
-            tree.rename(target)
+            self.adopt(tree, build)
         except BuildError:
             raise
         except Exception as exc:
             raise BuildError(f"could not unpack {archive.name}: {ui.reason(exc)}") from exc
         finally:
             shutil.rmtree(staging, ignore_errors=True)
+
+    def adopt(self, tree: Path, build: Build) -> None:
+        """Put the unpacked ``tree`` where ``build`` belongs."""
+        target = self.folder(build.tag)
+        if target.exists():
+            shutil.rmtree(target)
+        tree.rename(target)
 
     def activate(self, tag: str) -> None:
         link = self.root / ".current.new"
@@ -306,7 +327,7 @@ class Builds:
                     self.unpack(archive, build)
                 finally:
                     shutil.rmtree(self.downloads, ignore_errors=True)
-            (self.root / build.tag / BUILD_RECORD).touch()
+            (self.folder(build.tag) / BUILD_RECORD).touch()
             before = self.current()
             self.activate(build.tag)
             self.prune(before)
@@ -327,6 +348,10 @@ class Builds:
             raise BuildError(f"no older build of {self.label} is kept to switch back to")
         self.activate(older[0])
         return older[0]
+
+    def present(self) -> bool:
+        """Whether there is anything of the project's to remove."""
+        return self.root.exists()
 
     def remove(self) -> None:
         if self.root.is_dir():

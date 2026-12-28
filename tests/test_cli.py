@@ -231,7 +231,7 @@ class InstallTests(CliTestCase):
              "com.github.Matoking.protontricks", "org.winehq.Wine//stable", "com.usebottles.bottles", "org.kde.Platform//6.11", nx2.APP_ID],
         )
         record = config.Record.load(self.paths.record)
-        self.assertEqual(sorted(record.apps), sorted(apps.ids()))
+        self.assertEqual(sorted(record.apps), sorted(app.id for app in apps.APPS if not app.optional))
         self.assertEqual(
             [app.id for app in apps.APPS if record.owns_flatpak(app.id)],
             ["youtube", "element", "signal", "discord", "bitwarden", "jellyfin", "vlc", "localsend", "prism", "eden", "edennx2", "chiaki",
@@ -243,10 +243,10 @@ class InstallTests(CliTestCase):
         self.assertEqual(launch._runtime(self.paths).current(), "0.0.0.1")
         for account in (ALPHA, BETA):
             entries = self.entries(account)
-            self.assertEqual(sorted(entries), sorted(app.name for app in apps.APPS))
+            self.assertEqual(sorted(entries), sorted(app.name for app in apps.APPS if not app.optional))
             self.assertEqual(sorted(collection.members(collection.storage_file(self.root, account), cli._collection_id())),
                              sorted(steam.to_unsigned32(entry.get("appid")) for entry in entries.values()))
-            for app in apps.APPS:
+            for app in (app for app in apps.APPS if not app.optional):
                 entry = entries[app.name]
                 self.assertEqual(entry.get("Exe"), f'"{self.paths.app_link(app.id)}"')
                 self.assertEqual(entry.get("LaunchOptions"), f"--steam-account {account}")
@@ -255,7 +255,7 @@ class InstallTests(CliTestCase):
                 grid = steam.config_dir(self.root, account) / "grid"
                 self.assertTrue((grid / f"{appid}p.png").is_file())
                 self.assertTrue((grid / f"{appid}_hero.jpg").is_file())
-        for app_id in apps.ids():
+        for app_id in record.apps:
             link = self.paths.app_link(app_id)
             self.assertEqual(link.resolve(), self.paths.launcher.resolve())
         self.assertTrue(self.paths.settings.is_file())
@@ -282,8 +282,8 @@ class InstallTests(CliTestCase):
 
     def test_the_readme_says_how_many_questions_each_device_asks(self):
         readme = (_paths.ROOT / "README.md").read_text(encoding="utf-8")
-        counts = re.search(r"(\d+) questions on a Steam Machine, (\d+) on a Steam Deck or a Steam Frame", readme)
-        for name, count in (("steam-machine", counts[1]), ("steam-deck", counts[2]), ("steam-frame", counts[2])):
+        counts = re.search(r"(\d+) questions on a Steam Machine, (\d+) on a Steam Deck, (\d+) on a Steam Frame", readme)
+        for name, count in (("steam-machine", counts[1]), ("steam-deck", counts[2]), ("steam-frame", counts[3])):
             asked, answers = self.answer([])
             with self.subTest(name), _paths.on_device(name), answers:
                 self.assertEqual(self.run_cli("install"), 0, self.errors)
@@ -304,7 +304,7 @@ class InstallTests(CliTestCase):
         self.assertEqual([call[-1] for call in self.fake.calls("install")],
                          [*[app.ref for app in apps.APPS if app.flatpak and not app.from_source], "org.kde.Platform//6.11", nx2.APP_ID])
         entries = self.entries(ALPHA)
-        self.assertEqual(sorted(entries), sorted(app.name for app in apps.APPS))
+        self.assertEqual(sorted(entries), sorted(app.name for app in apps.APPS if not app.optional))
         self.assertEqual(entries["YouTube"].get("LaunchOptions"), f"--steam-account {ALPHA}")
         self.assertEqual(hero.read_bytes(), (self.paths.artwork("youtube") / "hero.jpg").read_bytes())
         data = json.loads(settings.read_text())
@@ -325,7 +325,8 @@ class InstallTests(CliTestCase):
         asked, answers = self.answer(["YouTube", "chiaki-ng"])
         with answers:
             self.assertEqual(self.run_cli("install", "--no-auto-update"), 0, self.errors)
-        self.assertEqual(len(asked), 15)
+        self.assertEqual(len(asked), 17)
+        self.assertEqual([question.split("?")[0] for question, default in asked if not default], ["Install Recompia", "Install Longshot"])
         self.assertEqual(asked[0], ("Install YouTube (VacuumTube)? YouTube's TV interface with ad blocking, SponsorBlock, DeArrow and "
                                     "dislike counts.", True))
         self.assertEqual(asked[1], ("Install the chat apps: Element, Signal and Discord? Each is set up for a TV and a controller, with a sign-in "
@@ -345,8 +346,7 @@ class InstallTests(CliTestCase):
         self.assertFalse(any(question.startswith(("Install Netflix", "Install Disney+", "Install Proton Calendar", "Install Protontricks",
                                                    "Install Winetricks", "Install Bottles", "Install Signal", "Install VLC", "Install Lichii",
                                                    "Install SteamDB", "Install GG.deals")) for question, _ in asked))
-        self.assertTrue(all(default for _, default in asked))
-        self.assertIn("NonSteamApps asks 15 questions about its apps for this Steam Machine; Enter answers yes", self.errors)
+        self.assertIn("NonSteamApps asks 17 questions about its apps for this Steam Machine; Enter answers yes, but no for Recompia and Longshot", self.errors)
         self.assertIn("for this Steam Machine\n", self.errors)
         self.assertEqual(list(config.Record.load(self.paths.record).apps), ["youtube", "chiaki"])
         self.assertEqual(sorted(self.entries(ALPHA)), ["YouTube", "chiaki-ng"])
@@ -406,14 +406,14 @@ class InstallTests(CliTestCase):
         with _paths.on_device("steam-deck"):
             self.install()
         self.assertIn("for this Steam Deck", self.errors)
-        self.assertEqual(list(config.Record.load(self.paths.record).apps), [app.id for app in apps.APPS if app.id != "edennx2"])
+        self.assertEqual(list(config.Record.load(self.paths.record).apps), [app.id for app in apps.APPS if app.id != "edennx2" and not app.optional])
         self.assertEqual(self.fake.calls("build-init"), [])
         asked, answers = self.answer([])
         with _paths.on_device("steam-deck"), answers:
             self.assertEqual(self.run_cli("install", "--no-auto-update"), 0)
-        self.assertEqual(len(asked), 14)
+        self.assertEqual(len(asked), 16)
         self.assertFalse(any("Eden-NX2" in question for question, _ in asked))
-        self.assertTrue(all(default for _, default in asked))
+        self.assertEqual([question.split("?")[0] for question, default in asked if not default], ["Install Recompia", "Install Longshot"])
         with _paths.on_device("steam-deck"):
             self.install("edennx2")
         self.assertIn(f"warning: Eden-NX2 needs more than a Steam Deck has, so the installer does not offer it here: {apps.by_id('edennx2').needs}",
@@ -2930,6 +2930,68 @@ class KytyTests(CliTestCase):
             f"could not read KytyPS5's releases from GitHub: offline\nerror: No app was installed. {again}"), self.errors)
 
 
+class RecompiaTests(CliTestCase):
+    def setUp(self):
+        super().setUp()
+        self.archive = _fakes.make_recompia_archive(self.tmp)
+
+    def add(self, *options):
+        return self.run_cli("install", "recompia", "--yes", "--no-auto-update", "--recompia-archive", str(self.archive), "--skip-verify", *options)
+
+    def test_it_starts_in_the_one_folder_every_account_shares(self):
+        self.assertEqual(self.add(), 0, self.errors)
+        for account in (ALPHA, BETA):
+            with mock.patch("nonsteamapps.launch.os.chdir") as chdir, mock.patch.dict(os.environ), self.game_mode(2160):
+                argv, _ = self.launch("recompia", "--steam-account", str(account))
+                self.assertEqual((argv, os.environ["SDL_APP_ID"]), ([str(self.paths.recompia / "Recompia.AppImage")], "recompia"))
+            chdir.assert_called_once_with(self.paths.recompia)
+
+    def test_an_update_leaves_it_to_update_itself_and_only_puts_it_back_where_it_is_gone(self):
+        self.assertEqual(self.add(), 0, self.errors)
+        with mock.patch("nonsteamapps.recompia.Runtime.update", return_value="v0.28.8") as update:
+            self.assertEqual(self.run_cli("update", "--no-restart-steam"), 0, self.errors)
+            update.assert_not_called()
+            (self.paths.recompia / "Recompia.AppImage").unlink()
+            self.assertEqual(self.run_cli("update", "--apps-only"), 0, self.errors)
+            update.assert_not_called()
+            self.assertEqual(self.run_cli("update", "--no-restart-steam"), 0, self.errors)
+            update.assert_called_once()
+
+    def test_removal_keeps_its_saves_unless_the_data_goes_too(self):
+        self.assertEqual(self.add(), 0, self.errors)
+        (self.paths.recompia / "save").mkdir()
+        self.assertEqual(self.run_cli("remove", "recompia", "--yes"), 0, self.errors)
+        self.assertIn("what it keeps, such as its saves, stays in", self.errors)
+        self.assertEqual([path.name for path in self.paths.recompia.iterdir()], ["save"])
+        self.assertEqual(self.add(), 0, self.errors)
+        self.assertEqual(self.run_cli("remove", "recompia", "--purge", "--yes"), 0, self.errors)
+        self.assertFalse((self.paths.profiles / "recompia").exists())
+
+
+@unittest.skipUnless(shutil.which("openssl"), "openssl is not installed")
+class LongshotTests(CliTestCase):
+    def add(self):
+        launcher = _fakes.make_longshot_launcher(self.tmp)
+        with mock.patch("nonsteamapps.config.Paths.longshot_key", launcher.with_name("key.pem")):
+            return self.run_cli("install", "longshot", "--yes", "--no-auto-update", "--longshot-archive", str(launcher))
+
+    def test_it_starts_full_screen_in_game_mode_from_the_one_folder_every_account_shares(self):
+        self.assertEqual(self.add(), 0, self.errors)
+        with mock.patch("nonsteamapps.launch.os.chdir") as chdir, mock.patch.dict(os.environ), self.game_mode(2160):
+            argv, _ = self.launch("longshot", "--steam-account", str(ALPHA))
+            self.assertEqual((argv, os.environ["LONGSHOT_LAUNCHER_TV"]), ([str(self.paths.longshot / "LongshotLauncher.AppImage")], "1"))
+        chdir.assert_called_once_with(self.paths.longshot)
+
+    def test_removal_keeps_its_saves(self):
+        self.assertEqual(self.add(), 0, self.errors)
+        save = self.paths.longshot / "Longshot" / "data" / "profiles" / "save"
+        save.parent.mkdir()
+        save.write_text("mine")
+        self.assertEqual(self.run_cli("remove", "longshot", "--yes"), 0, self.errors)
+        self.assertEqual(save.read_text(), "mine")
+        self.assertFalse((self.paths.longshot / "LongshotLauncher.AppImage").exists())
+
+
 class LichiiTests(CliTestCase):
     def launch_lichii(self, account=ALPHA, game_mode=False):
         with mock.patch("nonsteamapps.steamclient.in_game_mode", return_value=game_mode), \
@@ -3259,7 +3321,7 @@ class SteamFrameTests(CliTestCase):
 
         with mock.patch("nonsteamapps.ui.confirm", side_effect=confirm):
             self.assertEqual(self.run_cli("install", "--no-auto-update"), 0, self.errors)
-        self.assertIn("Not offered: Discord, Eden-NX2, KytyPS5, Winetricks and Bottles have no build for this Steam Frame's ARM64 processor", self.errors)
+        self.assertIn("Not offered: Discord, Eden-NX2, KytyPS5, Longshot, Winetricks and Bottles have no build for this Steam Frame's ARM64 processor", self.errors)
         self.assertFalse(any(name in question for question in questions for name in ("Discord", "Eden-NX2", "KytyPS5", "Winetricks", "Bottles")))
         self.assertEqual(list(self.library()), ["YouTube"])
 
@@ -3355,7 +3417,7 @@ class SteamFrameTests(CliTestCase):
 
     def test_list_and_a_start_say_that_an_app_has_no_build_for_it(self):
         self.assertEqual(self.run_cli("list"), 0, self.errors)
-        self.assertRegex(self.output, r"\nDiscord.* no build for this Steam Frame's ARM64 processor\n")
+        self.assertRegex(self.output, r"\nDiscord.* no build for this Steam Frame's ARM64 processor; NonSteamApps installs Recompia only on ")
         self.assertRegex(self.output, r"\n  vlc +Your own videos")
         self.assertNotRegex(self.output, r"\n  discord ")
         self.assertEqual(self.run_cli("launch", "discord", "--verbose"), 1)

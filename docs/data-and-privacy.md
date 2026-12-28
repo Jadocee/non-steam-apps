@@ -20,6 +20,7 @@ Each Steam account's shortcut starts the app with `--steam-account <ID>`. NonSte
 | Lichii | `~/.local/share/nonsteamapps/profiles/lichii/<ID>`, whose `user` folder holds its settings, saves and Switch users; the keys, firmware, installed games, mods and shader caches are linked from `profiles/lichii/shared/user` |
 | chiaki-ng | `~/.var/app/io.github.streetpea.Chiaki4deck/config/Chiaki/Chiaki-steam-<ID>.conf`, chiaki-ng's profile `steam-<ID>`, which holds its paired consoles, PSN sign-in and settings |
 | KytyPS5 | `~/.local/share/nonsteamapps/profiles/kytyps5/<ID>`, which holds its settings, saves and trophies, with hard links to the current build's programs; games' downloaded content and shader caches are shared, in `profiles/kytyps5/games` |
+| Recompia, Longshot | Shared by every account: `~/.local/share/nonsteamapps/profiles/recompia/shared` and `profiles/longshot/shared` hold the app, the game it made, its settings, its saves and its own player profiles |
 | ProtonUp-Qt | Shared by every account: it installs compatibility tools for the whole Steam installation |
 | Protontricks | Shared by every account: it changes each game's own Proton prefix |
 | Winetricks | Shared by every account: Flathub's Wine keeps its prefixes in `~/.var/app/org.winehq.Wine/data` |

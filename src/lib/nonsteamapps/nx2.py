@@ -197,6 +197,8 @@ class Builder:
 
     label = NAME
     weekly = False
+    updates_itself = False
+    origin = "its source"
     describe = staticmethod(describe)
 
     def __init__(self, root: Path, command: str = "flatpak", repository: str = REPOSITORY) -> None:
@@ -289,6 +291,10 @@ class Builder:
         self._call("update", "--user", "--noninteractive", "-y", f"--commit={older[0].flatpak}", APP_ID)
         self._call("mask", "--user", APP_ID, check=False)
         return older[0]
+
+    def present(self) -> bool:
+        """Whether there is anything of Eden-NX2's to remove."""
+        return self.root.exists()
 
     def remove(self) -> None:
         """Forget the repository and delete the source, builds and caches; the Flatpak itself is uninstalled as other apps are."""

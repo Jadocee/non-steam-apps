@@ -7,6 +7,7 @@ NonSteamApps tells the device it runs on by what its firmware calls it, as Steam
 - **Sleep:** the apps stay open while it sleeps, as a handheld's apps do, and carry on where they were when it wakes; `CLOSE_BEFORE_SLEEP` can still name apps to close.
 - **Eden-NX2:** the installer does not offer it. Its author asks for a graphics chip with 8 GB of memory of its own and 16 GB of RAM, more than a Steam Deck has, and it is built on the device, which takes longer on the Deck's low-power processor. `nonsteamapps install edennx2` still installs it, saying why it is not offered.
 - **KytyPS5:** games keep its own 1280 × 720, which runs faster there than the 1080p it gets on a TV.
+- **Longshot:** its game sets itself up for the Deck, and its first build there takes longer than on a PC (see [Recompia and Longshot](apps.md#recompia-and-longshot)).
 - **chiaki-ng:** it streams in HDR on a Steam Deck OLED, whose screen shows it, and in SDR on the LCD model, at 1080p even on the Deck's 800-line screen, as chiaki-ng's guide recommends, and puts the console to sleep when the Deck sleeps. It reads the Deck's gyro, and can play haptics on its trackpads.
 - **Helium**, and the apps that run in it, on the Deck's 7-inch touchscreen:
   - **Scale:** in Game Mode, pages are shown 1.25 times larger, as a 1024 × 640 screen, as Steam's own shortcut for Chrome on a Steam Deck does. `TV_SCALE` sets another scale.
@@ -27,7 +28,7 @@ NonSteamApps knows the Steam Frame, but nobody has tried it on one yet. What fol
 - **Install:** open **+ → Desktop**, then Konsole from the applications menu, and run the command from [Install](../README.md#install). At the end Steam closes, and this desktop with it, as it runs inside Steam. A service then adds the apps to the library, and Steam comes back by itself. To see what the service did, run `journalctl --user --unit nonsteamapps-library.service`.
 - **Over SSH**, typing is easier, and the installer stays open while Steam restarts: turn on **Settings → System → Enable Developer Mode**, set a password under **Developer → Set User Password**, and connect with `ssh steamos@frame`. NonSteamApps does not need **Default to Desktop Mode on startup**; leave it off, as the way back is hard to find.
 - **Using the apps:** start them from **Library → Non-Steam** rather than from **+**, where the controllers get no layout. A grip switches between the laser and the gamepad. The panel's keyboard button opens the on-screen keyboard, which has no Esc, Ctrl or function keys; **B** or **View** sends Esc in most apps. The apps are drawn at 1280 × 720, so make the panel larger if their text is small. They stay open while the headset sleeps.
-- **Not there:** Discord, Winetricks and Bottles come in no build for the headset's ARM64 processor, KytyPS5 needs an x86-64 one, and Eden-NX2 has never been built for ARM64. The installer leaves them out and says so. Discord's website opens in Helium.
+- **Not there:** Discord, Winetricks and Bottles come in no build for the headset's ARM64 processor, KytyPS5 needs an x86-64 one, as does Longshot, Recompia's ARM64 build is not one NonSteamApps installs, and Eden-NX2 has never been built for ARM64. The installer leaves them out and says so. Discord's website opens in Helium.
 
 If something goes wrong:
 

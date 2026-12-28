@@ -1041,7 +1041,11 @@ class App:
     (``system``), one it downloads from its project's releases (``release``), a Flatpak it builds on this machine
     from its project's source (``from_source``), as it does for Eden-NX2 (see :mod:`nx2`), which then runs as
     a Flathub app does, or an ``appimage`` it downloads from its project's releases, as it does for Lichii (see
-    :mod:`lichii`), which keeps its data per account in NonSteamApps' profiles, laid out as Eden's.
+    :mod:`lichii`), which keeps its data per account in NonSteamApps' profiles, laid out as Eden's. One that ``updates_itself``
+    is unpacked once from its project's release into the folder it keeps its data in, as Recompia and Longshot are (see :mod:`kept`).
+
+    An ``optional`` app is for few: the installer's question about it takes Enter for no, and an install that answers every
+    question by itself leaves it out, unless it is named or in use already.
 
     ``controller`` names the controller layout to give the shortcut, one of Valve's or one of
     :mod:`layouts`. ``tv_scale`` says how a Flathub or system app is scaled for a TV in Game Mode, as the
@@ -1101,7 +1105,8 @@ class App:
     unless ``NATIVE_RESOLUTION`` says otherwise; any other gets the TV's own (see :mod:`resolution`). ``needs`` says what
     an app needs beyond what a Steam Deck has; there, the installer does not offer it, and installing it by name says why
     (see :mod:`device`). ``processors`` are the kinds of processor the app is built for: a device with another, as the
-    Steam Frame has for an app that comes only for x86-64, is not offered it (see :meth:`runs_on`). A Flathub app's
+    Steam Frame has for an app that comes only for x86-64, is not offered it (see :meth:`runs_on`); ``arm_build`` says that the
+    project has a build for it all the same, which NonSteamApps does not install. A Flathub app's
     ``library`` is the artwork for Steam's library its project publishes, which its Steam artwork then shows (see
     :mod:`artwork`).
     """
@@ -1147,6 +1152,9 @@ class App:
     desktop: Optional[DesktopEntry] = None
     from_source: bool = False
     appimage: bool = False
+    updates_itself: bool = False
+    optional: bool = False
+    arm_build: bool = False
     command: str = ""
     branch: str = ""
     icon: str = ""
@@ -1166,7 +1174,12 @@ class App:
     @property
     def engine(self) -> str:
         """The name of what NonSteamApps installs itself to run the app (see :mod:`builds` and :mod:`nx2`): Helium, or the app itself."""
-        return "helium" if self.browser else self.id if self.release or self.appimage or self.from_source else ""
+        return "helium" if self.browser else self.id if self.release or self.appimage or self.updates_itself or self.from_source else ""
+
+    @property
+    def in_profiles(self) -> bool:
+        """Whether the app's data is in NonSteamApps' profiles, rather than in its Flatpak's folder."""
+        return bool(self.browser or self.system or self.release or self.appimage or self.updates_itself)
 
     @property
     def ref(self) -> str:
@@ -1552,6 +1565,38 @@ APPS: Tuple[App, ...] = (
         fullscreen_class="nonsteamapps-kytyps5",
         notice="KytyPS5 plays only games you own, copied from your own console. The weekly update leaves it out; an update by hand "
                "installs its newest build",
+    ),
+    App(
+        id="recompia",
+        optional=True,
+        updates_itself=True,
+        processors=(device.X86_64,),
+        arm_build=True,
+        stays_open_in_sleep=True,
+        runs_games=True,
+        name="Recompia",
+        client="Recompia",
+        summary="A native port of one Switch 2 life-simulation game, which it makes on this device from your own decrypted dump of it",
+        controller=EMULATOR.title,
+        game_mode_env=(("RESOURCE_NAME", "recompia"), ("SDL_APP_ID", "recompia")),
+        fullscreen_class="recompia",
+        notice="Recompia comes with no game: it needs your own decrypted dump, version 3.0.0, as its guide says. Its first set-up needs a "
+               "network and about 14 GB of free space, and can take an hour or two. Its launcher then updates it",
+    ),
+    App(
+        id="longshot",
+        optional=True,
+        updates_itself=True,
+        processors=(device.X86_64,),
+        stays_open_in_sleep=True,
+        runs_games=True,
+        name="Longshot",
+        client="Longshot",
+        summary="A native port of one Switch 2 adventure game, which it makes on this device from your own dump of it",
+        controller=EMULATOR.title,
+        game_mode_env=(("LONGSHOT_LAUNCHER_TV", "1"),),
+        notice="Longshot comes with no game: it needs your own dump, of the version its requirements name. Making the game needs a network "
+               "and 10 GB of free space besides the dump, which must stay where it is afterwards. Its launcher then updates itself and the game",
     ),
     App(
         id="chiaki",

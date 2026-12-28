@@ -28,7 +28,7 @@ from .flatpak import Flatpak, FlatpakError, Installed, installations
 from .fsutil import atomic_write_json, read_json
 from .launch import (
     EXIT_ERROR, HELIUM_SERVICES, PER_ACCOUNT, WIDEVINE_RECORD, _app_home, _choose, _installed_version, _joined, _kyty, _lichii, _link_hosts,
-    _listing, _names, _no_build, _runtime, _scale_setting, _widevine_answer,
+    _listing, _longshot, _names, _no_build, _recompia, _runtime, _scale_setting, _widevine_answer,
 )
 
 EXIT_INTERRUPTED = 130
@@ -68,7 +68,8 @@ def _nx2(paths: Paths, flatpak: Flatpak) -> nx2.Builder:
 
 def _engines(paths: Paths, flatpak: Flatpak) -> Dict[str, Engine]:
     """What NonSteamApps installs itself, by the name :attr:`App.engine` has for it."""
-    return {"helium": _runtime(paths), "kytyps5": _kyty(paths), "lichii": _lichii(paths), "edennx2": _nx2(paths, flatpak)}
+    return {"helium": _runtime(paths), "kytyps5": _kyty(paths), "lichii": _lichii(paths), "recompia": _recompia(paths),
+            "longshot": _longshot(paths), "edennx2": _nx2(paths, flatpak)}
 
 
 def _firewall() -> Firewall:
@@ -624,13 +625,14 @@ def _install_engine(paths: Paths, engine: Engine, source: Optional[str], verify:
     """Install ``engine`` from the archive ``source``, or for Eden-NX2 build the commit ``source``, or else its newest build unless it has one."""
     current = engine.current()
     if current and (not source or engine.label == nx2.NAME and source == current.commit):
-        ui.ok(f"{engine.label} {engine.describe(current)} is installed; for a newer build, run: {paths.command} update")
+        ui.ok(f"{engine.label} {engine.describe(current)} is installed; "
+              + ("its own launcher updates it" if engine.updates_itself else f"for a newer build, run: {paths.command} update"))
         return
     if engine.label == nx2.NAME:
         ui.log(f"Building {nx2.NAME} from its source, " + (f"commit {source}" if source else f"the {nx2.BRANCH} branch") + f" of {nx2.REPOSITORY}")
         build = engine.build(source or engine.latest())
     else:
-        ui.log(f"Installing {engine.label} from {source or 'its GitHub releases'}")
+        ui.log(f"Installing {engine.label} from {source or engine.origin}")
         build = engine.install(Path(source) if source else None, verify=verify)
     ui.ok(f"Installed {engine.label} {engine.describe(build)}")
 
@@ -643,7 +645,7 @@ def _install_app(paths: Paths, flatpak: Flatpak, record: Record, app: App, found
         else:
             ui.warn(f"{app.client} ({app.system.command}) was not found; SteamOS includes it, other systems install it from their own packages")
         record.add(app.id, installed_flatpak=False)
-    elif app.browser or app.release or app.appimage:
+    elif app.in_profiles:
         record.add(app.id, installed_flatpak=False)
     elif app.from_source:
         record.add(app.id, installed_flatpak=True)
@@ -704,7 +706,7 @@ def _delete(path: Path) -> None:
 
 def _purge(paths: Paths, app: App, remaining: Sequence[App] = ()) -> None:
     """Delete the app's data for every Steam account, but not Helium profiles it shares with an app in ``remaining``."""
-    if app.browser or app.system or app.release or app.appimage:
+    if app.in_profiles:
         folders = [folder for folder in dict.fromkeys((paths.profiles / app.profiles_name, paths.profiles / app.id)) if folder.is_dir()]
         sharing = [other for other in apps.sharing_profiles(app) if other in remaining]
         if sharing and paths.profiles / app.profiles_name in folders:
@@ -877,7 +879,8 @@ def _install(args, paths: Paths, flatpak: Flatpak, record: Record, chosen: List[
             return False
         return True
 
-    sources = {"helium": args.helium_archive, "kytyps5": args.kytyps5_archive, "lichii": args.lichii_archive, "edennx2": args.eden_nx2_commit}
+    sources = {"helium": args.helium_archive, "kytyps5": args.kytyps5_archive, "lichii": args.lichii_archive,
+               "recompia": args.recompia_archive, "longshot": args.longshot_archive, "edennx2": args.eden_nx2_commit}
     engines = [(engine, sources[name], users) for name, engine in _engines(paths, flatpak).items()
                if (users := [app for app in chosen if app.engine == name])]
     last, added = args.steam and steamclient.hands_over(), False
@@ -977,19 +980,23 @@ def _ask_each(record: Record, here: device.Device) -> List[App]:
     install, or to set up again, in the order of :data:`apps.APPS`, whatever the order of the questions.
 
     An app already installed stays installed either way: yes puts NonSteamApps' set-up back, keeping its sign-ins
-    and data, and no leaves it as it is. Enter answers yes. An app with no build for the device's processor is named and
+    and data, and no leaves it as it is. Enter answers yes, or no for an optional app not in use, which ``--yes`` leaves
+    out (see :attr:`App.optional`). An app with no build for the device's processor is named and
     not offered (see :meth:`App.runs_on`), and on a Steam Deck neither is one that needs more than it has, unless it is
     installed (see :attr:`App.needs`).
     """
     offered = [app for app in apps.APPS if app.runs_on(here) and (app.id in record.apps or not (here.steam_deck and app.needs))]
     questions = apps.asked_together(offered)
-    ui.info(f"NonSteamApps asks {len(questions)} questions about its apps for this {here.name}; Enter answers yes")
+    extra = [app for app in offered if app.optional and app.id not in record.apps]
+    ui.info(f"NonSteamApps asks {len(questions)} questions about its apps for this {here.name}; Enter answers yes"
+            + (f", but no for {_names(extra)}" if extra else ""))
     foreign = [app for app in apps.APPS if not app.runs_on(here)]
     if foreign:
         ui.info(f"Not offered: {_no_build(foreign, here)}")
     chosen: List[App] = []
     for group, members in questions:
-        if ui.confirm(_question(record, group, members), default=True):
+        wanted = not members[0].optional or members[0].id in record.apps
+        if (wanted or not ui.assume_yes) and ui.confirm(_question(record, group, members), default=wanted):
             chosen.extend(members)
     return [app for app in offered if app in chosen]
 
@@ -1083,13 +1090,16 @@ def _remove_apps(paths: Paths, flatpak: Flatpak, record: Record, chosen: Sequenc
         ui.ok(line)
     left = {app.engine for app in _managed(record)}
     for name, engine in _engines(paths, flatpak).items():
-        if keep_app or name in left or not engine.root.exists():
+        if keep_app or name in left or not engine.present():
             continue
         if name == "kytyps5":
             _unlink_kyty_homes(paths)
         engine.remove()
         data = paths.profiles / name
-        ui.ok(f"Removed {engine.label}'s builds" + (f"; each Steam account's data stays in {data}" if data.is_dir() else ""))
+        if engine.updates_itself and data.is_dir() and not any(data.iterdir()):
+            data.rmdir()
+        kept = f"what it keeps, such as its saves, stays in {data} ({_size(data)})" if engine.updates_itself else f"each Steam account's data stays in {data}"
+        ui.ok(f"Removed {engine.label}'s builds" + (f"; {kept}" if data.is_dir() else ""))
     if chosen:
         ui.ok(f"Removed {_listing(chosen)} from Steam")
     return 0
@@ -1414,7 +1424,8 @@ def _empty_accounts(paths: Paths, managed: Sequence[App], files: Optional[Mappin
 
 def _engines_to_update(paths: Paths, flatpak: Flatpak, managed: Sequence[App], manual: bool) -> List[Engine]:
     used = {app.engine for app in managed}
-    return [engine for name, engine in _engines(paths, flatpak).items() if name in used and (manual or engine.weekly)]
+    return [engine for name, engine in _engines(paths, flatpak).items()
+            if name in used and (manual and not engine.current() if engine.updates_itself else manual or engine.weekly)]
 
 
 def _flathub_apps(managed: Sequence[App]) -> List[App]:
@@ -1469,7 +1480,7 @@ def _describe(app: App, record: Record, found: Optional[Installed], engine: Opti
         build = engine.current() if found or app.id in record.apps else None
         if not build or app.browser:
             return f"in Helium {build}" if build else "not installed"
-        return f"{app.client} {engine.describe(build)}, " + (f"built here from its source ({_where(found)})" if found else "from its GitHub releases")
+        return f"{app.client} {engine.describe(build)}, " + (f"built here from its source ({_where(found)})" if found else f"from {engine.origin}")
     if app.system:
         command = shutil.which(app.system.command)
         return f"{app.client} from the system ({command})" if command else f"not found ({app.system.command})"
@@ -1565,7 +1576,7 @@ def _build_status(paths: Paths, engine: Engine) -> str:
         return "not installed" + (f"; the last build's log is {log}" if log else "")
     others = [engine.describe(version) for version in engine.versions() if version != current]
     return (engine.describe(current) + (f" (also {', '.join(others)})" if others else "") + (f"; build log {log}" if log else "")
-            + f"; newer builds with: {paths.command} update")
+            + ("; its own launcher updates it" if engine.updates_itself else f"; newer builds with: {paths.command} update"))
 
 
 class Problem(NamedTuple):
@@ -1652,7 +1663,7 @@ def _app_details(paths: Paths, app: App, status: str, results: Sequence[steam.Sh
         size = sizes[result.account].get(result.appid, "as Steam chooses" if device.current().tv else "")
         if size:
             print(f"  {'':<12} resolution on a TV: {size}")
-    if app.browser or app.system or app.release or app.appimage:
+    if app.in_profiles:
         folders = sorted(path for name in dict.fromkeys((app.profiles_name, app.id)) for path in (paths.profiles / name).glob("*") if path.is_dir())
     else:
         folders = app.profile.existing(app.home(paths.home)) if app.profile else []
@@ -1687,7 +1698,7 @@ def _system_rows(paths: Paths, flatpak: Flatpak, record: Record, settings: Dict[
         ("Flatpak", "available" if flatpak.available() else "not installed"),
         ("Helium", _helium_status(paths, settings)),
         *([("Widevine", _widevine_status(paths, _streaming(record)))] if _streaming(record) else []),
-        *((engine.label, _build_status(paths, engine)) for name, engine in engines.items() if name != "helium" and engine.root.exists()),
+        *((engine.label, _build_status(paths, engine)) for name, engine in engines.items() if name != "helium" and engine.present()),
         ("Firewall", _firewall_status(paths, record)),
         ("polkit", _polkit_status(paths, record)),
         ("sudo", _account().status()),
@@ -1868,10 +1879,15 @@ def build_parser() -> argparse.ArgumentParser:
                      help="install KytyPS5 from a Linux build archive, named as its releases name them (KytyPS5-DATE-COMMIT-Linux-x86_64.tar.gz)")
     sub.add_argument("--lichii-archive", metavar="FILE",
                      help=f"install Lichii from its AppImage ({' or '.join(lichii.ASSETS.values())}), found among its releases by its SHA-256")
+    sub.add_argument("--recompia-archive", metavar="FILE",
+                     help="install Recompia from its Linux build, named as its releases name it (Recompia-VERSION-linux-x86_64.tar.gz)")
+    sub.add_argument("--longshot-archive", metavar="FILE",
+                     help="install Longshot from its launcher (LongshotLauncher-VERSION-linux-x64.AppImage), with its release's SHA256SUMS and "
+                          "SHA256SUMS.sig beside it")
     sub.add_argument("--eden-nx2-commit", metavar="COMMIT",
                      help="build Eden-NX2 from this commit of its source, all 40 characters, rather than its branch's newest")
     sub.add_argument("--skip-verify", action="store_true",
-                     help="install Helium without checking its signature, or KytyPS5 or Lichii without checking it against GitHub (not recommended)")
+                     help="install Helium or Longshot without checking its signature, or KytyPS5, Lichii or Recompia without checking it against GitHub (not recommended)")
     restart(sub)
     common(sub)
     sub.set_defaults(func=cmd_install)
