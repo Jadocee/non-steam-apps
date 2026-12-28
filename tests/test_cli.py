@@ -1221,6 +1221,76 @@ class SharedAppIdTests(CollectionCase):
         self.assertEqual(collection.members(self.storage(ALPHA), cli._collection_id()), [appid])
 
 
+class FormerDeviceTests(CollectionCase):
+    """A home folder kept while the device was set up afresh, whose machine ID, and so its tag, is new."""
+
+    def setUp(self):
+        super().setUp()
+        self.install("youtube", "vlc")
+        self.old = {account: sorted(self.ids(account)) for account in (ALPHA, BETA)}
+        self.former = cli._collection_id()
+        self.former_link = self.paths.app_link("youtube")
+        machine = self.tmp / "machine-id"
+        machine.write_text("f" * 32 + "\n")
+        self.enterContext(mock.patch.dict(os.environ, {device.MACHINE_ID_VARIABLE: str(machine)}))
+        self.assertNotEqual(self.paths.app_link("youtube"), self.former_link)
+
+    def ids(self, account):
+        return [steam.to_unsigned32(entry.get("appid")) for entry in steam.ShortcutsFile.load(steam.shortcuts_path(self.root, account)).entries()]
+
+    def exes(self, account):
+        return sorted(steam.ShortcutsFile.entry_exe(entry) for entry in steam.ShortcutsFile.load(steam.shortcuts_path(self.root, account)).entries())
+
+    def assert_only_its_own(self):
+        for account in (ALPHA, BETA):
+            self.assertEqual(self.exes(account), sorted(str(self.paths.app_link(name)) for name in ("youtube", "vlc")))
+            self.assertFalse(set(self.ids(account)) & set(self.old[account]))
+            self.assertTrue(self.stored(account, self.former)["is_deleted"])
+            self.assertEqual(sorted(collection.members(self.storage(account), cli._collection_id())), sorted(self.ids(account)))
+            grid = steam.config_dir(self.root, account) / "grid"
+            self.assertFalse([path.name for path in grid.iterdir() if path.name.startswith(tuple(map(str, self.old[account])))])
+
+    def duplicate(self):
+        """Add this device's own shortcuts beside the former ones, as 3.6.0 did."""
+        with mock.patch("nonsteamapps.cli._former_exes", return_value={}):
+            self.assertEqual(self.run_cli("steam", "add"), 0, self.errors)
+        self.assertEqual(len(self.exes(ALPHA)), 4)
+
+    def test_an_update_or_install_moves_the_former_shortcuts_rather_than_adding_more(self):
+        for command in (("update", "--yes", "--no-restart-steam"), ("steam", "add")):
+            self.assertEqual(self.run_cli(*command), 0, self.errors)
+            self.assert_only_its_own()
+
+    def test_an_update_removes_duplicates_made_before_and_leaves_other_shortcuts(self):
+        self.duplicate()
+        shortcuts = steam.ShortcutsFile.load(steam.shortcuts_path(self.root, BETA))
+        shortcuts.upsert(steam.ShortcutSpec("YouTube", "/usr/bin/flatpak", "/usr/bin", "run rocks.shy.VacuumTube"))
+        shortcuts.save()
+        self.assertEqual(self.run_cli("update", "--yes", "--no-restart-steam"), 0, self.errors)
+        self.assertEqual(self.errors.count("removed 2 duplicate shortcuts, left from before"), 2)
+        self.assertIn("/usr/bin/flatpak", self.exes(BETA))
+        shortcuts = steam.ShortcutsFile.load(steam.shortcuts_path(self.root, BETA))
+        shortcuts.remove("/usr/bin/flatpak")
+        shortcuts.save()
+        self.assert_only_its_own()
+        self.assertEqual(self.run_cli("update", "--yes", "--no-restart-steam"), 0, self.errors)
+        self.assertIn("The Steam library is up to date", self.errors)
+
+    def test_another_kind_of_devices_collection_is_left_to_it(self):
+        path = self.storage(ALPHA)
+        collection.update(path, self.former, "NonSteamApps (Steam Deck)")
+        self.assertEqual(self.run_cli("update", "--yes", "--no-restart-steam"), 0, self.errors)
+        self.assertEqual(sorted(collection.members(path, self.former)), self.old[ALPHA])
+
+    def test_doctor_reports_them_and_a_removal_takes_both(self):
+        self.duplicate()
+        self.assertEqual(self.run_cli("doctor"), 0, self.errors)
+        self.assertIn("so they may be listed twice", self.output)
+        self.assertEqual(self.run_cli("remove", "youtube", "--yes"), 0, self.errors)
+        self.assertEqual(len(self.exes(ALPHA)), 2)
+        self.assertFalse(self.former_link.is_symlink())
+
+
 class FirewallTests(CliTestCase):
     def test_localsend_gets_its_port_while_installed(self):
         self.wall.set(running=True)

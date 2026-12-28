@@ -1449,6 +1449,11 @@ The owner answered the open questions. Where these answers differ from the text 
     - **Its version** is recorded at the install with the file's SHA-256, as the portable launcher records none; after it updates itself, NonSteamApps says only that it did.
     - **Not chosen:** the Steam shortcut that starts Longshot's game directly. It names a version that exists only once the game is made, and the launcher adds it itself.
     - **Not verified:** on a device: a start of either app, making a game, and how each fills the screen in Game Mode.
+126. **Shortcuts left under another tag (owner report); version 3.6.1.** The owner reported duplicate shortcuts after shortcuts became each device's own (item 111). NonSteamApps knew only two links for an app, this device's own and the one all devices shared before 2.52.0. Under any other tag, its shortcuts were neither moved nor removed, and an install added a second set.
+    - **When the tag changes:** the machine ID is new after a device is set up afresh, and a home folder kept, or copied from another device, still lists the old shortcuts. SteamOS's updates are not a cause: `/etc/machine-id` is among the files they keep, on 3.9 and 3.10 [370], which item 111 left unverified.
+    - **Now** every link of NonSteamApps in the account's own list counts, whatever its tag or home folder. Such a shortcut becomes this device's own, or goes with its artwork where there is one already. Its app IDs leave the former collection only where that carries this kind of device's name, as Steam Cloud shares it with the device it may belong to.
+    - **Left alone:** shortcuts that run anything but NonSteamApps' links, which are the user's; and another device's, which Steam shows while that device's Steam runs and which are in no file here.
+    - **Not verified:** which of these the owner's duplicates are.
 
 ## Sources
 
@@ -1836,3 +1841,4 @@ The owner answered the open questions. Where these answers differ from the text 
 367. [Recompia](https://github.com/Dittobyte/Recompia) 0.28.8: its README, and the layout of `Recompia-0.28.8-linux-x86_64.tar.gz`
 368. [Longshot](https://git.magicbean.dev/MagicBeanDev/Longshot): `docs/user/steam-deck-playbook.md`, `docs/user/getting-started.md`, `docs/user/requirements.md` and `docs/dev/reference/releases.md`, as of 28 December 2026
 369. [Longshot Launcher](https://git.magicbean.dev/MagicBeanDev/LongshotLauncher), as of 26 December 2026: `src/home/portable.rs`, `src/update.rs` (`first_launch`), `src/controller.rs` (`tv_mode`), `docs/paths.md`, `docs/releases.md` and `assets/keys/release_keys.json`; and Longshot's `scripts/release_keys.json`
+370. Valve's `steamos-customizations-jupiter` 3.9.20261021.1-1 (SteamOS 3.9) and `steamos-customizations` 20261116.1-1 (3.10): `/usr/lib/rauc/atomic-update-keep.conf`

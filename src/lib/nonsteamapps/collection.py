@@ -78,6 +78,12 @@ def members(path: Path, ident: str) -> List[int]:
     return list(value.get("added", [])) if value else []
 
 
+def called(path: Path, ident: str) -> str:
+    """The name the collection ``ident`` shows, or "" where there is none."""
+    value = _value(_find(_load(path) or [], ident))
+    return str(value.get("name", "")) if value else ""
+
+
 def _write(path: Path, entries: list, ident: str, item: Optional[list], value: Optional[dict]) -> None:
     stamp = int(time.time())
     if value is None:

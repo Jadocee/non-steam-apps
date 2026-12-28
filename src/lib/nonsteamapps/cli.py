@@ -285,13 +285,21 @@ def _collection_label(name: str) -> str:
     return f"{name} ({device.current().name})"
 
 
-def _exes(paths: Paths, app: App) -> List[str]:
-    """What the app's shortcuts run: its link on this device, and the link every device shared before 2.52.0."""
-    return [str(paths.app_link(app.id)), str(paths.shared_app_link(app.id))]
+def _former_exes(files: Mapping[int, steam.ShortcutsFile], paths: Paths, app: App) -> Dict[str, str]:
+    """The links of NonSteamApps other than this device's own that shortcuts of the app run, each with its tag (see :meth:`Paths.link_tag`)."""
+    own = str(paths.app_link(app.id))
+    exes = {shortcuts.entry_exe(entry) for shortcuts in files.values() for entry in shortcuts.entries()}
+    found = {exe: paths.link_tag(exe, app.id) for exe in sorted(exes) if os.path.normpath(os.path.expanduser(exe)) != own}
+    return {exe: tag for exe, tag in found.items() if tag is not None}
+
+
+def _exes(files: Mapping[int, steam.ShortcutsFile], paths: Paths, app: App) -> List[str]:
+    """What the app's shortcuts run: its link on this device, and those from before (see :func:`_former_exes`)."""
+    return [str(paths.app_link(app.id)), *_former_exes(files, paths, app)]
 
 
 def _shortcuts(files: Mapping[int, steam.ShortcutsFile], paths: Paths, app: App) -> List[steam.ShortcutResult]:
-    return [result for exe in _exes(paths, app) for result in steam.shortcut_status(files, exe)]
+    return [result for exe in _exes(files, paths, app) for result in steam.shortcut_status(files, exe)]
 
 
 def _layout_names(result: steam.ShortcutResult) -> List[str]:
@@ -427,7 +435,7 @@ def steam_add(paths: Paths, chosen: Sequence[App], user: str = "all", restart: b
     ]
     native = {app.id: resolution.applies(config.read_settings(paths.settings).get(resolution.SETTING), app) for app in chosen}
     files = steam.open_shortcuts(root, accounts)
-    moving = any(steam.shortcut_status(files, str(paths.shared_app_link(app.id))) for app in chosen)
+    moving = any(_former_exes(files, paths, app) for app in chosen)
     if not overwrite and not moving and not _library_changes(root, files, work, found_layouts, native, record):
         for app, spec, art in work:
             steam.add_shortcut(files, spec, art, app.logo_size, overwrite=False, record=record, create=False)
@@ -437,6 +445,7 @@ def steam_add(paths: Paths, chosen: Sequence[App], user: str = "all", restart: b
     ui.log(f"Adding {_apps_counted(chosen)} to your Steam library" if overwrite else f"Refreshing {_apps_counted(chosen)} in your Steam library")
     added: Dict[int, List[int]] = {}
     moved: Dict[int, Dict[int, int]] = {}
+    former: Dict[int, Dict[str, List[int]]] = {}
     owners: Dict[int, App] = {}
     freed: Dict[int, str] = {}
     waiting: List[str] = []
@@ -451,7 +460,11 @@ def steam_add(paths: Paths, chosen: Sequence[App], user: str = "all", restart: b
     with steamclient.closed(f"{paths.command} {retry}", restart, agreed):
         files = steam.open_shortcuts(root, accounts)
         for app, spec, art in work:
-            for account, before, after in steam.move_shortcut(files, [str(paths.shared_app_link(app.id))], spec, record):
+            old = _former_exes(files, paths, app)
+            for exe, tag in old.items():
+                for result in steam.shortcut_status(files, exe):
+                    former.setdefault(result.account, {}).setdefault(tag, []).append(result.appid)
+            for account, before, after in steam.move_shortcut(files, list(old), spec, record):
                 moved.setdefault(account, {})[before] = after
             for result in steam.add_shortcut(files, spec, art, overwrite=overwrite, record=record, create=overwrite, dry_run=True):
                 results.append(result)
@@ -474,18 +487,21 @@ def steam_add(paths: Paths, chosen: Sequence[App], user: str = "all", restart: b
                 counts.append(f"set {_apps_counted(changed)} up again" if overwrite else f"updated {_apps_counted(changed)}")
             if counts:
                 ui.ok(f"{_account_label(account, names)}: {' and '.join(counts)}")
-        for account in sorted(set(added) | set(moved) if overwrite else set(moved)):
+        for account in sorted(set(added) | set(former) if overwrite else set(former)):
             path = collection.storage_file(root, account)
             if path is None:
                 waiting.append(names.get(account, str(account)))
                 continue
-            if moved.get(account):
-                collection.delete(path, collection.SHARED_ID)
+            for tag, appids in former.get(account, {}).items():
+                if not tag:
+                    collection.delete(path, collection.SHARED_ID)
+                elif name and collection.called(path, collection.collection_id(tag)) == _collection_label(name):
+                    collection.update(path, collection.collection_id(tag), _collection_label(name), remove=appids)
             if name:
-                collection.update(path, ident, _collection_label(name), add=added.get(account, []) if overwrite else moved[account].values())
+                collection.update(path, ident, _collection_label(name), add=added.get(account, []) if overwrite else moved.get(account, {}).values())
             else:
                 collection.delete(path, ident)
-        freed = compat.clear(root, owners, [before for found in moved.values() for before in found])
+        freed = compat.clear(root, owners, [appid for tags in former.values() for appids in tags.values() for appid in appids])
         for app, spec, art in work:
             steam.add_shortcut(files, spec, art, app.logo_size, overwrite=overwrite, record=record, create=False)
         record.save()
@@ -498,6 +514,11 @@ def steam_add(paths: Paths, chosen: Sequence[App], user: str = "all", restart: b
     if unsized:
         ui.info(f"Steam's settings for {_joined(unsized)} could not be changed, so there, an app's full resolution on a TV takes "
                 f"{RESOLUTION_HINT}")
+    for account, tags in sorted(former.items()):
+        count = sum(map(len, tags.values())) - len(moved.get(account, {}))
+        if count:
+            ui.ok(f"{_account_label(account, names)}: removed {count} duplicate shortcut{'' if count == 1 else 's'}, left from before this "
+                  f"{device.current().name}'s own")
     if moved:
         ui.ok(f"Gave this {device.current().name}'s shortcuts app IDs of their own, so that Steam plays them here rather than offering to "
               f"stream them from another device of the account")
@@ -557,7 +578,7 @@ def steam_remove(paths: Paths, chosen: Sequence[App], user: str = "all", restart
     name = _collection_name(paths) or DEFAULT_COLLECTION
     with steamclient.closed(retry or f"{paths.command} steam remove{_apart(paths, chosen)}" + (f" --user {user}" if user != "all" else ""), restart):
         files = steam.open_shortcuts(root, files)
-        removed = [(app, result) for app in present for exe in _exes(paths, app) for result in steam.remove_shortcut(files, exe)]
+        removed = [(app, result) for app in present for exe in _exes(files, paths, app) for result in steam.remove_shortcut(files, exe)]
         try:
             for account in files:
                 mine = [(app, result) for app, result in removed if result.account == account]
@@ -1071,7 +1092,7 @@ def _remove_apps(paths: Paths, flatpak: Flatpak, record: Record, chosen: Sequenc
     steam_remove(paths, changed, "all", restart, retry or f"{paths.command} remove {_ids(chosen)}{options}")
     remaining = [app for app in _managed(record) if app not in chosen]
     for app in chosen:
-        for link in (paths.app_link(app.id), paths.shared_app_link(app.id)):
+        for link in (paths.shared_app_link(app.id), *paths.shared_app_link(app.id).parent.glob(f"*/{app.id}")):
             link.unlink(missing_ok=True)
         _remove_from_desktop(paths, app)
         _studio(paths).forget(app.id)
@@ -1619,6 +1640,10 @@ def _library_problems(paths: Paths, managed: Sequence[App], root: Path, files: M
         for tool in sorted({forced[result.appid] for result in found[app.id] if result.appid in forced}):
             yield Problem(f"{app.name} may not start: Steam runs it with {tool}, as its Properties ▸ Compatibility says, and it needs no such tool.", update)
     shared = [app for app in managed if steam.shortcut_status(files, str(paths.shared_app_link(app.id)))]
+    left = [app for app in managed if set(_former_exes(files, paths, app)) - {str(paths.shared_app_link(app.id))}]
+    if left:
+        yield Problem(f"{_names(left)} {_it(left, 'has a shortcut', 'have shortcuts')} in Steam from before this {device.current().name} was set up "
+                      f"afresh, or from another device's home folder, so {_it(left, 'it', 'they')} may be listed twice.", update)
     if shared:
         yield Problem(f"Steam may offer to stream {_names(shared)} from another device rather than start {_it(shared)} here: "
                       f"{_it(shared, 'its shortcut is', 'their shortcuts are')} from before NonSteamApps 2.52, when an app had the same ID on "
